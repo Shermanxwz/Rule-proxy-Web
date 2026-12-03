@@ -204,6 +204,12 @@ class Handler(BaseHTTPRequestHandler):
                 if set(data) != {"enabled"}:
                     raise ValueError("出站守卫请求只能包含 enabled。")
                 manager.set_app_guard(data.get("enabled"))
+            elif path == "/api/promote":
+                if data:
+                    raise ValueError("接管面板请求不能包含多余字段。")
+                if getattr(self.server, "hosted", False):
+                    self.server.hosted = False
+                    print("RuleProxy 面板已接管为常驻模式。", flush=True)
             elif path == "/api/quit":
                 # A failed safe stop must leave the panel available for retry,
                 # with the guard and core still owned by this manager.
@@ -243,7 +249,13 @@ class Handler(BaseHTTPRequestHandler):
                 elif len(parts) == 5 and parts[4] == "profile":
                     manager.set_app_profile(parts[3], data.get("use_original_data"))
                 elif len(parts) == 5 and parts[4] == "launch":
-                    return self.reply(200, manager.launch(parts[3]))
+                    if not set(data) <= {"new_window"}:
+                        raise ValueError("启动应用请求只能包含 new_window。")
+                    new_window = data.get("new_window", False)
+                    if not isinstance(new_window, bool):
+                        raise ValueError("new_window 必须是布尔值。")
+                    result = manager.launch(parts[3], new_window=True) if new_window else manager.launch(parts[3])
+                    return self.reply(200, result)
                 elif len(parts) == 5 and parts[4] == "stop":
                     manager.stop_app(parts[3])
                 else:
@@ -257,9 +269,22 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(500, {"error": "操作未完成。启动失败时不会启动应用；运行中发生故障时不保证阻止直连。请查看本机 panel.log 或运行终端。"})
 
 
-def _open_running_panel(args, url: str, state: dict) -> None:
-    """Another panel already owns the port: use it instead of starting a second one."""
-    print(f"RuleProxy 面板已在运行：{url}", flush=True)
+def _open_running_panel(args, url: str, state: dict) -> bool:
+    """Another panel already owns the port: use or promote it instead of starting a second one."""
+    if state.get("hosted") is True and state.get("token"):
+        try:
+            promoted = post(args.port, state["token"], "/api/promote")
+            if isinstance(promoted, dict):
+                state = promoted
+            print(f"RuleProxy 面板已接管为常驻模式：{url}", flush=True)
+        except PanelError:
+            refreshed = panel_state(args.port)
+            if refreshed is None:
+                return False
+            state = refreshed
+            print(f"RuleProxy 面板已在运行：{url}", flush=True)
+    else:
+        print(f"RuleProxy 面板已在运行：{url}", flush=True)
     if args.start_core and not state.get("running"):
         try:
             post(args.port, state["token"], "/api/start")
@@ -267,6 +292,7 @@ def _open_running_panel(args, url: str, state: dict) -> None:
             raise SystemExit(f"RuleProxy: {exc}") from None
     if not args.no_browser:
         webbrowser.open(url)
+    return True
 
 
 def _running_as_root() -> bool:
@@ -362,20 +388,36 @@ def _run(args, windowless: bool):
     if args.launch_app:
         from .shortcut_launcher import run as run_shortcut
 
-        raise SystemExit(run_shortcut(args.launch_app, state_dir=args.state_dir, panel_port=args.port, mixed_port=args.proxy_port, controller_port=args.controller_port))
+        raise SystemExit(run_shortcut(
+            args.launch_app,
+            state_dir=args.state_dir,
+            panel_port=args.port,
+            mixed_port=args.proxy_port,
+            controller_port=args.controller_port,
+            windowless=windowless,
+        ))
 
     url = f"http://127.0.0.1:{args.port}"
     existing = panel_state(args.port)
-    if existing is not None:
-        return _open_running_panel(args, url, existing)
+    if existing is not None and _open_running_panel(args, url, existing):
+        return
     try:
         server = PanelServer(args.port)
     except OSError as exc:
         # Lost a race with another panel that is still starting, or a different program holds the port.
         existing = wait_for_panel(args.port, 5)
         if existing is not None:
-            return _open_running_panel(args, url, existing)
-        raise SystemExit(f"RuleProxy: 无法使用面板端口 {args.port}（{exc.strerror or exc}）。该端口可能被其他程序占用，可用 --port 指定其他端口。") from None
+            if _open_running_panel(args, url, existing):
+                return
+            try:
+                server = PanelServer(args.port)
+            except OSError as retry_exc:
+                existing = wait_for_panel(args.port, 5)
+                if existing is not None and _open_running_panel(args, url, existing):
+                    return
+                raise SystemExit(f"RuleProxy: 无法使用面板端口 {args.port}（{retry_exc.strerror or retry_exc}）。该端口可能被其他程序占用，可用 --port 指定其他端口。") from None
+        else:
+            raise SystemExit(f"RuleProxy: 无法使用面板端口 {args.port}（{exc.strerror or exc}）。该端口可能被其他程序占用，可用 --port 指定其他端口。") from None
 
     manager = None
     explicit_interrupt = threading.Event()

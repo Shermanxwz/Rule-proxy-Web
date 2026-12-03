@@ -972,7 +972,8 @@ def _reject_reserved_args(args: list[str], adapter: str) -> None:
 
 
 def prepare_app(app: dict, proxy_port: int, profile_dir: Path, *, transparent: bool = False,
-                native_proxy: bool = False, system_proxy: bool = False) -> tuple[list[str], dict[str, str], str]:
+                native_proxy: bool = False, system_proxy: bool = False,
+                new_window: bool = False) -> tuple[list[str], dict[str, str], str]:
     """Prepare an app command, child-only environment overrides, and limitations.
 
     Application mode requires the platform runtime (bubblewrap on Linux).
@@ -980,6 +981,8 @@ def prepare_app(app: dict, proxy_port: int, profile_dir: Path, *, transparent: b
     proxy. Windows transparent routing is applied by the privileged broker
     before the ordinary process is resumed.
     """
+    if not isinstance(new_window, bool):
+        raise ValueError("new_window 必须是布尔值。")
     normalized = validate_app(app)
     if (normalized.get('use_original_data') and 'web_app' in normalized
             and sys.platform == 'win32' and not transparent):
@@ -1023,13 +1026,28 @@ def prepare_app(app: dict, proxy_port: int, profile_dir: Path, *, transparent: b
         if original_data:
             # Use the exact installed identity. Linux adds the validated root
             # below; Windows lets the identified browser select its native root.
+            # When explicitly opening another window, --new-window --app=<url>
+            # opens an additional app window in the same profile instead of
+            # focusing an existing PWA instance.
             command.append('--profile-directory=' + web_app['profile_directory'])
-            command.append('--app-id=' + web_app['app_id'] if web_app['app_id']
-                           else '--app=' + web_app['start_url'])
+            if new_window and web_app['start_url']:
+                command.extend(['--new-window', '--app=' + web_app['start_url']])
+            elif web_app['app_id']:
+                if new_window:
+                    command.append('--new-window')
+                command.append('--app-id=' + web_app['app_id'])
+            else:
+                if new_window:
+                    command.append('--new-window')
+                command.append('--app=' + web_app['start_url'])
         else:
             # An installation in the source profile is absent from our isolated
             # data directory. Keep the URL fallback and private data unchanged.
+            if new_window:
+                command.append('--new-window')
             command.append('--app=' + web_app['start_url'])
+    elif new_window and normalized['adapter'] == 'chromium':
+        command.append('--new-window')
     # Keep the caller's GUI/session environment (DISPLAY, WAYLAND_DISPLAY,
     # XDG_RUNTIME_DIR, etc.); the platform runtime must apply its own safe
     # environment allowlist when entering isolation.
@@ -1069,7 +1087,7 @@ def prepare_app(app: dict, proxy_port: int, profile_dir: Path, *, transparent: b
             return command, env, detail
         if normalized["adapter"] == "chromium":
             command.extend([f"--user-data-dir={profile}", "--no-first-run"])
-            if not linux_original_pwa:
+            if not linux_original_pwa and not new_window:
                 command.append('--restore-last-session')
         elif normalized["adapter"] == "firefox":
             # user.js belongs to this launcher. Clear the explicit proxy mode
@@ -1125,7 +1143,7 @@ def prepare_app(app: dict, proxy_port: int, profile_dir: Path, *, transparent: b
         # Chromium deletes session cookies on exit unless the last session is
         # restored, so restoring keeps private/ordinary browser logins. A new
         # original PWA must not reopen unrelated tabs from the source profile.
-        if not linux_original_pwa:
+        if not linux_original_pwa and not new_window:
             command.append("--restore-last-session")
         detail = (
             "Strict runtime mode allows the configured proxy endpoint and blocks direct egress. "

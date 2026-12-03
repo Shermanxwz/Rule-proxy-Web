@@ -12,6 +12,9 @@ racing for the proxy ports.
 """
 from __future__ import annotations
 
+import ctypes
+from ctypes import wintypes
+import os
 from pathlib import Path
 import re
 import shutil
@@ -27,16 +30,19 @@ from .panel_client import panel_state, post, wait_for_panel
 
 _APP_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 # A hosted panel stays this long after its last app closed, so a quick relaunch reuses it.
-PANEL_IDLE_SECONDS = 10.0
+PANEL_IDLE_SECONDS = 30.0
 # How long to wait for a panel that another shortcut is starting on the same port.
 PANEL_START_WAIT_SECONDS = 20.0
+# Native Windows warning dialog auto-dismiss timeout (milliseconds).
+_WINDOWS_ALERT_TIMEOUT_MS = 15000
 
 
 class LaunchError(RuntimeError):
     """A user-facing reason why the app did not start."""
 
 
-def run(app_id: str, *, state_dir: Path, panel_port: int, mixed_port: int, controller_port: int) -> int:
+def run(app_id: str, *, state_dir: Path, panel_port: int, mixed_port: int, controller_port: int,
+        windowless: bool = False) -> int:
     try:
         if not isinstance(app_id, str) or not _APP_ID_RE.fullmatch(app_id):
             raise LaunchError("快捷方式中的应用 ID 无效，请在面板中重新创建快捷方式。")
@@ -52,14 +58,14 @@ def run(app_id: str, *, state_dir: Path, panel_port: int, mixed_port: int, contr
         _launch_in_panel(panel_port, state, app_id)
         return 0
     except (RuntimeError, ValueError) as exc:  # LaunchError, PanelError and the runtime's own refusals
-        return _report(str(exc))
+        return _report(str(exc), show_dialog=windowless)
     except OSError as exc:
-        return _report(f"系统拒绝了启动请求：{exc.strerror or exc}")
+        return _report(f"系统拒绝了启动请求：{exc.strerror or exc}", show_dialog=windowless)
     except Exception as exc:
         # A desktop shortcut has no console, so even an unexpected failure must reach the user.
         if sys.stderr is not None:
             traceback.print_exc(file=sys.stderr)
-        return _report(f"启动失败：{exc}")
+        return _report(f"启动失败：{exc}", show_dialog=windowless)
 
 
 def _launch_in_panel(port: int, state: dict, app_id: str) -> None:
@@ -87,6 +93,7 @@ def _host_panel(server, app_id: str, state_dir: Path, panel_port: int, mixed_por
     _stop_on_signal(stop, explicit_interrupt)
     manager = None
     serving = None
+    idle_exit = False
     try:
         manager = Manager(state_dir, panel_port, mixed_port=mixed_port, controller_port=controller_port)
         if manager.app(app_id) is None:
@@ -101,6 +108,10 @@ def _host_panel(server, app_id: str, state_dir: Path, panel_port: int, mixed_por
         while not stop.wait(0.5):
             if server.quit_requested.is_set():
                 break
+            if not server.hosted:
+                # Promoted to resident mode by a permanent panel launch.
+                idle_since = None
+                continue
             global_capture = (getattr(manager, 'capture_mode', 'applications') == 'global'
                               and (manager.core is not None or getattr(manager, '_global_fault', False)))
             if manager.has_active_apps() or server.viewer_recent() or global_capture:
@@ -108,13 +119,19 @@ def _host_panel(server, app_id: str, state_dir: Path, panel_port: int, mixed_por
             elif idle_since is None:
                 idle_since = time.monotonic()
             elif time.monotonic() - idle_since >= PANEL_IDLE_SECONDS:
+                idle_exit = True
                 break
     finally:
         if serving is not None:
             server.shutdown()
         server.server_close()
         if manager is not None:
-            manager.close(restore_global=(explicit_interrupt.is_set() or server.quit_requested.is_set()))
+            clean_idle = (
+                idle_exit
+                and not getattr(manager, "_global_fault", False)
+                and not getattr(manager, "error", "")
+            )
+            manager.close(restore_global=(explicit_interrupt.is_set() or server.quit_requested.is_set() or clean_idle))
 
 
 def _stop_on_signal(stop: threading.Event, explicit_interrupt: threading.Event | None = None) -> None:
@@ -132,11 +149,63 @@ def _stop_on_signal(stop: threading.Event, explicit_interrupt: threading.Event |
                 pass
 
 
-def _report(message: str) -> int:
+def _windows_interactive_desktop() -> bool:
+    """True only when running on an interactive, visible Windows window station."""
+    if sys.platform != "win32" or os.name != "nt":
+        return False
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.GetProcessWindowStation.restype = wintypes.HANDLE
+        winsta = user32.GetProcessWindowStation()
+        if not winsta:
+            return False
+
+        class UserObjectFlags(ctypes.Structure):
+            _fields_ = [("fInherit", wintypes.BOOL), ("fReserved", wintypes.BOOL), ("dwFlags", wintypes.DWORD)]
+
+        flags = UserObjectFlags()
+        needed = wintypes.DWORD()
+        user32.GetUserObjectInformationW.argtypes = [
+            wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
+        ]
+        user32.GetUserObjectInformationW.restype = wintypes.BOOL
+        # UOI_FLAGS = 1, WSF_VISIBLE = 0x0001
+        if not user32.GetUserObjectInformationW(winsta, 1, ctypes.byref(flags), ctypes.sizeof(flags), ctypes.byref(needed)):
+            return False
+        return bool(flags.dwFlags & 0x0001)
+    except Exception:
+        return False
+
+
+def _windows_alert(title: str, message: str, *, timeout_ms: int = _WINDOWS_ALERT_TIMEOUT_MS) -> bool:
+    """Show a bounded native dialog for a windowless Windows shortcut failure."""
+    if not _windows_interactive_desktop():
+        return False
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        dialog = getattr(user32, "MessageBoxTimeoutW", None)
+        if dialog is None:
+            return False
+        dialog.argtypes = [
+            wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.UINT, wintypes.WORD, wintypes.DWORD,
+        ]
+        dialog.restype = ctypes.c_int
+        # MB_OK | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST
+        dialog(None, message, title, 0x00000030 | 0x00010000 | 0x00040000, 0, timeout_ms)
+        return True
+    except Exception:
+        return False
+
+
+def _report(message: str, *, show_dialog: bool = False) -> int:
     title = "RuleProxy 无法启动应用"
     if sys.stderr is not None:
         print(f"{title}：{message}", file=sys.stderr, flush=True)
-    _notify(title, message)
+    if sys.platform == "win32":
+        if show_dialog:
+            _windows_alert(title, message)
+    else:
+        _notify(title, message)
     return 1
 
 

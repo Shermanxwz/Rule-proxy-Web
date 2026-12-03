@@ -146,6 +146,17 @@
       const app = (state.apps || []).find((item) => String(item.id) === control.dataset.appId);
       control.disabled = busy || !app || !!app.active || !!app.cleanup_pending || !!app.profile_preparing;
     });
+    ui.apps.querySelectorAll('.app-new-window').forEach((control) => {
+      const app = (state.apps || []).find((item) => String(item.id) === control.dataset.appId);
+      const canLaunch = !!(app && app.enabled && running && protectedBackend && !recoveryPending);
+      control.disabled = busy || !app || !!app.profile_preparing || !!app.cleanup_pending || !canLaunch;
+      control.title = app?.profile_preparing ? '正在检查应用资料，请稍候'
+        : (app?.cleanup_pending ? '请先关闭守卫并等待清理完成'
+        : (!app?.enabled ? '请先启用此应用'
+        : (!running ? '请先启动核心'
+        : (!protectedBackend ? '本机代理能力不可用'
+        : '为此 Web 应用额外打开一个独立窗口（可同时开多个窗口）'))));
+    });
     ui.apps.querySelectorAll('.app-action').forEach((control) => {
       const app = (state.apps || []).find((item) => String(item.id) === control.dataset.appId);
       const canLaunch = app && app.enabled && running && protectedBackend && !recoveryPending;
@@ -269,6 +280,20 @@
 
   function appTools(app) {
     const tools = textElement('div', 'app-tools');
+    if (canOpenNewWindow(app)) {
+      const openWindow = textElement('button', 'button button-secondary app-new-window', '新开窗口 ↗');
+      openWindow.type = 'button';
+      const canLaunch = !!(app.enabled && state?.running && state?.protection?.supported && !needsRecovery(state));
+      openWindow.disabled = busy || !!app.profile_preparing || !!app.cleanup_pending || !canLaunch;
+      openWindow.title = !app.enabled ? '请先启用此应用'
+        : (!state?.running ? '请先启动核心'
+        : (!state?.protection?.supported ? '本机代理能力不可用'
+        : '为此 Web 应用额外打开一个独立窗口（可同时开多个窗口）'));
+      openWindow.dataset.appId = String(app.id);
+      openWindow.dataset.appControl = `${app.id}:new-window`;
+      openWindow.addEventListener('click', () => launchNewWindow(app));
+      tools.append(openWindow);
+    }
     const shortcut = textElement('button', 'button button-secondary app-shortcut', '创建快捷方式');
     shortcut.type = 'button';
     shortcut.title = '生成系统启动入口，不打开面板也能启动这个应用';
@@ -332,6 +357,14 @@
     mutate(`/api/apps/${encodeURIComponent(app.id)}/shortcut`, { body: {} }, {
       notice: (result) => `快捷方式已创建：${((result && result.created) || []).join('；')}。`,
     });
+  }
+
+  function isChromiumAdapter(adapter) {
+    return ['chrome', 'chromium', 'edge', 'brave'].includes(adapter);
+  }
+
+  function canOpenNewWindow(app) {
+    return !!app && !!app.web_app && isChromiumAdapter(app.adapter) && (isWindows() || isGlobal());
   }
 
   function isBrowserAdapter(adapter) {
@@ -674,7 +707,7 @@
       if (options.launch) {
         const detail = result.detail ? ` ${result.detail}` : '';
         showError('');
-        setNotice(`${options.launch}已启动。${detail}`);
+        setNotice(`${options.launch}${options.newWindow || result.new_window ? '已请求新开窗口' : '已启动'}。${detail}`);
         await readState({ quiet: true });
       } else if (options.stopped) {
         showError('');
@@ -734,6 +767,15 @@
   function launchApp(app) {
     if (!state || !state.running || !state.protection || !state.protection.supported || !app.enabled || app.active || app.cleanup_pending || app.profile_preparing) return;
     mutate(`/api/apps/${encodeURIComponent(app.id)}/launch`, {}, { launch: app.label || '应用' });
+  }
+
+  function launchNewWindow(app) {
+    if (!state || !state.running || !state.protection || !state.protection.supported
+        || needsRecovery(state) || !app.enabled || app.cleanup_pending || app.profile_preparing) return;
+    mutate(`/api/apps/${encodeURIComponent(app.id)}/launch`, { body: { new_window: true } }, {
+      launch: app.label || '应用',
+      newWindow: true,
+    });
   }
 
   function stopApp(app) {

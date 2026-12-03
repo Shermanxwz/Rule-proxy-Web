@@ -122,6 +122,14 @@ async function mount(initial) {
           assert.ok(app); assert.deepEqual(request.body, {});
           app.active = false;
         }
+        else if (url.endsWith('/launch')) {
+          const app = session.server.apps.find(app => url === `/api/apps/${encodeURIComponent(app.id)}/launch`);
+          assert.ok(app);
+          if (!request.body.new_window) app.active = true;
+          return {ok: true, status: 200, json: async () => ({
+            pid: 4242, adapter: app.adapter, ...(request.body.new_window ? {new_window: true} : {}), detail: 'ok',
+          })};
+        }
         else {
           const app = session.server.apps.find(app => url === `/api/apps/${encodeURIComponent(app.id)}/profile`);
           assert.ok(app, `unexpected mutation: ${url}`);
@@ -478,6 +486,36 @@ for (const platform of ['Linux', 'Windows']) {
 const beforeMode = hint(); session.server.capture_mode = 'global'; await session.poll();
 assert.equal(hint(), beforeMode);
 assert.equal(session.posts().length, 0);
+''')
+
+
+    def test_web_app_new_window_button_visibility_enablement_and_post(self):
+        self.run_case(r'''
+for (const active of [false, true]) {
+  for (const original of [false, true]) {
+    const session = await mount(makeState('Windows', [pwa({active, use_original_data: original})]));
+    const button = session.rows()[0].querySelector('.app-new-window');
+    assert.ok(button, 'Windows Web App must expose a new-window button');
+    assert.equal(button.textContent, '新开窗口 ↗');
+    assert.equal(button.disabled, false);
+    button.dispatch('click'); await flush();
+    const request = session.posts().at(-1);
+    assert.equal(request.url, '/api/apps/pwa%2Fone/launch');
+    assert.deepEqual(request.body, {new_window: true});
+    assert.match(session.element('global-error').textContent, /已请求新开窗口/);
+  }
+}
+const stopped = await mount(makeState('Windows', [pwa({active: false})], {running: false}));
+assert.equal(stopped.rows()[0].querySelector('.app-new-window').disabled, true);
+const disabledApp = await mount(makeState('Windows', [pwa({enabled: false})]));
+assert.equal(disabledApp.rows()[0].querySelector('.app-new-window').disabled, true);
+const linuxIsolated = await mount(makeState('Linux', [pwa({path: '/opt/browser/browser'})], {capture_mode: 'applications'}));
+assert.equal(linuxIsolated.rows()[0].querySelector('.app-new-window'), null);
+const linuxGlobal = await mount(makeState('Linux', [pwa({path: '/opt/browser/browser'})], {capture_mode: 'global'}));
+assert.ok(linuxGlobal.rows()[0].querySelector('.app-new-window'));
+const ordinary = pwa(); delete ordinary.web_app;
+const plainBrowser = await mount(makeState('Windows', [ordinary]));
+assert.equal(plainBrowser.rows()[0].querySelector('.app-new-window'), null);
 ''')
 
 

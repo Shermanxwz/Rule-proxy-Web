@@ -10,6 +10,9 @@ import uuid
 
 from .windows_proxy_policy import MAX_MESSAGE, SERVICE_NAME, ProxyError
 
+_READ_ONLY_OPS = frozenset({"status", "global_status"})
+_TRANSIENT_PIPE_WINERRORS = frozenset({2, 109, 121, 231, 232, 233})
+
 
 def current_user_sid() -> str:
     if os.name != "nt":
@@ -53,16 +56,16 @@ class Client:
 
     def _open_pipe(self, api, timeout=45):
         """Retry only connection acquisition, before any request is sent."""
-        from .windows_proxy_service import ServiceControl
+        from .windows_proxy_service import ServiceControl, _advance_active_elapsed
         kernel = api.kernel
-        deadline = time.monotonic() + timeout
+        elapsed, last = 0.0, time.monotonic()
         last_error = 2
         while True:
-            remaining = deadline - time.monotonic()
+            remaining = timeout - elapsed
             if remaining <= 0:
                 raise ProxyError("backend_unavailable", "等待 Windows 代理控制管道超时。错误码：" + str(last_error))
             # No pipe instances makes WaitNamedPipe fail immediately, ignoring
-            # its timeout. Slice busy waits and use one overall deadline.
+            # its timeout. Slice busy waits and clamp monotonic jumps across sleep.
             if kernel.WaitNamedPipeW(self.pipe, max(1, min(250, int(remaining * 1000)))):
                 handle = kernel.CreateFileW(self.pipe, 0xC0000000, 0, None, 3, 0x40000000, None)
                 if handle != ctypes.c_void_p(-1).value:
@@ -70,6 +73,7 @@ class Client:
                 last_error = ctypes.get_last_error()
             else:
                 last_error = ctypes.get_last_error()
+            elapsed, last = _advance_active_elapsed(elapsed, last, time.monotonic())
             if last_error not in {2, 3, 121, 231}:
                 raise ProxyError("backend_unavailable", "无法打开 Windows 代理控制管道。错误码：" + str(last_error))
             try:
@@ -78,26 +82,21 @@ class Client:
                 raise ProxyError("backend_unavailable", "Windows 代理控制服务不可用，请运行安装或修复。") from exc
             if status["state"] not in {2, 4}:  # START_PENDING or RUNNING
                 raise ProxyError("backend_unavailable", "Windows 代理控制服务未运行，请运行安装或修复。")
-            time.sleep(min(.05, max(0, deadline - time.monotonic())))
+            pause = min(.05, max(0.0, timeout - elapsed))
+            if pause > 0:
+                time.sleep(pause)
+                elapsed, last = _advance_active_elapsed(elapsed, last, time.monotonic())
 
-    def request(self, operation: str, **fields) -> dict:
-        if os.name != "nt":
-            raise ProxyError("unsupported_platform", "Windows 后端仅适用于 Windows。")
-        request = {"schema_version": 1, "request_id": uuid.uuid4().hex,
-                   "op": operation, "client_pid": os.getpid(), **fields}
-        raw = json.dumps(request, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        if len(raw) > MAX_MESSAGE:
-            raise ProxyError("invalid_request", "控制请求过大。")
-        from .windows_proxy_service import PipeAPI, ServiceControl
-        api = PipeAPI()
+    @staticmethod
+    def _is_transient_read_error(exc: BaseException) -> bool:
+        if isinstance(exc, ProxyError):
+            return exc.code == "request_timeout"
+        if isinstance(exc, OSError):
+            return getattr(exc, "winerror", None) in _TRANSIENT_PIPE_WINERRORS
+        return False
+
+    def _request_once(self, api, service_control_cls, operation: str, request_id: str, raw: bytes) -> dict:
         kernel = api.kernel
-        kernel.WaitNamedPipeW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD]
-        kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
-            wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
-        kernel.CreateFileW.restype = wintypes.HANDLE
-        kernel.SetNamedPipeHandleState.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD),
-                                                  wintypes.LPVOID, wintypes.LPVOID]
-        kernel.GetNamedPipeServerProcessId.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.ULONG)]
         handle = self._open_pipe(api)
         try:
             server_pid = wintypes.ULONG()
@@ -105,7 +104,7 @@ class Client:
                 raise ctypes.WinError(ctypes.get_last_error())
             # Authenticated users can query SCM status; they need not open the
             # LocalSystem server's access token to authenticate this pipe.
-            registered = ServiceControl().status(SERVICE_NAME)
+            registered = service_control_cls().status(SERVICE_NAME)
             if registered["state"] != 4 or registered["pid"] != server_pid.value:
                 raise ProxyError("access_denied", "控制管道不属于已安装的 Windows 服务。")
             mode = wintypes.DWORD(2)
@@ -117,7 +116,7 @@ class Client:
                                      timeout=90 if operation == "global_start" else 45)
             # The broker waits for this bounded ACK before disconnecting, so a
             # completed write cannot discard a response still in the pipe.
-            api.operation(handle, "write", buffer=ctypes.create_string_buffer(b"1", 1), timeout=2)
+            api.operation(handle, "write", buffer=ctypes.create_string_buffer(b"1", 1), timeout=5)
         finally:
             kernel.CloseHandle(handle)
         try:
@@ -125,7 +124,7 @@ class Client:
         except (ValueError, UnicodeError) as exc:
             raise ProxyError("invalid_response", "Windows 控制服务返回无效响应。") from exc
         if (not isinstance(response, dict) or response.get("schema_version") != 1
-                or response.get("request_id") != request["request_id"]):
+                or response.get("request_id") != request_id):
             raise ProxyError("invalid_response", "Windows 控制服务响应身份不匹配。")
         if response.get("ok") is not True:
             raise ProxyError(str(response.get("code", "backend_error")),
@@ -134,3 +133,39 @@ class Client:
         if not isinstance(result, dict):
             raise ProxyError("invalid_response", "Windows 控制服务状态无效。")
         return result
+
+    def request(self, operation: str, **fields) -> dict:
+        if os.name != "nt":
+            raise ProxyError("unsupported_platform", "Windows 后端仅适用于 Windows。")
+
+        def build_frame():
+            request_id = uuid.uuid4().hex
+            request = {"schema_version": 1, "request_id": request_id,
+                       "op": operation, "client_pid": os.getpid(), **fields}
+            encoded = json.dumps(request, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            if len(encoded) > MAX_MESSAGE:
+                raise ProxyError("invalid_request", "控制请求过大。")
+            return request_id, encoded
+
+        request_id, raw = build_frame()
+        from .windows_proxy_service import PipeAPI, ServiceControl
+        api = PipeAPI()
+        kernel = api.kernel
+        kernel.WaitNamedPipeW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD]
+        kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+            wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+        kernel.CreateFileW.restype = wintypes.HANDLE
+        kernel.SetNamedPipeHandleState.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD),
+                                                  wintypes.LPVOID, wintypes.LPVOID]
+        kernel.GetNamedPipeServerProcessId.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.ULONG)]
+        # Only pure read-only status probes retry transient sleep/pipe errors;
+        # mutating requests are never replayed after transport uncertainty.
+        backoffs = (0.25, 0.5) if operation in _READ_ONLY_OPS else ()
+        for attempt in range(len(backoffs) + 1):
+            try:
+                return self._request_once(api, ServiceControl, operation, request_id, raw)
+            except (ProxyError, OSError) as exc:
+                if attempt >= len(backoffs) or not self._is_transient_read_error(exc):
+                    raise
+                time.sleep(backoffs[attempt])
+                request_id, raw = build_frame()

@@ -85,6 +85,12 @@ def _log_service_error(context, error):
         return False
 
 
+def _advance_active_elapsed(elapsed: float, last: float, now: float, *, max_step: float = 0.5) -> tuple[float, float]:
+    """Accumulate active wait time while clamping monotonic jumps across system sleep."""
+    delta = max(0.0, now - last)
+    return elapsed + min(delta, max_step), now
+
+
 def _windows():
     if os.name != "nt":
         raise ProxyError("setup_required", "请在 Windows 上运行安装或修复。")
@@ -333,7 +339,7 @@ class ServiceControl:
     def set_running(self, running, timeout=18):
         desired = 4 if running else 1
         service = self._open(policy.ENGINE_SERVICE_NAME, 4 | (16 if running else 32))
-        deadline = time.monotonic() + timeout
+        elapsed, last = 0.0, time.monotonic()
         try:
             state = self.status()["state"]
             if state == desired:
@@ -345,13 +351,14 @@ class ServiceControl:
                 data = (wintypes.DWORD * 7)()
                 if not self.api.ControlService(service, 1, data) and ctypes.get_last_error() != 1062:
                     raise ctypes.WinError(ctypes.get_last_error())
-            while time.monotonic() < deadline:
+            while elapsed < timeout:
                 status = self.status()
                 if status["state"] == desired:
                     return status
                 if running and status["state"] == 1:
                     raise ProxyError("backend_start_failed", "ProxiFyre 服务启动后退出。")
                 time.sleep(.1)
+                elapsed, last = _advance_active_elapsed(elapsed, last, time.monotonic())
             raise ProxyError("backend_timeout", "等待 ProxiFyre 服务状态超时。")
         finally:
             self.api.CloseServiceHandle(service)
@@ -1091,6 +1098,7 @@ class Broker:
         self.ipc_mode = 'antigravity'
         self.ipc_groups = ()
         self.ipc_path_epochs = {}
+        self._last_ipc_refresh = None
 
     def _ipc_available(self):
         return self.ipc_factory is not None or all(name in self.metadata.get('files', {}) for name in (
@@ -1144,6 +1152,7 @@ class Broker:
         self.ipc_enabled_after = None
         self.ipc_groups = ()
         self.ipc_path_epochs = {}
+        self._last_ipc_refresh = None
 
     def _ipc_pair_from_paths(self):
         from ruleproxy.windows_antigravity import routing_paths
@@ -1179,6 +1188,7 @@ class Broker:
     def _refresh_ipc(self):
         if self.ipc_tracker is None or self.ipc_error is not None:
             return
+        self._last_ipc_refresh = time.monotonic()
         try:
             self._verify_ipc_base(self.ipc_pair)
             self.ipc_tracker.refresh()
@@ -1465,13 +1475,13 @@ class Broker:
             self.ipc_error = None
         return {"stopped": True, "not_owned": not owned, "generation": self.generation}
 
-    def check_lease(self):
+    def check_lease(self, *, refresh_ipc: bool = True):
         with self.lock:
             if self.ipc_tracker is not None:
                 try:
                     if self.panel is None or self.core is None or not self.panel.alive() or not self.core.alive():
                         self._close_ipc()
-                    else:
+                    elif refresh_ipc:
                         self._refresh_ipc()
                 except Exception:
                     # Keep precise IPC error and handles; never purge base on failure.
@@ -1550,7 +1560,15 @@ class Broker:
         with self.lock:
             if caller_sid != self.metadata["owner_sid"] or request["client_pid"] != caller_pid:
                 raise ProxyError("access_denied", "控制请求身份不匹配。")
-            self.check_lease()
+            last_refresh = getattr(self, "_last_ipc_refresh", None)
+            refresh_ipc = (
+                request["op"] != "status"
+                or (
+                    self.ipc_tracker is not None
+                    and (last_refresh is None or time.monotonic() - last_refresh >= 2.0)
+                )
+            )
+            self.check_lease(refresh_ipc=refresh_ipc)
             if (self.error is not None and self.error.get("code") == "cleanup_incomplete"
                     and request["op"] in {"container_allow", "apply", "app_guard_apply"}):
                 raise ProxyError("cleanup_incomplete", "旧授权尚未清理完成，请先停止代理后重试。")
@@ -1754,9 +1772,10 @@ class PipeAPI:
                     return 0
                 if error != 997:
                     raise ctypes.WinError(error)
-                deadline = time.monotonic() + timeout
+                elapsed, last = 0.0, time.monotonic()
                 while self.kernel.WaitForSingleObject(event, 200) != 0:
-                    if time.monotonic() >= deadline or (stop is not None and stop.is_set()):
+                    elapsed, last = _advance_active_elapsed(elapsed, last, time.monotonic())
+                    if elapsed >= timeout or (stop is not None and stop.is_set()):
                         self.kernel.CancelIoEx(handle, ctypes.byref(overlapped))
                         self.kernel.GetOverlappedResult(handle, ctypes.byref(overlapped), ctypes.byref(count), True)
                         raise ProxyError("request_timeout", "控制管道请求超时。")
@@ -1807,9 +1826,11 @@ def serve(broker, stopping):
     name = "\\\\.\\pipe\\" + broker.metadata["pipe_name"]
     watchdog_errors = []
     def monitor():
+        tick = 0
         while not stopping.wait(.5):
+            tick += 1
             try:
-                broker.check_lease()
+                broker.check_lease(refresh_ipc=(tick % 4 == 0))
             except Exception as exc:
                 _log_service_error("watchdog", exc)
                 watchdog_errors.append(exc)
@@ -1845,7 +1866,7 @@ def serve(broker, stopping):
                     raw = json.dumps(response, ensure_ascii=True).encode("ascii")
                     api.operation(handle, "write", buffer=ctypes.create_string_buffer(raw, len(raw)), stop=stopping)
                     acknowledgement = ctypes.create_string_buffer(1)
-                    api.operation(handle, "read", buffer=acknowledgement, timeout=2, stop=stopping)
+                    api.operation(handle, "read", buffer=acknowledgement, timeout=5, stop=stopping)
             except (OSError, ProxyError):
                 pass
             finally:

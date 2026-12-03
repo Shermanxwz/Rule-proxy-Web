@@ -150,6 +150,7 @@ class Manager:
         self._proxy_watchdog_armed = False
         self.error = ""
         self.active = {}
+        self._aux_processes = {}
         self._antigravity_recovery = {}
         self._profile_preparing: set[str] = set()
         self._windows_backend = None
@@ -442,7 +443,7 @@ class Manager:
         with self.lock:
             if self.quitting or self.closed.is_set():
                 raise ValueError('面板正在退出，不能切换接管模式。')
-            if self.core or self.active or self._profile_preparing:
+            if self.core or self.active or self._aux_processes or self._profile_preparing:
                 raise ValueError('请先关闭本工具启动的应用并停止核心，再切换接管模式。')
             if self._global_fault or self._restore_pending:
                 raise ValueError('上次网络恢复尚未完成，请先点击停止重试。')
@@ -1094,7 +1095,9 @@ class Manager:
             if task is not None:
                 task.cancel()
 
-    def launch(self, ident):
+    def launch(self, ident, *, new_window: bool = False):
+        if not isinstance(new_window, bool):
+            raise ValueError("new_window 必须是布尔值。")
         with self.lock:
             if self.quitting or self.closed.is_set():
                 raise ValueError("面板正在退出，不能启动应用。")
@@ -1108,15 +1111,61 @@ class Manager:
                 raise ValueError("请先启动代理。")
             if not self.protection()["supported"]:
                 raise ValueError(self.protection()["detail"])
+            global_mode = self.capture_mode == 'global'
+            can_multi_window = (sys.platform == 'win32' or global_mode) and app['adapter'] == 'chromium'
+            if new_window and not can_multi_window:
+                raise ValueError("当前应用或运行模式不支持新开窗口。")
+
+            def launch_detail() -> str:
+                text = ('全局系统代理已启用；应用同时继承本机代理设置。' if global_mode else
+                        '兼容模式的程序及辅助路径代理已启用；支持原生代理的应用同时使用本机代理。' if sys.platform == 'win32' else
+                        '仅此隔离实例受保护。不支持的流量阻断，不会直连。')
+                if sys.platform == 'win32' and app.get('web_app') and app.get('use_original_data'):
+                    text = ('全局系统代理已启用；' if global_mode else '兼容模式的程序及辅助路径代理已启用；')
+                    text += '本次启动请求附带本机代理设置。'
+                if app.get('web_app'):
+                    if sys.platform == 'win32':
+                        from .windows_web_apps import WEB_APP_DETAIL, WEB_APP_ORIGINAL_DETAIL
+                        web_detail = WEB_APP_ORIGINAL_DETAIL if app.get('use_original_data') else WEB_APP_DETAIL
+                    else:
+                        from .linux_web_apps import web_app_detail
+                        web_detail = web_app_detail(app.get('use_original_data', False), global_mode=global_mode)
+                    text += ' ' + web_detail
+                if app.get("use_original_data") and not app.get('web_app'):
+                    text += (" 使用原应用资料；启动请求可能交给已有窗口，已有进程不会由面板接管或关闭。"
+                             if sys.platform == "win32" else " 直接共用原应用资料；修改会同步到原应用，请勿同时启动原应用。")
+                return text
+
             if ident in self.active and self.active[ident][0].poll() is None:
                 if getattr(self.active[ident][1], "failed_process", None) is not None:
                     raise ValueError("上次启动的隔离守卫尚未完成清理，请先点击关闭守卫。")
-                isolated = sys.platform != 'win32' and self.capture_mode != 'global'
+                auto_relaunch_web_app = sys.platform == 'win32' and bool(app.get('web_app'))
+                if (auto_relaunch_web_app or new_window) and can_multi_window:
+                    if sys.platform == 'win32' and not global_mode:
+                        routed = {path.replace('/', '\\').casefold() for path in self._windows_paths}
+                        if app['path'].replace('/', '\\').casefold() not in routed:
+                            self._sync_windows_policy()
+                    options = {'transparent': True, 'native_proxy': True,
+                               'system_proxy': self.uses_system_proxy, 'new_window': True}
+                    command, env, _detail = prepare_app(app, self.mixed_port, self.directory / "profiles", **options)
+                    if sys.platform == "win32":
+                        from .windows_app_process import launch
+                        extra = launch(command, env, native_proxy_port=self.mixed_port)
+                    else:
+                        extra = subprocess.Popen(command, env=env, start_new_session=True)
+                    aux_map = self.__dict__.setdefault('_aux_processes', {})
+                    live = [proc for proc in aux_map.get(ident, ()) if proc.poll() is None]
+                    live.append(extra)
+                    aux_map[ident] = live
+                    self.error = ""
+                    detail = launch_detail()
+                    return {"pid": extra.pid, "adapter": app["adapter"], "new_window": True,
+                            "detail": f"已请求新开应用窗口。 {detail}"}
+                isolated = sys.platform != 'win32' and not global_mode
                 return {"pid": self.active[ident][0].pid, "adapter": app["adapter"],
                         "detail": "这个应用已经在隔离中运行。" if isolated else "这个应用已经在运行。"}
             if ident in self.active:
                 self.stop_app(ident)
-            global_mode = self.capture_mode == 'global'
             if sys.platform == 'win32':
                 if global_mode:
                     self._bind_store_app(app)
@@ -1130,6 +1179,8 @@ class Manager:
             profile = self.directory / "profiles" / ident
             options = ({'transparent': True, 'native_proxy': True, 'system_proxy': self.uses_system_proxy}
                        if sys.platform == 'win32' or global_mode else {})
+            if new_window:
+                options['new_window'] = True
             command, env, _detail = prepare_app(app, self.mixed_port, self.directory / "profiles", **options)
             if sys.platform == "linux" and not global_mode:
                 from .linux_runtime import downloads_folder, launch
@@ -1159,23 +1210,10 @@ class Manager:
             self.active[ident] = (process, resource)
             self._start_antigravity_recovery(ident, app, process)
             self.error = ""
-            detail = ('全局系统代理已启用；应用同时继承本机代理设置。' if global_mode else
-                      '兼容模式的程序及辅助路径代理已启用；支持原生代理的应用同时使用本机代理。' if sys.platform == 'win32' else
-                      '仅此隔离实例受保护。不支持的流量阻断，不会直连。')
-            if sys.platform == 'win32' and app.get('web_app') and app.get('use_original_data'):
-                detail = ('全局系统代理已启用；' if global_mode else '兼容模式的程序及辅助路径代理已启用；')
-                detail += '本次启动请求附带本机代理设置。'
-            if app.get('web_app'):
-                if sys.platform == 'win32':
-                    from .windows_web_apps import WEB_APP_DETAIL, WEB_APP_ORIGINAL_DETAIL
-                    web_detail = WEB_APP_ORIGINAL_DETAIL if app.get('use_original_data') else WEB_APP_DETAIL
-                else:
-                    from .linux_web_apps import web_app_detail
-                    web_detail = web_app_detail(app.get('use_original_data', False), global_mode=global_mode)
-                detail += ' ' + web_detail
-            if app.get("use_original_data") and not app.get('web_app'):
-                detail += (" 使用原应用资料；启动请求可能交给已有窗口，已有进程不会由面板接管或关闭。"
-                           if sys.platform == "win32" else " 直接共用原应用资料；修改会同步到原应用，请勿同时启动原应用。")
+            detail = launch_detail()
+            if new_window:
+                return {"pid": process.pid, "adapter": app["adapter"], "new_window": True,
+                        "detail": f"已请求新开应用窗口。 {detail}"}
             return {"pid": process.pid, "adapter": app["adapter"], "detail": detail}
 
     def stop_app(self, ident):
@@ -1183,6 +1221,30 @@ class Manager:
             task = getattr(self, '_antigravity_recovery', {}).pop(ident, None)
             if task is not None:
                 task.cancel()
+            aux_map = getattr(self, '_aux_processes', None)
+            aux_error = None
+            if aux_map and ident in aux_map:
+                remaining = []
+                for extra in list(aux_map.get(ident, ())):
+                    if extra.poll() is not None:
+                        continue
+                    try:
+                        if sys.platform == "win32":
+                            extra.terminate()
+                            extra.wait(timeout=10)
+                        elif sys.platform == "linux" and self.capture_mode != 'global':
+                            from .linux_runtime import stop as stop_sandboxed_app
+                            stop_sandboxed_app(extra)
+                        else:
+                            stop_process(extra)
+                    except Exception as exc:
+                        remaining.append(extra)
+                        if aux_error is None:
+                            aux_error = exc
+                if remaining:
+                    aux_map[ident] = remaining
+                else:
+                    aux_map.pop(ident, None)
             owned = self.active.get(ident)
             if owned:
                 process, resource = owned
@@ -1196,11 +1258,16 @@ class Manager:
                     stop_process(process)
                 close_resource(resource)
                 self.active.pop(ident, None)
+            if aux_error is not None:
+                raise aux_error
 
     def has_active_apps(self):
         """True while any instance this panel started is still running."""
         with self.lock:
-            return any(process.poll() is None for process, _resource in self.active.values())
+            if any(process.poll() is None for process, _resource in self.active.values()):
+                return True
+            aux_map = getattr(self, '_aux_processes', None)
+            return bool(aux_map and any(proc.poll() is None for procs in aux_map.values() for proc in procs))
 
     def stop(self, *, retain_app_guard=False):
         """Restore desktop state; fault cleanup must retain the independent guard."""
@@ -1208,7 +1275,8 @@ class Manager:
             self._proxy_watchdog_armed = False
             errors = []
             app_errors = []
-            for ident in list(self.active):
+            aux_map = getattr(self, '_aux_processes', {})
+            for ident in list(dict.fromkeys([*self.active, *aux_map])):
                 try:
                     self.stop_app(ident)
                 except Exception as exc:
@@ -1285,7 +1353,18 @@ class Manager:
             self.quitting = True
 
     def _watch(self):
+        last_tick = None
+        last_backend_check = None
+        resume_grace_until = 0.0
+        timeout_streak = 0
         while not self.closed.wait(0.5):
+            now = time.monotonic()
+            if last_tick is not None and now - last_tick > 5.0:
+                # Monotonic jump across system sleep/hibernate or severe stall:
+                # allow a short wake-up grace window before treating timeouts as faults.
+                resume_grace_until = max(resume_grace_until, now + 8.0)
+                timeout_streak = 0
+            last_tick = now
             with self.lock:
                 if (self.core and self.core.poll() is None and self.uses_system_proxy
                         and not self._restore_pending and not self._proxy_watchdog_healthy()):
@@ -1307,19 +1386,82 @@ class Manager:
                     except Exception:
                         pass  # stop() retains the journal and its precise error.
                 if sys.platform == "win32" and self._windows_paths and self.core:
-                    try:
-                        status = self.windows_backend().snapshot()
-                        if status.get("state") not in {"running", "active"}:
-                            self.error = "Windows 应用代理后端异常，正在关闭此面板启动的应用；故障清理不请求撤销出站守卫，保护状态需另行核实。"
-                            self.stop(retain_app_guard=True)
-                    except Exception:
-                        self.error = "Windows 代理服务状态读取或故障清理失败，正在关闭此面板启动的应用；出站守卫状态尚未确认。"
+                    due = (
+                        last_backend_check is None
+                        or timeout_streak > 0
+                        or (now < resume_grace_until and now - last_backend_check >= 1.0)
+                        or now - last_backend_check >= 2.0
+                    )
+                    if due:
                         try:
-                            self.stop(retain_app_guard=True)
-                        except Exception:
-                            traceback.print_exc()
+                            status = self.windows_backend().snapshot()
+                            post_now = time.monotonic()
+                            if post_now - now > 5.0:
+                                resume_grace_until = max(resume_grace_until, post_now + 8.0)
+                                timeout_streak = 0
+                            last_tick = post_now
+                            last_backend_check = post_now
+                            if status.get("state") in {"running", "active"}:
+                                timeout_streak = 0
+                            elif status.get("code") == "request_timeout":
+                                if post_now < resume_grace_until:
+                                    timeout_streak = 0
+                                else:
+                                    timeout_streak += 1
+                                    if timeout_streak >= 3:
+                                        timeout_streak = 0
+                                        self.error = "Windows 应用代理后端连续超时，正在关闭此面板启动的应用；故障清理不请求撤销出站守卫，保护状态需另行核实。"
+                                        self.stop(retain_app_guard=True)
+                            else:
+                                timeout_streak = 0
+                                self.error = "Windows 应用代理后端异常，正在关闭此面板启动的应用；故障清理不请求撤销出站守卫，保护状态需另行核实。"
+                                self.stop(retain_app_guard=True)
+                        except Exception as exc:
+                            post_now = time.monotonic()
+                            if post_now - now > 5.0:
+                                resume_grace_until = max(resume_grace_until, post_now + 8.0)
+                                timeout_streak = 0
+                            last_tick = post_now
+                            last_backend_check = post_now
+                            if getattr(exc, "code", None) == "request_timeout":
+                                if post_now < resume_grace_until:
+                                    timeout_streak = 0
+                                else:
+                                    timeout_streak += 1
+                                    if timeout_streak >= 3:
+                                        timeout_streak = 0
+                                        self.error = "Windows 代理服务状态读取连续超时，正在关闭此面板启动的应用；出站守卫状态尚未确认。"
+                                        try:
+                                            self.stop(retain_app_guard=True)
+                                        except Exception:
+                                            traceback.print_exc()
+                            else:
+                                timeout_streak = 0
+                                self.error = "Windows 代理服务状态读取或故障清理失败，正在关闭此面板启动的应用；出站守卫状态尚未确认。"
+                                try:
+                                    self.stop(retain_app_guard=True)
+                                except Exception:
+                                    traceback.print_exc()
+                else:
+                    last_backend_check = None
+                    timeout_streak = 0
+                aux_map = getattr(self, '_aux_processes', None)
+                if aux_map:
+                    for ident in list(aux_map):
+                        live = [proc for proc in aux_map[ident] if proc.poll() is None]
+                        if live:
+                            aux_map[ident] = live
+                        else:
+                            aux_map.pop(ident, None)
                 for ident, (process, resource) in list(self.active.items()):
                     if process.poll() is not None:
+                        live_aux = aux_map.get(ident) if aux_map else None
+                        if live_aux:
+                            promoted = live_aux.pop(0)
+                            if not live_aux:
+                                aux_map.pop(ident, None)
+                            self.active[ident] = (promoted, resource)
+                            continue
                         try:
                             close_resource(resource)
                         except Exception as exc:
