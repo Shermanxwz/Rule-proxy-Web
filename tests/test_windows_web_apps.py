@@ -38,7 +38,7 @@ class WebAppFixture(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
-        self.root = Path(self.temporary.name)
+        self.root = Path(self.temporary.name).resolve()
         self.programs = self.root / 'Program Files'
         self.local = self.root / 'Local'
         self.chrome = self.programs / 'Google/Chrome/Application/chrome.exe'
@@ -72,7 +72,7 @@ class WebAppFixture(unittest.TestCase):
     def legacy_metadata(self, url=START_URL):
         document = {'extensions': {'settings': {APP_ID: {'state': 1, 'manifest': {
             'name': 'Gemini', 'app': {'launch': {'web_url': url}}}}}}}
-        (self.profile / 'Preferences').write_text(json.dumps(document))
+        (self.profile / 'Preferences').write_text(json.dumps(document), encoding='utf-8')
 
 
 class WebAppDiscoveryTests(WebAppFixture):
@@ -524,7 +524,7 @@ class WebAppManagerTests(WebAppFixture):
             self.add(self.app(label='Same application renamed'))
         self.assertEqual(len(self.manager.settings['apps']), 4)
         settings_path = self.root / 'state/settings.json'
-        persisted = json.loads(settings_path.read_text())['apps']
+        persisted = json.loads(settings_path.read_text(encoding='utf-8'))['apps']
         self.assertEqual([app.get('web_app') for app in persisted],
                          [app.get('web_app') for app in self.manager.settings['apps']])
         before = deepcopy(self.manager.settings['apps'])
@@ -546,7 +546,7 @@ class WebAppManagerTests(WebAppFixture):
         self.assertIs(saved['use_original_data'], True)
         self.assertEqual(saved['compatibility'], web.WEB_APP_ORIGINAL_DETAIL)
         settings_path = self.root / 'state/settings.json'
-        persisted = json.loads(settings_path.read_text())['apps'][0]
+        persisted = json.loads(settings_path.read_text(encoding='utf-8'))['apps'][0]
         self.assertEqual(persisted, saved)
         self.manager.settings['apps'] = []
         with patch.object(web, 'original_profile_directory', side_effect=AssertionError('No profile reads on restore')):
@@ -633,7 +633,7 @@ class WebAppManagerTests(WebAppFixture):
                    {**first, 'id': 'unsafe-url', 'web_app': self.metadata(start_url='file:///C:/secret')},
                    {**first, 'id': 'extra-field', 'web_app': {**self.metadata(), 'user_data_dir': str(self.profile)}}]
         path = self.root / 'state/settings.json'
-        path.write_text(json.dumps({**self.manager.settings, 'apps': records}))
+        path.write_text(json.dumps({**self.manager.settings, 'apps': records}), encoding='utf-8')
         before = path.read_bytes()
         self.manager.settings['apps'] = []
         self.manager._restore_settings()

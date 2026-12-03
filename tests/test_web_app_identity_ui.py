@@ -38,7 +38,7 @@ assert.equal(api.sameApp(app, {path: app.path}), false);
 assert.equal(api.sameApp(app, change({})), true);
 assert.equal(api.sameApp({path: app.path}, {path: app.path}), true);
 '''.replace('PLATFORM', json.dumps(platform)).replace('FUNCTIONS', json.dumps(functions))
-        result = subprocess.run([shutil.which('node'), '-e', script], capture_output=True, text=True, timeout=15)
+        result = subprocess.run([shutil.which('node')], input=script, capture_output=True, text=True, encoding='utf-8', timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_linux_identity_preserves_case_and_backslashes(self):

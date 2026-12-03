@@ -53,7 +53,7 @@ def run_javascript(program):
     node = shutil.which('node')
     if not node:
         raise unittest.SkipTest('Node.js required for offline UI function contracts')
-    result = subprocess.run([node, '-e', program], capture_output=True, text=True,
+    result = subprocess.run([node], input=program, capture_output=True, text=True,
                             encoding='utf-8', timeout=15)
     if result.returncode:
         raise AssertionError(result.stderr)

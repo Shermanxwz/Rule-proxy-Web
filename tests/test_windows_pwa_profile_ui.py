@@ -175,7 +175,7 @@ class WindowsPWAProfileUITests(unittest.TestCase):
         source = (ROOT / 'web/app.js').read_text(encoding='utf-8')
         script = 'const SOURCE = ' + json.dumps(source) + ';\n' + HARNESS
         script += '\n(async () => {\n' + code + '\n})().catch(error => { console.error(error); process.exitCode = 1; });'
-        result = subprocess.run([NODE, '-e', script], capture_output=True, text=True, timeout=20)
+        result = subprocess.run([NODE], input=script, capture_output=True, text=True, encoding='utf-8', timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_all_windows_pwa_browsers_preserve_saved_choice_and_describe_precise_profile(self):
