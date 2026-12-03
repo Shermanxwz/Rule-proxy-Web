@@ -6,7 +6,8 @@
     platform: $('platform-label'), statusDot: $('status-indicator'), statusTitle: $('status-title'),
     statusDetail: $('status-detail'), error: $('global-error'), configState: $('config-state'),
     file: $('yaml-file'), fileName: $('file-name'), yaml: $('yaml-input'), importButton: $('import-button'),
-    core: $('core-path'), saveCore: $('save-core-button'), nodeCards: $('node-cards'), testNodes: $('test-nodes-button'),
+    core: $('core-path'), saveCore: $('save-core-button'), nodeCards: $('node-cards'),
+    testNodes: $('test-nodes-button'), speedtestNodes: $('speedtest-nodes-button'),
     captureMode: $('capture-mode'), captureModeDetail: $('capture-mode-detail'),
     nodeHint: $('node-hint'), proxy: $('proxy-address'), ports: $('port-summary'), version: $('version-label'),
     footerVersion: $('footer-version'), start: $('start-button'), stop: $('stop-button'), apps: $('apps-list'),
@@ -35,8 +36,12 @@
   let refreshingApps = false;
   const nodeResults = new Map();
   const testingNodes = new Set();
+  const nodeSpeedResults = new Map();
+  const speedtestingNodes = new Set();
   let lastNodeSignature = '';
   let testingAllNodes = false;
+  let speedtestingAllNodes = false;
+  let cancelSpeedtestAll = false;
   const isWindows = () => /windows|win32|win64/i.test(String(state && state.platform || ''));
   const isLinux = () => /linux/i.test(String(state && state.platform || ''));
   const isGlobal = () => state?.capture_mode === 'global';
@@ -119,11 +124,21 @@
     ui.importButton.disabled = busy || !ready;
     ui.core.disabled = busy || !ready || running;
     ui.saveCore.disabled = busy || !ready || running;
-    ui.testNodes.disabled = busy || !running || testingAllNodes || !((state && state.nodes) || []).length;
+    const speedtestingAll = typeof speedtestingAllNodes !== 'undefined' && speedtestingAllNodes;
+    const cancellingSpeedtest = typeof cancelSpeedtestAll !== 'undefined' && cancelSpeedtestAll;
+    const speedtestingActive = typeof speedtestingNodes !== 'undefined' ? speedtestingNodes : new Set();
+    ui.testNodes.disabled = busy || !running || testingAllNodes || speedtestingAll || !((state && state.nodes) || []).length;
     ui.testNodes.textContent = testingAllNodes ? '正在测试…' : '测试全部延迟';
+    if (ui.speedtestNodes) {
+      ui.speedtestNodes.disabled = busy || !running || testingAllNodes || !((state && state.nodes) || []).length || (speedtestingAll && cancellingSpeedtest);
+      ui.speedtestNodes.textContent = speedtestingAll ? (cancellingSpeedtest ? '正在停止…' : '停止测速') : '一键测速';
+    }
     ui.nodeCards.querySelectorAll('.node-card-select').forEach((control) => { control.disabled = busy || !imported; });
     ui.nodeCards.querySelectorAll('.node-card-test').forEach((control) => {
-      control.disabled = busy || !running || testingAllNodes || testingNodes.has(control.dataset.node);
+      control.disabled = busy || !running || testingAllNodes || speedtestingAll || testingNodes.has(control.dataset.node) || speedtestingActive.has(control.dataset.node);
+    });
+    ui.nodeCards.querySelectorAll('.node-card-speedtest').forEach((control) => {
+      control.disabled = busy || !running || testingAllNodes || speedtestingAll || speedtestingActive.size > 0;
     });
     ui.start.disabled = busy || !imported || running || recoveryPending || (isGlobal() && !protectedBackend);
     ui.stop.disabled = busy || !ready || !(isGlobal() || running || recoveryPending);
@@ -490,10 +505,15 @@
       ...(app.web_app ? { web_app: app.web_app, use_original_data: false } : {}) } });
   }
 
+  function formatMbps(value) {
+    return typeof value === 'number' && Number.isFinite(value) && value > 0 ? `${value.toFixed(1)} Mbps` : '失败';
+  }
+
   function renderNodes() {
     const nodes = Array.isArray(state?.nodes) ? state.nodes : [];
     const signature = JSON.stringify([nodes, state?.selected_node, state?.running,
-      Array.from(nodeResults), Array.from(testingNodes), testingAllNodes]);
+      Array.from(nodeResults), Array.from(testingNodes), testingAllNodes,
+      Array.from(nodeSpeedResults), Array.from(speedtestingNodes), speedtestingAllNodes]);
     if (signature === lastNodeSignature) return;
     lastNodeSignature = signature;
     ui.nodeCards.replaceChildren();
@@ -510,21 +530,40 @@
       select.type = 'button';
       select.setAttribute('aria-pressed', String(selected));
       select.append(textElement('strong', '', name), textElement('span', '', selected ? `${type || '节点'} · 当前使用` : (type || '点击选择')));
+      const speed = nodeSpeedResults.get(name);
+      if (speedtestingNodes.has(name)) {
+        select.append(textElement('span', 'node-card-metrics', '正在测速（下载/上传峰值）…'));
+      } else if (speed) {
+        const failed = !speed.reachable || (speed.download_peak_mbps == null && speed.upload_peak_mbps == null);
+        const text = failed
+          ? '峰值测速失败'
+          : `↓ ${formatMbps(speed.download_peak_mbps)} · ↑ ${formatMbps(speed.upload_peak_mbps)}`;
+        select.append(textElement('span', `node-card-metrics${failed ? ' is-failed' : ''}`, text));
+      }
       select.addEventListener('click', () => { if (!selected) mutate('/api/node', { body: { name } }); });
+      const actions = textElement('div', 'node-card-actions');
       const result = nodeResults.get(name);
-      const label = testingNodes.has(name) ? '测试中…' : result === null ? '失败' : Number.isInteger(result) ? `${result} ms` : '测速';
+      const label = testingNodes.has(name) ? '测试中…' : result === null ? '失败' : Number.isInteger(result) ? `${result} ms` : '延迟';
       const test = textElement('button', `node-card-test${result === null ? ' is-failed' : ''}`, label);
       test.type = 'button';
       test.dataset.node = name;
-      test.title = `测试 ${name} 到 Google 204 页面的连接`;
+      test.title = `测试 ${name} 到 Google 204 页面的延迟`;
       test.addEventListener('click', () => testNode(name));
-      card.append(select, test);
+      const speedFailed = !!speed && (!speed.reachable || (speed.download_peak_mbps == null && speed.upload_peak_mbps == null));
+      const speedLabel = speedtestingNodes.has(name) ? '测速中…' : (speedFailed ? '失败' : (speed ? '重测' : '测速'));
+      const speedButton = textElement('button', `node-card-speedtest${speedFailed ? ' is-failed' : ''}`, speedLabel);
+      speedButton.type = 'button';
+      speedButton.dataset.node = name;
+      speedButton.title = `通过本机独立测速通道测试 ${name} 的下载与上传峰值速度，不影响当前使用的节点`;
+      speedButton.addEventListener('click', () => speedtestNode(name));
+      actions.append(test, speedButton);
+      card.append(select, actions);
       ui.nodeCards.append(card);
     }
   }
 
   async function testNode(name) {
-    if (!state?.running || testingNodes.has(name) || !state.token) return;
+    if (!state?.running || testingNodes.has(name) || speedtestingNodes.has(name) || !state.token) return;
     testingNodes.add(name);
     renderNodes();
     renderControls();
@@ -545,8 +584,32 @@
     }
   }
 
+  async function speedtestNode(name) {
+    if (!state?.running || speedtestingNodes.size > 0 || !state.token) return;
+    speedtestingNodes.add(name);
+    renderNodes();
+    renderControls();
+    try {
+      const response = await fetch('/api/node-speedtest', { method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-RuleProxy-Token': state.token },
+        body: JSON.stringify({ name }) });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || '节点峰值测速失败');
+      if (Number.isInteger(result.delay)) nodeResults.set(name, result.delay);
+      else if (result.reachable === false) nodeResults.set(name, null);
+      nodeSpeedResults.set(name, result);
+    } catch (error) {
+      nodeSpeedResults.set(name, { reachable: false, download_peak_mbps: null, upload_peak_mbps: null });
+      showError(error.message || '节点峰值测速失败');
+    } finally {
+      speedtestingNodes.delete(name);
+      renderNodes();
+      renderControls();
+    }
+  }
+
   async function testAllNodes() {
-    if (!state?.running || testingAllNodes) return;
+    if (!state?.running || testingAllNodes || speedtestingAllNodes) return;
     const names = (state.nodes || []).map((node) => typeof node === 'string' ? node : node.name);
     testingAllNodes = true;
     renderControls();
@@ -557,6 +620,30 @@
       }));
     } finally {
       testingAllNodes = false;
+      renderNodes();
+      renderControls();
+    }
+  }
+
+  async function speedtestAllNodes() {
+    if (speedtestingAllNodes) {
+      cancelSpeedtestAll = true;
+      renderControls();
+      return;
+    }
+    if (!state?.running || testingAllNodes || speedtestingNodes.size > 0) return;
+    const names = (state.nodes || []).map((node) => typeof node === 'string' ? node : node.name);
+    speedtestingAllNodes = true;
+    cancelSpeedtestAll = false;
+    renderControls();
+    try {
+      for (const name of names) {
+        if (cancelSpeedtestAll || !state?.running) break;
+        await speedtestNode(name);
+      }
+    } finally {
+      speedtestingAllNodes = false;
+      cancelSpeedtestAll = false;
       renderNodes();
       renderControls();
     }
@@ -579,7 +666,7 @@
     ui.configState.className = `pill ${state.imported ? 'pill-ready' : ''}`;
     if (document.activeElement !== ui.core) ui.core.value = state.core_path || '';
     renderNodes();
-    ui.nodeHint.textContent = state.running ? '点击卡片切换节点；延迟测试经该节点访问 Google，不代表下载或上传速度。' : '点击卡片选择节点；启动核心后可测试延迟与连通性。';
+    ui.nodeHint.textContent = state.running ? '点击卡片切换节点；延迟测 Google 204，测速经本机独立测速通道测下载/上传峰值（Mbps），不切换当前正在使用的节点。' : '点击卡片选择节点；启动核心后可测试延迟与下载/上传峰值速度。';
     ui.proxy.textContent = state.proxy_url || '等待配置';
     const ports = state.ports || {};
     const portParts = [];
@@ -810,6 +897,7 @@
     const result = await mutate('/api/import', { body: { yaml } });
     if (result) {
       nodeResults.clear();
+      nodeSpeedResults.clear();
       renderNodes();
       renderControls();
       if (ui.yaml.value.trim() === yaml) {
@@ -830,6 +918,7 @@
 
   ui.saveCore.addEventListener('click', () => mutate('/api/settings', { body: settingsBody() }));
   ui.testNodes.addEventListener('click', testAllNodes);
+  ui.speedtestNodes?.addEventListener('click', speedtestAllNodes);
   ui.start.addEventListener('click', () => mutate('/api/start'));
   ui.captureMode?.addEventListener('change', async () => {
     const result = await mutate('/api/mode', { body: { capture_mode: ui.captureMode.value } });

@@ -146,6 +146,9 @@ class Manager:
         self.core: subprocess.Popen | None = None
         self.core_log = None
         self._core_job = None
+        self._speedtest_lock = threading.Lock()
+        self._speedtest_port: int | None = None
+        self._speedtest_auth: tuple[str, str] | None = None
         self._proxy_watchdog = None
         self._proxy_watchdog_armed = False
         self.error = ""
@@ -385,7 +388,21 @@ class Manager:
             self.error = f"已保存的配置无法使用，请重新导入：{exc}"
 
     def _compile(self, source, selected=None):
-        return compile_config(source, secret=self.secret, mixed_port=self.mixed_port, controller_port=self.controller_port, selected_node=selected if selected is not None else self.settings.get("selected_node"), allow_udp=sys.platform == "win32", capture_mode=self.capture_mode)
+        extra = {}
+        probe_port = getattr(self, "_speedtest_port", None)
+        probe_auth = getattr(self, "_speedtest_auth", None)
+        if probe_port is not None and probe_auth is not None:
+            extra.update(probe_port=probe_port, probe_auth=probe_auth)
+        return compile_config(
+            source,
+            secret=self.secret,
+            mixed_port=self.mixed_port,
+            controller_port=self.controller_port,
+            selected_node=selected if selected is not None else self.settings.get("selected_node"),
+            allow_udp=sys.platform == "win32",
+            capture_mode=self.capture_mode,
+            **extra,
+        )
 
     @property
     def capture_mode(self):
@@ -791,10 +808,10 @@ class Manager:
                 capability = self.protection()
                 if not capability["supported"]:
                     raise ValueError(capability["detail"])
-            self.compiled = self._compile(self.source)
-            core = self.core_path()
             # Refuse occupied ports before spawning. No existing process is stopped.
+            # Also pick a private ephemeral loopback port for isolated node speedtests.
             reservations = []
+            probe_port = None
             try:
                 for port in (self.mixed_port, self.controller_port):
                     reservation = socket.socket()
@@ -805,11 +822,37 @@ class Manager:
                         reservation.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                     reservation.bind(("127.0.0.1", port))
                     reservations.append(reservation)
+                try:
+                    probe_sock = socket.socket()
+                    probe_sock.bind(("127.0.0.1", 0))
+                    addr = probe_sock.getsockname()
+                    if (
+                        isinstance(addr, tuple)
+                        and len(addr) >= 2
+                        and isinstance(addr[1], int)
+                        and 1025 <= addr[1] <= 65535
+                        and addr[1] not in {getattr(self, "panel_port", None), self.mixed_port, self.controller_port}
+                    ):
+                        probe_port = addr[1]
+                        reservations.append(probe_sock)
+                    else:
+                        probe_sock.close()
+                except (OSError, TypeError, ValueError):
+                    probe_port = None
             except OSError as exc:
                 raise ValueError("本地代理端口已被占用，请关闭占用程序后重试。") from exc
             finally:
                 for reservation in reservations:
                     reservation.close()
+            if probe_port is not None:
+                import secrets as _secrets
+                self._speedtest_port = probe_port
+                self._speedtest_auth = ("rpprobe", _secrets.token_urlsafe(24))
+            else:
+                self._speedtest_port = None
+                self._speedtest_auth = None
+            self.compiled = self._compile(self.source)
+            core = self.core_path()
             config = self.directory / "core/config.yaml"
             write_private(config, self.compiled.text)
             args = [str(core), "-d", str(config.parent), "-f", str(config)]
@@ -889,6 +932,8 @@ class Manager:
                     stop_process(self.core)
                     self.core = None
                 if self.core is None:
+                    self._speedtest_port = None
+                    self._speedtest_auth = None
                     close_resource(self._core_job)
                     self._core_job = None
                     self.core_log.close()
@@ -936,6 +981,63 @@ class Manager:
         if isinstance(delay, bool) or not isinstance(delay, int) or delay <= 0:
             return {'name': name, 'reachable': False, 'delay': None}
         return {'name': name, 'reachable': True, 'delay': delay}
+
+    def speedtest_node(self, name):
+        """Measure latency, peak download, and peak upload through the isolated speedtest listener."""
+        from .config import SPEEDTEST_GROUP
+        from .speedtest import run_speedtest
+
+        lock = getattr(self, "_speedtest_lock", None)
+        if lock is None:
+            lock = self.__dict__.setdefault("_speedtest_lock", threading.Lock())
+        with lock:
+            with self.lock:
+                if not isinstance(name, str) or not self.compiled or name not in {
+                        node['name'] for node in self.compiled.nodes}:
+                    raise ValueError("请选择配置中有效的代理节点。")
+                if not self.core or self.core.poll() is not None:
+                    raise ValueError("请先启动核心，再测速。")
+                probe_port = getattr(self, "_speedtest_port", None)
+                probe_auth = getattr(self, "_speedtest_auth", None)
+                if probe_port is None or probe_auth is None:
+                    raise ValueError("当前核心未启用独立测速通道，请停止后重新启动核心。")
+                core = self.core
+
+            delay_info = self.test_node(name)
+            if not delay_info.get("reachable"):
+                return {
+                    "name": name,
+                    "reachable": False,
+                    "delay": None,
+                    "download_peak_mbps": None,
+                    "upload_peak_mbps": None,
+                    "download_avg_mbps": None,
+                    "upload_avg_mbps": None,
+                }
+
+            try:
+                self._controller(
+                    "PUT",
+                    "/proxies/" + urllib.parse.quote(SPEEDTEST_GROUP, safe=""),
+                    {"name": name},
+                    timeout=3,
+                )
+            except (OSError, ValueError, RuntimeError) as exc:
+                raise ValueError("切换独立测速通道节点失败，请重试。") from exc
+
+            result = run_speedtest(probe_port, probe_auth)
+            with self.lock:
+                if self.core is not core or core.poll() is not None:
+                    raise ValueError("核心已停止或重启，请重新测速。")
+            return {
+                "name": name,
+                "reachable": bool(result.get("reachable")),
+                "delay": delay_info.get("delay"),
+                "download_peak_mbps": result.get("download_peak_mbps"),
+                "upload_peak_mbps": result.get("upload_peak_mbps"),
+                "download_avg_mbps": result.get("download_avg_mbps"),
+                "upload_avg_mbps": result.get("upload_avg_mbps"),
+            }
 
     def add_app(self, data):
         with self.lock:
@@ -1331,6 +1433,8 @@ class Manager:
                 except Exception as exc:
                     errors.append(f'代理核心未能停止：{exc}')
             if self.core is None:
+                self._speedtest_port = None
+                self._speedtest_auth = None
                 try:
                     close_resource(self._core_job)
                     self._core_job = None

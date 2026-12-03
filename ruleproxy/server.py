@@ -227,6 +227,10 @@ class Handler(BaseHTTPRequestHandler):
                 if set(data) != {'name'}:
                     raise ValueError("节点测试请求只能包含 name。")
                 return self.reply(200, manager.test_node(data['name']))
+            elif path == "/api/node-speedtest":
+                if set(data) != {'name'}:
+                    raise ValueError("节点测速请求只能包含 name。")
+                return self.reply(200, manager.speedtest_node(data['name']))
             elif path == "/api/apps":
                 manager.add_app(data)
             elif path == "/api/launch-enabled":

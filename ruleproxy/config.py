@@ -18,6 +18,8 @@ MAX_SOURCE_BYTES = 2 * 1024 * 1024
 MAX_YAML_OBJECTS = 100_000
 APP_GROUP = "RuleProxySelected"
 APP_LISTENER = "RuleProxyApp"
+SPEEDTEST_GROUP = "RuleProxySpeedtest"
+SPEEDTEST_LISTENER = "RuleProxySpeedtest"
 CAPTURE_MODES = frozenset({"applications", "global"})
 _UNSUPPORTED_SEMANTICS = frozenset({"script", "sub-rules", "tunnels"})
 _SPECIAL_TYPES = frozenset({"direct", "dns", "reject", "reject-drop", "pass", "compatible"})
@@ -300,6 +302,8 @@ def _compile_groups(value: Any, proxy_names: set[str]) -> tuple[list[dict[str, A
             raise ValueError(f"代理组名称“{name}”与 Mihomo 内置出口或代理组同名。")
         if name == APP_GROUP:
             raise ValueError(f"代理组名称“{APP_GROUP}”保留给受保护应用的节点选择器。")
+        if name == SPEEDTEST_GROUP:
+            raise ValueError(f"代理组名称“{SPEEDTEST_GROUP}”保留给节点测速通道。")
         if name in names or name in proxy_names:
             raise ValueError(f"代理组名称“{name}”与其他代理节点或代理组重名。")
         kind = raw.get("type")
@@ -433,6 +437,8 @@ def compile_config(
     selected_node: str | None = None,
     allow_udp: bool = False,
     capture_mode: str = "applications",
+    probe_port: int | None = None,
+    probe_auth: tuple[str, str] | None = None,
 ) -> CompiledConfig:
     """Compile an imported config for one explicitly proxied app listener."""
     mixed_port = _port(mixed_port, "mixed_port")
@@ -443,6 +449,21 @@ def compile_config(
     controller_port = _port(controller_port, "controller_port")
     if mixed_port == controller_port:
         raise ValueError("mixed_port must differ from controller_port")
+    if probe_port is not None:
+        probe_port = _port(probe_port, "probe_port")
+        if probe_port in {mixed_port, controller_port}:
+            raise ValueError("probe_port must differ from mixed_port and controller_port")
+        if (
+            not isinstance(probe_auth, tuple)
+            or len(probe_auth) != 2
+            or any(
+                not isinstance(part, str) or not part or len(part) > 128 or any(ch in part for ch in "\0\r\n:")
+                for part in probe_auth
+            )
+        ):
+            raise ValueError("probe_auth must be a pair of non-empty credential strings")
+    elif probe_auth is not None:
+        raise ValueError("probe_auth requires probe_port")
     if not isinstance(secret, str) or not secret.strip() or len(secret) > 512 or "\0" in secret:
         raise ValueError("secret must be a non-empty string of at most 512 characters")
     if not isinstance(source, str):
@@ -505,6 +526,8 @@ def compile_config(
             raise ValueError(f"代理节点名称“{name}”重复。")
         if name == APP_GROUP:
             raise ValueError(f"代理节点名称“{APP_GROUP}”保留给受保护应用的节点选择器。")
+        if name == SPEEDTEST_GROUP:
+            raise ValueError(f"代理节点名称“{SPEEDTEST_GROUP}”保留给节点测速通道。")
         proxy_names.add(name)
         proxies.append(proxy)
         if is_real:
@@ -515,6 +538,8 @@ def compile_config(
     groups, group_names = _compile_groups(imported.get("proxy-groups"), proxy_names)
     if APP_LISTENER in proxy_names or APP_LISTENER in group_names:
         raise ValueError(f"名称“{APP_LISTENER}”保留给生成的本机入口。")
+    if SPEEDTEST_LISTENER in proxy_names or SPEEDTEST_LISTENER in group_names:
+        raise ValueError(f"名称“{SPEEDTEST_LISTENER}”保留给节点测速通道。")
     if selected_node is None:
         selected_node = selectable[0]["name"]
     if not isinstance(selected_node, str) or selected_node not in {node["name"] for node in selectable}:
@@ -554,6 +579,32 @@ def compile_config(
         "port": mixed_port,
         "udp": allow_udp or capture_mode == "global",
     }
+    listeners = [listener]
+    proxy_groups = list(groups)
+    if probe_port is not None and probe_auth is not None:
+        probe_user, probe_password = probe_auth
+        # Dedicated loopback speedtest selector + authenticated HTTP listener:
+        # routes directly to the node under test without perturbing APP_GROUP.
+        proxy_groups.append(
+            {
+                "name": SPEEDTEST_GROUP,
+                "type": "select",
+                "hidden": True,
+                "proxies": [selected_node, *[node["name"] for node in selectable if node["name"] != selected_node]],
+                "default-selected": selected_node,
+            }
+        )
+        listeners.append(
+            {
+                "name": SPEEDTEST_LISTENER,
+                "type": "http",
+                "listen": "127.0.0.1",
+                "port": probe_port,
+                "proxy": SPEEDTEST_GROUP,
+                "users": [{"username": probe_user, "password": probe_password}],
+            }
+        )
+    proxy_groups.append(app_group)
     config: dict[str, Any] = {
         "mixed-port": 0,
         "allow-lan": False,
@@ -562,10 +613,10 @@ def compile_config(
         "external-controller": f"127.0.0.1:{controller_port}",
         "secret": secret,
         "tun": {"enable": False},
-        "listeners": [listener],
+        "listeners": listeners,
         "dns": _compile_dns(warnings, capture_mode=capture_mode),
         "proxies": proxies,
-        "proxy-groups": [*groups, app_group],
+        "proxy-groups": proxy_groups,
         "rules": list(rules),
     }
     if capture_mode == "global":
