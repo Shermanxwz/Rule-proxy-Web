@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light">
+  <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#167d61">
   <title>RuleProxy · 本机代理</title>
   <link rel="icon" href="/favicon.ico" sizes="32x32">
@@ -14,179 +14,257 @@
 </head>
 <body>
   <header class="topbar">
-    <a class="brand" href="#top" aria-label="RuleProxy 首页">
-      <span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></span>
-      <span>RuleProxy</span>
-      <span class="brand-caption">本机代理</span>
-    </a>
-    <div class="topbar-meta">
-      <span class="local-tag"><span class="local-dot"></span>仅限本机</span>
-      <span id="platform-label" class="platform-label">正在连接…</span>
+    <div class="topbar-inner">
+      <a class="brand" href="#top" aria-label="RuleProxy 首页">
+        <span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></span>
+        <span class="brand-name">RuleProxy</span>
+        <span class="brand-caption">本机代理</span>
+      </a>
+      <div class="topbar-meta">
+        <span class="local-tag"><span class="local-dot" aria-hidden="true"></span>仅限本机</span>
+        <span id="platform-label" class="platform-label">正在连接…</span>
+        <button id="theme-toggle" class="theme-toggle" type="button" aria-label="切换浅色或深色主题" title="切换外观主题">外观：自动</button>
+      </div>
     </div>
   </header>
 
   <main id="top" class="page-shell">
-    <section class="hero">
-      <div>
-        <p class="eyebrow">私人代理控制台</p>
-        <h1>让指定应用使用所选代理</h1>
-        <p class="hero-copy">导入配置、选择节点，再从这里启动自定义应用。</p>
-        <p id="hosted-note" class="hosted-note" hidden>此面板由快捷方式启动：应用和这个页面都关闭后会自动退出。</p>
-      </div>
-      <div class="status-card" aria-live="polite">
-        <span id="status-indicator" class="status-indicator"></span>
-        <div>
-          <div id="status-title" class="status-title">正在读取状态</div>
-          <div id="status-detail" class="status-detail">连接本机服务中</div>
-        </div>
-      </div>
-    </section>
-
     <div id="global-error" class="notice error-notice" role="alert" hidden></div>
 
-    <section class="grid-layout">
-      <article class="panel config-panel">
-        <div class="panel-heading">
-          <div class="section-icon icon-config" aria-hidden="true">01</div>
-          <div>
-            <p class="eyebrow">配置</p>
-            <h2>导入 YAML</h2>
+    <section class="panel command-deck" aria-label="运行控制与本机状态">
+      <div class="deck-main">
+        <div class="deck-status" aria-live="polite">
+          <span id="status-indicator" class="status-indicator"></span>
+          <div class="deck-status-text">
+            <div class="deck-title-row">
+              <h1 id="status-title" class="status-title">正在读取状态</h1>
+              <span id="active-node-pill" class="active-node-pill" hidden></span>
+            </div>
+            <p id="status-detail" class="status-detail">连接本机服务中</p>
+            <p id="hosted-note" class="hosted-note" hidden>此面板由快捷方式启动：应用和这个页面都关闭后会自动退出。</p>
           </div>
-          <span id="config-state" class="pill">尚未导入</span>
-        </div>
-        <p class="muted intro-copy">选择配置文件，或粘贴 YAML。导入只会保存配置；核心需要你手动启动。</p>
-        <label class="file-picker" for="yaml-file">
-          <span class="file-picker-icon" aria-hidden="true">↑</span>
-          <span><strong>选择配置文件</strong><small id="file-name">支持 .yaml / .yml</small></span>
-          <span class="file-picker-action">浏览</span>
-        </label>
-        <input id="yaml-file" type="file" accept=".yaml,.yml,text/yaml,application/yaml" hidden>
-        <label class="field-label" for="yaml-input">或者粘贴 YAML</label>
-        <textarea id="yaml-input" class="yaml-input" spellcheck="false" placeholder="粘贴 Mihomo 配置内容…" aria-label="Mihomo YAML 配置"></textarea>
-        <div class="form-actions">
-          <span class="muted tiny">配置仅提交到本机服务</span>
-          <button id="import-button" class="button button-primary" type="button">导入配置</button>
-        </div>
-        <div id="config-notes" class="config-notes" hidden>
-          <strong>导入说明</strong>
-          <ul id="config-warnings"></ul>
-        </div>
-        <div class="divider"></div>
-        <div id="core-path-settings">
-        <label class="field-label" for="core-path">Mihomo 程序路径</label>
-        <div class="inline-field">
-          <input id="core-path" class="text-input" type="text" autocomplete="off" placeholder="自动查找，或输入完整路径">
-          <button id="save-core-button" class="button button-secondary" type="button">保存</button>
-        </div>
-        <p class="field-hint">留空时使用系统可找到的 Mihomo 程序。修改程序路径前需先停止核心。</p>
-        </div>
-      </article>
-
-      <article class="panel control-panel">
-        <div class="panel-heading">
-          <div class="section-icon icon-control" aria-hidden="true">02</div>
-          <div>
-            <p class="eyebrow">连接</p>
-          <h2>选择节点并启动核心</h2>
-          </div>
-        </div>
-        <p id="connection-intro" class="muted intro-copy">启动核心后，按所选接管范围为应用提供本机代理。</p>
-        <label class="field-label" for="capture-mode">接管范围</label>
-        <select id="capture-mode" class="text-input" aria-label="选择接管范围">
-          <option value="applications">按应用接管</option>
-          <option value="global">全局（系统代理）</option>
-        </select>
-        <p id="capture-mode-detail" class="field-hint">切换范围前需关闭本工具启动的应用并停止核心；应用清单和节点选择会保留。</p>
-        <div id="protection-card" class="protection-card" aria-live="polite">
-          <div class="protection-heading"><span class="protection-shield" aria-hidden="true">◆</span><div><strong>代理与隔离能力</strong><span id="protection-badge" class="protection-badge">正在检查</span></div></div>
-          <p id="protection-detail" class="protection-detail">等待本机后端报告可用状态。</p>
-          <div id="protection-backend" class="protection-backend"></div>
-          <p id="process-permission-note" class="process-permission-note" hidden></p>
-          <ul id="protection-limitations" class="protection-limitations" hidden></ul>
-          <p id="protection-note" class="protection-note">不同平台和接管模式的范围不同，请查看后端状态与限制说明。</p>
-        </div>
-        <div class="node-heading"><span class="field-label">代理节点</span>
-          <div class="node-heading-actions">
-            <button id="test-nodes-button" class="button button-secondary" type="button" disabled>测试全部延迟</button>
-            <button id="speedtest-nodes-button" class="button button-secondary" type="button" disabled>一键测速</button>
-          </div>
-        </div>
-        <div id="node-cards" class="node-cards" aria-label="代理节点列表"></div>
-        <p id="node-hint" class="field-hint">可用节点会显示在这里。</p>
-        <div class="connection-card">
-          <div class="connection-topline"><span class="connection-label">本机代理地址</span><span class="local-tag small-tag"><span class="local-dot"></span>本机</span></div>
-          <div id="proxy-address" class="proxy-address">等待配置</div>
-          <div class="connection-foot"><span id="port-summary">端口：—</span><span id="version-label">版本：—</span></div>
         </div>
         <div class="start-actions">
           <button id="start-button" class="button button-start" type="button" disabled><span class="play-icon" aria-hidden="true">▶</span>启动核心</button>
           <button id="stop-button" class="button button-stop" type="button" disabled>关闭本工具启动的应用并停止</button>
         </div>
-        <p class="field-hint">按应用模式启用本机核心与应用代理，不修改系统代理；全局模式把系统代理指向本机核心，停止后恢复。停止时会关闭此工具启动的应用实例。</p>
-      </article>
-    </section>
+      </div>
 
-    <section class="panel apps-panel">
-      <div class="apps-header">
-        <div class="panel-heading no-margin">
-          <div class="section-icon icon-apps" aria-hidden="true">03</div>
-          <div>
-            <p class="eyebrow">应用</p>
-          <h2>启动自定义应用</h2>
+      <div class="deck-telemetry">
+        <div class="telemetry-item telemetry-proxy">
+          <span class="telemetry-label">本机代理</span>
+          <div class="proxy-inline">
+            <code id="proxy-address" class="proxy-address">等待配置</code>
+            <button id="copy-proxy-button" class="mini-copy-button" type="button" title="复制本机代理地址" disabled>复制</button>
           </div>
         </div>
-        <button id="launch-all-button" class="button button-primary" type="button" disabled>启动所有待启动应用 <span aria-hidden="true">↗</span></button>
+
+        <div class="telemetry-item telemetry-scope">
+          <label class="telemetry-label" for="capture-mode">接管范围</label>
+          <select id="capture-mode" class="compact-select" aria-label="选择接管范围">
+            <option value="applications">按应用接管</option>
+            <option value="global">全局（系统代理）</option>
+          </select>
+        </div>
+
+        <div class="telemetry-item telemetry-meta">
+          <span class="telemetry-label">运行信息</span>
+          <div class="telemetry-meta-values">
+            <span id="port-summary">端口：—</span>
+            <span class="meta-sep" aria-hidden="true">·</span>
+            <span id="version-label">版本：—</span>
+          </div>
+        </div>
+
+        <div class="telemetry-item telemetry-health">
+          <span class="telemetry-label">后端能力</span>
+          <button id="protection-toggle" class="health-trigger" type="button" aria-expanded="false" aria-controls="protection-drawer">
+            <span id="protection-badge" class="protection-badge">正在检查</span>
+            <span class="health-chevron" aria-hidden="true">详情 ▾</span>
+          </button>
+        </div>
       </div>
-      <p id="apps-intro" class="muted apps-intro">添加应用并选择是否启用；实际代理范围与当前平台和接管模式有关。</p>
-      <p id="files-note" class="muted files-note" hidden></p>
-      <div id="apps-list" class="apps-list" aria-live="polite">
-        <div class="empty-state"><span class="empty-symbol" aria-hidden="true">＋</span><strong>还没有添加应用</strong><span>从下方已安装应用中选择。</span></div>
-      </div>
-      <section class="app-discovery" aria-labelledby="discovery-title">
-        <div class="discovery-heading">
-          <div><strong id="discovery-title">添加已安装应用</strong><span id="available-apps-count" class="discovery-count">正在读取应用清单…</span></div>
-          <button id="refresh-apps-button" class="button button-secondary" type="button">重新扫描</button>
+
+      <p id="capture-mode-detail" class="deck-subnote">切换范围前需关闭本工具启动的应用并停止核心；应用清单和节点选择会保留。</p>
+
+      <details id="protection-drawer" class="protection-drawer">
+        <summary class="sr-only">展开代理与隔离能力说明</summary>
+        <div id="protection-card" class="protection-card" aria-live="polite">
+          <div class="protection-heading">
+            <span class="protection-shield" aria-hidden="true">◆</span>
+            <div>
+              <strong>代理与隔离能力</strong>
+              <span id="protection-backend" class="protection-backend"></span>
+            </div>
+          </div>
+          <p id="connection-intro" class="protection-intro">启动核心后，按所选接管范围为应用提供本机代理。</p>
+          <p id="protection-detail" class="protection-detail">等待本机后端报告可用状态。</p>
+          <p id="process-permission-note" class="process-permission-note" hidden></p>
+          <ul id="protection-limitations" class="protection-limitations" hidden></ul>
+          <p id="protection-note" class="protection-note">不同平台和接管模式的范围不同，请查看后端状态与限制说明。</p>
         </div>
-        <div class="discovery-search-row">
-          <label class="sr-only" for="app-search">搜索已安装应用</label>
-          <input id="app-search" class="text-input" type="search" autocomplete="off" placeholder="搜索应用名称…">
-        </div>
-        <div id="available-apps-list" class="available-apps-list" aria-live="polite">
-          <div class="empty-state"><span>正在读取应用清单…</span></div>
-        </div>
-        <p class="discovery-footnote">列表显示系统已识别的应用，可点“显示更多”或“显示全部”浏览其余项。搜索可查找完整清单；找不到的应用可展开手动添加。</p>
-        <p id="store-apps-note" class="discovery-footnote" hidden>Windows 也会识别当前账户已注册、含独立 exe 入口的商店桌面应用。商店更新后若程序路径改变，请先停用旧条目，再重新扫描并添加当前版本。</p>
-        <p id="web-apps-note" class="discovery-footnote" hidden>支持从 Chrome、Edge 等浏览器安装的 Web 应用。通过独立应用窗口和独立资料启动，首次需重新登录；同一浏览器程序的其他窗口也可能受 Windows 路径代理影响。</p>
-      </section>
-      <details id="manual-app-details" class="manual-app-details">
-        <summary>找不到应用？手动添加</summary>
-      <div class="add-app-wrap">
-        <div class="add-app-title"><span class="plus-badge" aria-hidden="true">＋</span><div><strong>手动添加应用</strong><span>自行填写名称、路径和启动方式</span></div></div>
-        <div class="add-app-grid">
-          <label class="form-control"><span class="field-label">应用名称</span><input id="app-label" class="text-input" type="text" placeholder="例如：工作浏览器" maxlength="80"></label>
-          <label class="form-control"><span class="field-label">程序路径</span><input id="app-path" class="text-input" type="text" list="available-app-paths" autocomplete="off" placeholder="可执行程序的路径"><datalist id="available-app-paths"></datalist></label>
-          <label class="form-control adapter-control"><span class="field-label">启动方式</span><select id="app-adapter" class="text-input">
-            <option value="chromium">Chrome / Edge / Brave（独立配置）</option>
-            <option value="firefox">Firefox（独立配置）</option>
-            <option value="environment">遵循代理环境变量的应用（不兼容即阻断）</option>
-          </select></label>
-          <label class="form-control args-control"><span class="field-label">启动参数 <span class="optional">选填，每行一个</span></span><textarea id="app-args" class="text-input args-input" rows="1" placeholder="例如：--new-window"></textarea></label>
-          <label id="related-paths-field" class="form-control args-control" hidden><span class="field-label">相关程序路径 <span class="optional">选填，每行一个 exe，最多 16 个</span></span><textarea id="app-related-paths" class="text-input args-input" rows="2" placeholder="填入应用联网子进程的完整 exe 路径；不会单独启动这些程序"></textarea></label>
-          <button id="add-app-button" class="button button-secondary add-button" type="button">添加应用</button>
-        </div>
-        <p class="compatibility-note"><span class="info-icon" aria-hidden="true">i</span><span id="compatibility-note">应用兼容性与代理范围取决于当前平台和接管模式；请查看上方后端状态和限制。</span></p>
-      </div>
       </details>
     </section>
 
+    <section class="panel nodes-panel" aria-labelledby="nodes-heading-title">
+      <div class="section-header">
+        <div class="section-title-group">
+          <h2 id="nodes-heading-title">代理节点</h2>
+          <span id="node-count-badge" class="count-pill">0 个节点</span>
+        </div>
+        <div class="node-heading-actions">
+          <div id="node-sort" class="sort-segmented" role="group" aria-label="节点排序方式">
+            <button class="sort-chip is-active" type="button" data-sort="default" aria-pressed="true">默认</button>
+            <button class="sort-chip" type="button" data-sort="delay" aria-pressed="false">延迟</button>
+            <button class="sort-chip" type="button" data-sort="download" aria-pressed="false">下载</button>
+            <button class="sort-chip" type="button" data-sort="upload" aria-pressed="false">上传</button>
+          </div>
+          <button id="test-nodes-button" class="button button-secondary" type="button" disabled>测试全部延迟</button>
+          <button id="speedtest-nodes-button" class="button button-accent" type="button" disabled>一键测速</button>
+        </div>
+      </div>
+
+      <div id="node-progress-wrap" class="node-progress-wrap" hidden aria-live="polite">
+        <div class="node-progress-head">
+          <span id="node-progress-label" class="node-progress-label">准备测速…</span>
+          <span id="node-progress-count" class="node-progress-count">0 / 0</span>
+        </div>
+        <progress id="node-progress-bar" class="node-progress-bar" value="0" max="100"></progress>
+      </div>
+
+      <div id="node-cards" class="node-cards" aria-label="代理节点列表"></div>
+      <p id="node-hint" class="section-footnote">可用节点会显示在这里。</p>
+    </section>
+
+    <section class="panel apps-panel" aria-labelledby="apps-heading-title">
+      <div class="section-header">
+        <div class="section-title-group">
+          <h2 id="apps-heading-title">应用启动台</h2>
+          <span id="apps-count-badge" class="count-pill">0 个应用</span>
+        </div>
+        <div class="apps-header-actions">
+          <button id="launch-all-button" class="button button-primary" type="button" disabled>启动所有待启动应用 <span aria-hidden="true">↗</span></button>
+        </div>
+      </div>
+
+      <p id="apps-intro" class="section-subtitle">添加应用并选择是否启用；实际代理范围与当前平台和接管模式有关。</p>
+      <p id="files-note" class="files-note" hidden></p>
+
+      <div id="apps-list" class="apps-list" aria-live="polite">
+        <div class="empty-state">
+          <span class="empty-symbol" aria-hidden="true">＋</span>
+          <strong>还没有添加应用</strong>
+          <span>展开下方已安装应用列表添加，或手动填写程序路径。</span>
+        </div>
+      </div>
+
+      <div class="apps-secondary-stack">
+        <details id="discovery-drawer" class="disclosure-subcard">
+          <summary class="disclosure-summary">
+            <span class="disclosure-summary-main">
+              <strong id="discovery-title">添加已安装应用</strong>
+              <span id="available-apps-count" class="discovery-count">正在读取应用清单…</span>
+            </span>
+            <span class="disclosure-cue" aria-hidden="true"></span>
+          </summary>
+          <section class="app-discovery" aria-labelledby="discovery-title">
+            <div class="discovery-toolbar">
+              <label class="sr-only" for="app-search">搜索已安装应用</label>
+              <input id="app-search" class="text-input discovery-search" type="search" autocomplete="off" placeholder="搜索已安装应用、浏览器或 Web 应用…">
+              <button id="refresh-apps-button" class="button button-secondary" type="button">重新扫描</button>
+            </div>
+            <div id="available-apps-list" class="available-apps-list" aria-live="polite">
+              <div class="empty-state"><span>正在读取应用清单…</span></div>
+            </div>
+            <p class="discovery-footnote">列表显示系统已识别的应用，可点“显示更多”或“显示全部”浏览其余项。搜索可查找完整清单；找不到的应用可展开手动添加。</p>
+            <p id="store-apps-note" class="discovery-footnote" hidden>Windows 也会识别当前账户已注册、含独立 exe 入口的商店桌面应用。商店更新后若程序路径改变，请先停用旧条目，再重新扫描并添加当前版本。</p>
+            <p id="web-apps-note" class="discovery-footnote" hidden>支持从 Chrome、Edge 等浏览器安装的 Web 应用。通过独立应用窗口和独立资料启动，首次需重新登录；同一浏览器程序的其他窗口也可能受 Windows 路径代理影响。</p>
+          </section>
+        </details>
+
+        <details id="manual-app-details" class="disclosure-subcard manual-app-details">
+          <summary class="disclosure-summary">
+            <span class="disclosure-summary-main">
+              <strong>找不到应用？手动添加</strong>
+              <span class="discovery-count">自定义程序路径、启动方式与相关进程</span>
+            </span>
+            <span class="disclosure-cue" aria-hidden="true"></span>
+          </summary>
+          <div class="add-app-wrap">
+            <div class="add-app-grid">
+              <label class="form-control"><span class="field-label">应用名称</span><input id="app-label" class="text-input" type="text" placeholder="例如：工作浏览器" maxlength="80"></label>
+              <label class="form-control"><span class="field-label">程序路径</span><input id="app-path" class="text-input" type="text" list="available-app-paths" autocomplete="off" placeholder="可执行程序的路径"><datalist id="available-app-paths"></datalist></label>
+              <label class="form-control adapter-control"><span class="field-label">启动方式</span><select id="app-adapter" class="text-input">
+                <option value="chromium">Chrome / Edge / Brave（独立配置）</option>
+                <option value="firefox">Firefox（独立配置）</option>
+                <option value="environment">遵循代理环境变量的应用（不兼容即阻断）</option>
+              </select></label>
+              <label class="form-control args-control"><span class="field-label">启动参数 <span class="optional">选填，每行一个</span></span><textarea id="app-args" class="text-input args-input" rows="1" placeholder="例如：--new-window"></textarea></label>
+              <label id="related-paths-field" class="form-control args-control" hidden><span class="field-label">相关程序路径 <span class="optional">选填，每行一个 exe，最多 16 个</span></span><textarea id="app-related-paths" class="text-input args-input" rows="2" placeholder="填入应用联网子进程的完整 exe 路径；不会单独启动这些程序"></textarea></label>
+              <button id="add-app-button" class="button button-primary add-button" type="button">添加应用</button>
+            </div>
+            <p class="compatibility-note"><span class="info-icon" aria-hidden="true">i</span><span id="compatibility-note">应用兼容性与代理范围取决于当前平台和接管模式；请查看上方后端状态和限制。</span></p>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <details id="config-drawer" class="panel config-drawer">
+      <summary class="config-drawer-summary">
+        <div class="config-drawer-title">
+          <h2>配置导入与核心路径</h2>
+          <span class="config-drawer-sub">导入或更新 Mihomo YAML 配置文件，仅保存在本机</span>
+        </div>
+        <div class="config-drawer-right">
+          <span id="config-state" class="pill">尚未导入</span>
+          <span class="disclosure-cue" aria-hidden="true"></span>
+        </div>
+      </summary>
+      <div class="config-panel-body">
+        <p class="section-subtitle">选择配置文件，或直接粘贴 YAML。导入只会保存配置；核心需要手动启动。</p>
+        <div class="config-split">
+          <div>
+            <label id="yaml-dropzone" class="file-picker" for="yaml-file">
+              <span class="file-picker-icon" aria-hidden="true">↑</span>
+              <span class="file-picker-copy"><strong>选择或拖入 YAML 文件</strong><small id="file-name">支持 .yaml / .yml</small></span>
+              <span class="file-picker-action">浏览</span>
+            </label>
+            <input id="yaml-file" type="file" accept=".yaml,.yml,text/yaml,application/yaml" hidden>
+            <div id="core-path-settings" class="core-path-box">
+              <label class="field-label" for="core-path">Mihomo 程序路径</label>
+              <div class="inline-field">
+                <input id="core-path" class="text-input" type="text" autocomplete="off" placeholder="自动查找，或输入完整路径">
+                <button id="save-core-button" class="button button-secondary" type="button">保存</button>
+              </div>
+              <p class="field-hint">留空时使用系统可找到的 Mihomo 程序。修改程序路径前需先停止核心。</p>
+            </div>
+          </div>
+          <div>
+            <label class="field-label no-top-margin" for="yaml-input">或者粘贴 YAML 内容</label>
+            <textarea id="yaml-input" class="yaml-input" spellcheck="false" placeholder="粘贴 Mihomo 配置内容…" aria-label="Mihomo YAML 配置"></textarea>
+            <div class="form-actions">
+              <span class="tiny muted">配置仅提交到本机服务</span>
+              <button id="import-button" class="button button-primary" type="button">导入配置</button>
+            </div>
+          </div>
+        </div>
+        <div id="config-notes" class="config-notes" hidden>
+          <strong>导入说明</strong>
+          <ul id="config-warnings"></ul>
+        </div>
+      </div>
+    </details>
+
     <section class="panel background-panel" aria-labelledby="background-title">
-      <h2 id="background-title" class="sr-only">后台运行</h2>
+      <div class="background-header">
+        <h2 id="background-title">后台与系统</h2>
+      </div>
       <div id="autostart-row" class="background-row" hidden>
         <div>
           <strong>登录后在后台运行</strong>
           <p id="autostart-detail">登录系统后自动启动面板，不打开窗口，也不启动核心；从快捷方式或面板启动应用时再启动核心。</p>
         </div>
-        <label class="switch-field"><input id="autostart-toggle" type="checkbox"><span>自动启动</span></label>
+        <label class="switch-field"><input id="autostart-toggle" type="checkbox"><span class="switch-track" aria-hidden="true"></span><span>自动启动</span></label>
       </div>
       <div id="local-ipc-row" class="background-row" hidden>
         <div>
@@ -201,24 +279,27 @@
       </div>
       <details id="advanced-network-settings" class="advanced-network-settings" hidden>
         <summary>高级网络设置 <span id="advanced-network-summary"></span></summary>
-      <div id="app-guard-row" class="background-row" hidden>
-        <div>
-          <strong>出站守卫（实验）</strong>
-          <p>仅 Windows 按应用模式：基础守卫允许所选程序连接本机代理端口，并自动处理经验证的同应用本机通信，以组件实际状态为准。其他直连、局域网与 IPv6 出站会被系统防火墙层阻断。系统服务代办的 DNS 解析仍可能外发。<strong>不读代理设置、靠路径代理联网的程序开启后会断网</strong>；现有设置保持不变，正常使用无需调整。</p>
+        <div id="app-guard-row" class="background-row" hidden>
+          <div>
+            <strong>出站守卫（实验）</strong>
+            <p>仅 Windows 按应用模式：基础守卫允许所选程序连接本机代理端口，并自动处理经验证的同应用本机通信，以组件实际状态为准。其他直连、局域网与 IPv6 出站会被系统防火墙层阻断。系统服务代办的 DNS 解析仍可能外发。<strong>不读代理设置、靠路径代理联网的程序开启后会断网</strong>；现有设置保持不变，正常使用无需调整。</p>
+          </div>
+          <label class="switch-field"><input id="app-guard-toggle" type="checkbox"><span class="switch-track" aria-hidden="true"></span><span>出站守卫</span></label>
         </div>
-        <label class="switch-field"><input id="app-guard-toggle" type="checkbox"><span>出站守卫</span></label>
-      </div>
       </details>
       <div class="background-row">
         <div>
           <strong>退出面板</strong>
           <p>关闭此工具启动的应用，停止核心，然后退出面板。面板在后台运行时，从这里退出。</p>
         </div>
-        <button id="quit-button" class="button button-secondary" type="button">退出面板</button>
+        <button id="quit-button" class="button button-danger-subtle" type="button">退出面板</button>
       </div>
     </section>
 
-    <footer class="page-footer"><span>RuleProxy <span id="footer-version"></span></span><span>本机管理 · 自选应用与节点</span></footer>
+    <footer class="page-footer">
+      <span>RuleProxy <span id="footer-version"></span></span>
+      <span>仅限本机管理 · 自选应用与节点</span>
+    </footer>
   </main>
 </body>
 </html>

@@ -450,7 +450,7 @@ class Element {{
       if (url === '/api/node-speedtest') {{
         const speed = body.name === 'NodeA'
           ? {{ name: 'NodeA', reachable: true, delay: 82, download_peak_mbps: 118.4, upload_peak_mbps: 64.2 }}
-          : {{ name: 'NodeB', reachable: true, delay: 145, download_peak_mbps: 52.0, upload_peak_mbps: 31.7 }};
+          : {{ name: 'NodeB', reachable: true, delay: 145, download_peak_mbps: 185.0, upload_peak_mbps: 31.7 }};
         return {{ ok: true, status: 200, json: async () => speed }};
       }}
       throw new Error('unexpected url: ' + url);
@@ -484,8 +484,38 @@ class Element {{
   const speedCalls = calls.filter(c => c.url === '/api/node-speedtest').map(c => c.body.name);
   assert.deepEqual(speedCalls, ['NodeA', 'NodeA', 'NodeB']);
   const finalCards = document.getElementById('node-cards').querySelectorAll('.node-card');
-  assert.match(finalCards[1].querySelector('.node-card-metrics').textContent, /↓ 52\\.0 Mbps · ↑ 31\\.7 Mbps/);
+  assert.match(finalCards[1].querySelector('.node-card-metrics').textContent, /↓ 185\\.0 Mbps · ↑ 31\\.7 Mbps/);
   assert.equal(batchBtn.textContent, '一键测速');
+  assert.equal(document.getElementById('node-progress-wrap').hidden, true);
+  assert.equal(finalCards[0].querySelector('.node-card-test').classList.contains('is-fast'), true);
+
+  // Sorting by download/upload/delay reorders rendered cards without mutating state.nodes
+  const sortGroup = document.getElementById('node-sort');
+  const chipDownload = document.createElement('button');
+  chipDownload.className = 'sort-chip'; chipDownload.dataset.sort = 'download';
+  const chipUpload = document.createElement('button');
+  chipUpload.className = 'sort-chip'; chipUpload.dataset.sort = 'upload';
+  const chipDelay = document.createElement('button');
+  chipDelay.className = 'sort-chip'; chipDelay.dataset.sort = 'delay';
+  sortGroup.append(chipDownload, chipUpload, chipDelay);
+  const cardNames = () => document.getElementById('node-cards').querySelectorAll('.node-card').map(c => c.querySelector('strong').textContent);
+  for (const fn of (sortGroup.events.click || [])) fn({{ target: {{ closest: () => chipDownload }} }});
+  assert.deepEqual(cardNames(), ['NodeB', 'NodeA']);
+  for (const fn of (sortGroup.events.click || [])) fn({{ target: {{ closest: () => chipUpload }} }});
+  assert.deepEqual(cardNames(), ['NodeA', 'NodeB']);
+  for (const fn of (sortGroup.events.click || [])) fn({{ target: {{ closest: () => chipDelay }} }});
+  assert.deepEqual(cardNames(), ['NodeA', 'NodeB']);
+  assert.deepEqual(state.nodes.map(n => n.name), ['NodeA', 'NodeB']);
+
+  // Theme switcher cycles auto -> light -> dark -> auto safely
+  const themeBtn = document.getElementById('theme-toggle');
+  assert.equal(themeBtn.textContent, '外观：自动');
+  themeBtn.dispatch('click');
+  assert.equal(themeBtn.textContent, '外观：浅色');
+  themeBtn.dispatch('click');
+  assert.equal(themeBtn.textContent, '外观：深色');
+  themeBtn.dispatch('click');
+  assert.equal(themeBtn.textContent, '外观：自动');
 }})().catch(err => {{ console.error(err); process.exitCode = 1; }});
 """
         cp = subprocess.run([NODE], input=script, capture_output=True, text=True, encoding="utf-8", timeout=20)

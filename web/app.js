@@ -24,6 +24,12 @@
     appGuardRow: $('app-guard-row'), appGuard: $('app-guard-toggle'),
     localIpcRow: $('local-ipc-row'), localIpcSummary: $('local-ipc-summary'),
     advancedNetwork: $('advanced-network-settings'), advancedNetworkSummary: $('advanced-network-summary'),
+    themeToggle: $('theme-toggle'), activeNodePill: $('active-node-pill'), copyProxy: $('copy-proxy-button'),
+    protectionToggle: $('protection-toggle'), protectionDrawer: $('protection-drawer'),
+    nodeCountBadge: $('node-count-badge'), appsCountBadge: $('apps-count-badge'), nodeSort: $('node-sort'),
+    nodeProgressWrap: $('node-progress-wrap'), nodeProgressLabel: $('node-progress-label'),
+    nodeProgressCount: $('node-progress-count'), nodeProgressBar: $('node-progress-bar'),
+    configDrawer: $('config-drawer'), discoveryDrawer: $('discovery-drawer'), yamlDropzone: $('yaml-dropzone'),
   };
   const AUTOSTART_TEXT = '登录系统后自动启动面板，不打开窗口，也不启动核心；从快捷方式或面板启动应用时再启动核心。';
   const AUTOSTART_STALE_TEXT = '已有的自动启动设置指向别的位置或端口（例如移动过文件夹）。打开开关即可改为当前面板。';
@@ -42,6 +48,11 @@
   let testingAllNodes = false;
   let speedtestingAllNodes = false;
   let cancelSpeedtestAll = false;
+  let nodeSortMode = 'default';
+  let batchProgress = { active: false, label: '', done: 0, total: 0 };
+  let initializedDrawers = false;
+  let userTouchedProtectionDrawer = false;
+  let copyResetTimer = 0;
   const isWindows = () => /windows|win32|win64/i.test(String(state && state.platform || ''));
   const isLinux = () => /linux/i.test(String(state && state.platform || ''));
   const isGlobal = () => state?.capture_mode === 'global';
@@ -132,7 +143,9 @@
     if (ui.speedtestNodes) {
       ui.speedtestNodes.disabled = busy || !running || testingAllNodes || !((state && state.nodes) || []).length || (speedtestingAll && cancellingSpeedtest);
       ui.speedtestNodes.textContent = speedtestingAll ? (cancellingSpeedtest ? '正在停止…' : '停止测速') : '一键测速';
+      ui.speedtestNodes.classList?.toggle('is-running-action', speedtestingAll);
     }
+    if (ui.copyProxy) ui.copyProxy.disabled = !ready || !state.proxy_url;
     ui.nodeCards.querySelectorAll('.node-card-select').forEach((control) => { control.disabled = busy || !imported; });
     ui.nodeCards.querySelectorAll('.node-card-test').forEach((control) => {
       control.disabled = busy || !running || testingAllNodes || speedtestingAll || testingNodes.has(control.dataset.node) || speedtestingActive.has(control.dataset.node);
@@ -205,7 +218,7 @@
       return;
     }
     for (const app of apps) {
-      const row = textElement('article', 'app-row');
+      const row = textElement('article', `app-row${app.active ? ' is-active' : ''}`);
       const enabledLabel = textElement('label', 'app-toggle');
       const enabled = document.createElement('input');
       enabled.type = 'checkbox';
@@ -227,31 +240,18 @@
       const toggleMark = textElement('span', 'toggle-mark');
       enabledLabel.append(enabled, toggleMark);
 
-      const appInfo = textElement('div', 'app-info');
-      appInfo.append(textElement('strong', 'app-name', app.label || '未命名应用'));
       const statusText = app.profile_preparing ? '检查应用资料…' : (app.cleanup_pending ? '清理待完成' : (app.active ? (isGlobal() ? '全局代理中运行' : (isWindows() ? '代理中运行' : '隔离中运行')) : (app.routed ? (isGlobal() ? '全局接管已启用' : '路径代理已启用') : (app.enabled ? '待启动' : '未启用'))));
       const statusClass = (app.profile_preparing || app.cleanup_pending) ? 'is-pending' : (app.active ? 'is-active' : (app.enabled ? 'is-enabled' : ''));
-      appInfo.append(textElement('span', `app-inline-status ${statusClass}`, statusText));
-      const appPath = textElement('span', 'app-path', app.path || '未设置路径');
-      appPath.title = app.path || '未设置路径';
-      appInfo.append(appPath);
-      if (app.web_app) appInfo.append(textElement('span', 'app-web-note', webAppDataNote(app)));
-      if (app.store_binding) appInfo.append(textElement('span', 'app-path', '自动跟随当前商店软件包版本；包含包内全部辅助程序。'));
-      if (app.related_paths?.length) appInfo.append(textElement('span', 'app-path', `相关程序：${app.related_paths.join('；')}`));
-      appInfo.append(appTools(app));
       const originalWebApp = (isWindows() || isLinux()) && app.web_app && app.use_original_data === true;
       const sharedWebApp = isWindows() && originalWebApp;
       const adapter = app.web_app ? `Web 应用 · ${originalWebApp ? '原所属 Profile' : '独立资料'}` : friendlyAdapter(app.adapter, app.use_original_data === true);
-      const appMeta = textElement('div', 'app-meta');
-      appMeta.append(textElement('span', 'app-adapter', adapter));
+
+      const cardHead = textElement('div', 'app-card-head');
+      const headTitle = textElement('div', 'app-head-title');
+      const nameEl = textElement('strong', 'app-name', app.label || '未命名应用');
+      nameEl.title = app.label || '未命名应用';
       const status = textElement('span', `app-status ${statusClass}`, statusText);
-      appMeta.append(status);
-      const launch = textElement('button', 'button button-launch app-action', app.profile_preparing ? '检查应用资料…' : (app.cleanup_pending ? '关闭守卫' : (app.active ? (sharedWebApp ? '关闭共享实例' : '关闭实例') : (isWindows() || isGlobal() ? '启动应用 ↗' : '启动隔离实例 ↗'))));
-      launch.type = 'button';
-      launch.dataset.appId = String(app.id);
-      launch.disabled = busy || !!app.profile_preparing || ((app.active || app.cleanup_pending) ? false : !(app.enabled && state.running && state.protection && state.protection.supported));
-      launch.title = app.active ? (sharedWebApp ? '关闭本工具启动的浏览器实例，共用该实例的窗口会一起关闭' : '关闭此工具启动的实例') : '启动此应用';
-      launch.addEventListener('click', () => (app.active || app.cleanup_pending) ? stopApp(app) : launchApp(app));
+      headTitle.append(nameEl, status);
       const remove = textElement('button', 'icon-button remove-app', '×');
       remove.type = 'button';
       remove.setAttribute('aria-label', `移除 ${app.label || '应用'}`);
@@ -259,7 +259,39 @@
       remove.dataset.appId = String(app.id);
       remove.disabled = busy || !!app.profile_preparing;
       remove.addEventListener('click', () => removeApp(app));
-      row.append(enabledLabel, appInfo, appMeta, launch, remove);
+      cardHead.append(enabledLabel, headTitle, remove);
+
+      const appInfo = textElement('div', 'app-info');
+      const appMeta = textElement('div', 'app-meta');
+      appMeta.append(textElement('span', 'app-adapter', adapter), textElement('span', `app-inline-status ${statusClass}`, statusText));
+      appInfo.append(appMeta);
+      const appPath = textElement('span', 'app-path', app.path || '未设置路径');
+      appPath.title = app.path || '未设置路径';
+      appInfo.append(appPath);
+      if (app.web_app) {
+        const noteText = webAppDataNote(app);
+        const noteEl = textElement('span', 'app-web-note', noteText);
+        noteEl.title = noteText;
+        appInfo.append(noteEl);
+      }
+      if (app.store_binding) appInfo.append(textElement('span', 'app-path', '自动跟随当前商店软件包版本；包含包内全部辅助程序。'));
+      if (app.related_paths?.length) {
+        const relatedText = `相关程序：${app.related_paths.join('；')}`;
+        const relatedEl = textElement('span', 'app-path', relatedText);
+        relatedEl.title = relatedText;
+        appInfo.append(relatedEl);
+      }
+
+      const launch = textElement('button', 'button button-launch app-action', app.profile_preparing ? '检查应用资料…' : (app.cleanup_pending ? '关闭守卫' : (app.active ? (sharedWebApp ? '关闭共享实例' : '关闭实例') : (isWindows() || isGlobal() ? '启动应用 ↗' : '启动隔离实例 ↗'))));
+      launch.type = 'button';
+      launch.dataset.appId = String(app.id);
+      launch.disabled = busy || !!app.profile_preparing || ((app.active || app.cleanup_pending) ? false : !(app.enabled && state.running && state.protection && state.protection.supported));
+      launch.title = app.active ? (sharedWebApp ? '关闭本工具启动的浏览器实例，共用该实例的窗口会一起关闭' : '关闭此工具启动的实例') : '启动此应用';
+      launch.addEventListener('click', () => (app.active || app.cleanup_pending) ? stopApp(app) : launchApp(app));
+
+      const cardFooter = textElement('div', 'app-card-footer');
+      cardFooter.append(launch, appTools(app));
+      row.append(cardHead, appInfo, cardFooter);
       ui.apps.append(row);
     }
     if (activeId) {
@@ -509,16 +541,59 @@
     return typeof value === 'number' && Number.isFinite(value) && value > 0 ? `${value.toFixed(1)} Mbps` : '失败';
   }
 
+  function latencyTone(value) {
+    if (value === null) return ' is-failed';
+    if (!Number.isInteger(value)) return '';
+    if (value <= 150) return ' is-fast';
+    if (value <= 400) return ' is-medium';
+    return ' is-slow';
+  }
+
+  function sortedNodes(nodes) {
+    if (nodeSortMode === 'default') return nodes;
+    const keyed = nodes.map((node, index) => {
+      const name = typeof node === 'string' ? node : node.name;
+      const delay = nodeResults.get(name);
+      const speed = nodeSpeedResults.get(name);
+      return { node, index, delay, speed };
+    });
+    keyed.sort((a, b) => {
+      if (nodeSortMode === 'delay') {
+        const av = Number.isInteger(a.delay) ? a.delay : Number.POSITIVE_INFINITY;
+        const bv = Number.isInteger(b.delay) ? b.delay : Number.POSITIVE_INFINITY;
+        return av !== bv ? av - bv : a.index - b.index;
+      }
+      const field = nodeSortMode === 'upload' ? 'upload_peak_mbps' : 'download_peak_mbps';
+      const av = typeof a.speed?.[field] === 'number' && a.speed[field] > 0 ? a.speed[field] : -1;
+      const bv = typeof b.speed?.[field] === 'number' && b.speed[field] > 0 ? b.speed[field] : -1;
+      return av !== bv ? bv - av : a.index - b.index;
+    });
+    return keyed.map((entry) => entry.node);
+  }
+
+  function renderBatchProgress() {
+    if (!ui.nodeProgressWrap) return;
+    ui.nodeProgressWrap.hidden = !batchProgress.active;
+    if (!batchProgress.active) return;
+    if (ui.nodeProgressLabel) ui.nodeProgressLabel.textContent = batchProgress.label || '正在测试…';
+    if (ui.nodeProgressCount) ui.nodeProgressCount.textContent = `${batchProgress.done} / ${batchProgress.total}`;
+    if (ui.nodeProgressBar) {
+      ui.nodeProgressBar.max = Math.max(1, batchProgress.total);
+      ui.nodeProgressBar.value = Math.min(batchProgress.done, Math.max(1, batchProgress.total));
+    }
+  }
+
   function renderNodes() {
-    const nodes = Array.isArray(state?.nodes) ? state.nodes : [];
-    const signature = JSON.stringify([nodes, state?.selected_node, state?.running,
+    const rawNodes = Array.isArray(state?.nodes) ? state.nodes : [];
+    const nodes = sortedNodes(rawNodes);
+    const signature = JSON.stringify([rawNodes, state?.selected_node, state?.running, nodeSortMode,
       Array.from(nodeResults), Array.from(testingNodes), testingAllNodes,
       Array.from(nodeSpeedResults), Array.from(speedtestingNodes), speedtestingAllNodes]);
     if (signature === lastNodeSignature) return;
     lastNodeSignature = signature;
     ui.nodeCards.replaceChildren();
     if (!nodes.length) {
-      ui.nodeCards.append(textElement('div', 'field-hint', state?.imported ? '配置中没有可选择的节点' : '先导入配置'));
+      ui.nodeCards.append(textElement('div', 'field-hint', state?.imported ? '配置中没有可选择的节点' : '请展开下方“配置导入”导入 YAML 配置'));
       return;
     }
     for (const node of nodes) {
@@ -529,7 +604,7 @@
       const select = textElement('button', 'node-card-select');
       select.type = 'button';
       select.setAttribute('aria-pressed', String(selected));
-      select.append(textElement('strong', '', name), textElement('span', '', selected ? `${type || '节点'} · 当前使用` : (type || '点击选择')));
+      select.append(textElement('strong', '', name), textElement('span', 'node-card-sub', selected ? `${type || '节点'} · 当前使用` : (type || '点击选择')));
       const speed = nodeSpeedResults.get(name);
       if (speedtestingNodes.has(name)) {
         select.append(textElement('span', 'node-card-metrics', '正在测速（下载/上传峰值）…'));
@@ -538,13 +613,17 @@
         const text = failed
           ? '峰值测速失败'
           : `↓ ${formatMbps(speed.download_peak_mbps)} · ↑ ${formatMbps(speed.upload_peak_mbps)}`;
-        select.append(textElement('span', `node-card-metrics${failed ? ' is-failed' : ''}`, text));
+        const metricsEl = textElement('span', `node-card-metrics${failed ? ' is-failed' : ''}`, text);
+        if (!failed && (speed.download_avg_mbps != null || speed.upload_avg_mbps != null)) {
+          metricsEl.title = `均值：下载 ${formatMbps(speed.download_avg_mbps)} · 上传 ${formatMbps(speed.upload_avg_mbps)}`;
+        }
+        select.append(metricsEl);
       }
       select.addEventListener('click', () => { if (!selected) mutate('/api/node', { body: { name } }); });
       const actions = textElement('div', 'node-card-actions');
       const result = nodeResults.get(name);
       const label = testingNodes.has(name) ? '测试中…' : result === null ? '失败' : Number.isInteger(result) ? `${result} ms` : '延迟';
-      const test = textElement('button', `node-card-test${result === null ? ' is-failed' : ''}`, label);
+      const test = textElement('button', `node-card-test${latencyTone(result)}`, label);
       test.type = 'button';
       test.dataset.node = name;
       test.title = `测试 ${name} 到 Google 204 页面的延迟`;
@@ -612,14 +691,23 @@
     if (!state?.running || testingAllNodes || speedtestingAllNodes) return;
     const names = (state.nodes || []).map((node) => typeof node === 'string' ? node : node.name);
     testingAllNodes = true;
+    batchProgress = { active: names.length > 0, label: '正在并发测试全部节点延迟…', done: 0, total: names.length };
+    renderBatchProgress();
     renderControls();
     let next = 0;
     try {
       await Promise.all(Array.from({ length: Math.min(4, names.length) }, async () => {
-        while (next < names.length && state?.running) await testNode(names[next++]);
+        while (next < names.length && state?.running) {
+          const target = names[next++];
+          await testNode(target);
+          batchProgress.done += 1;
+          renderBatchProgress();
+        }
       }));
     } finally {
       testingAllNodes = false;
+      batchProgress = { active: false, label: '', done: 0, total: 0 };
+      renderBatchProgress();
       renderNodes();
       renderControls();
     }
@@ -628,6 +716,8 @@
   async function speedtestAllNodes() {
     if (speedtestingAllNodes) {
       cancelSpeedtestAll = true;
+      batchProgress.label = '正在等待当前节点结束后停止…';
+      renderBatchProgress();
       renderControls();
       return;
     }
@@ -635,15 +725,23 @@
     const names = (state.nodes || []).map((node) => typeof node === 'string' ? node : node.name);
     speedtestingAllNodes = true;
     cancelSpeedtestAll = false;
+    batchProgress = { active: names.length > 0, label: '正在初始化一键测速…', done: 0, total: names.length };
+    renderBatchProgress();
     renderControls();
     try {
       for (const name of names) {
         if (cancelSpeedtestAll || !state?.running) break;
+        batchProgress.label = `正在测速：${name}`;
+        renderBatchProgress();
         await speedtestNode(name);
+        batchProgress.done += 1;
+        renderBatchProgress();
       }
     } finally {
       speedtestingAllNodes = false;
       cancelSpeedtestAll = false;
+      batchProgress = { active: false, label: '', done: 0, total: 0 };
+      renderBatchProgress();
       renderNodes();
       renderControls();
     }
@@ -661,7 +759,24 @@
       : (linux ? '支持已识别的 Chromium 系 Web 应用。默认使用独立资料，首次需重新登录；添加后可选择“使用原应用数据”，精确使用原所属 Profile，资料修改互通。开启或启动前请完全退出占用原资料根的浏览器（含后台进程）；开关下次启动生效，已有快捷方式跟随保存的选择。' : '');
     ui.statusDot.className = `status-indicator ${state.running ? 'is-running' : ''}`;
     ui.statusTitle.textContent = state.running ? '核心正在运行' : (state.imported ? '配置已就绪' : '等待导入配置');
-    ui.statusDetail.textContent = state.running ? '本机 Mihomo 已启动；应用连接状态见下方' : (state.imported ? '核心尚未启动' : '导入 YAML 配置以开始');
+    ui.statusDetail.textContent = state.running ? '本机 Mihomo 已启动；应用连接状态见下方' : (state.imported ? '核心尚未启动' : '展开下方“配置导入”粘贴或选择 YAML');
+    if (ui.activeNodePill) {
+      ui.activeNodePill.hidden = !state.selected_node;
+      ui.activeNodePill.textContent = state.selected_node ? `当前节点：${state.selected_node}` : '';
+      ui.activeNodePill.title = state.selected_node || '';
+    }
+    const nodeCount = Array.isArray(state.nodes) ? state.nodes.length : 0;
+    if (ui.nodeCountBadge) ui.nodeCountBadge.textContent = `${nodeCount} 个节点`;
+    const appsList = Array.isArray(state.apps) ? state.apps : [];
+    const activeAppCount = appsList.filter((app) => app.active).length;
+    if (ui.appsCountBadge) {
+      ui.appsCountBadge.textContent = activeAppCount > 0 ? `${appsList.length} 个应用 · ${activeAppCount} 个运行中` : `${appsList.length} 个应用`;
+    }
+    if (typeof initializedDrawers !== 'undefined' && !initializedDrawers) {
+      if (ui.configDrawer) ui.configDrawer.open = !state.imported;
+      if (ui.discoveryDrawer) ui.discoveryDrawer.open = appsList.length === 0;
+      initializedDrawers = true;
+    }
     ui.configState.textContent = state.imported ? '已导入' : '尚未导入';
     ui.configState.className = `pill ${state.imported ? 'pill-ready' : ''}`;
     if (document.activeElement !== ui.core) ui.core.value = state.core_path || '';
@@ -693,6 +808,13 @@
     ui.stop.textContent = needsRecovery(state) ? '重试恢复网络与清理'
       : (isGlobal() ? '停止全局代理并恢复系统代理' : (isWindows() ? '关闭本工具启动的应用并停止' : '关闭受保护应用并停止'));
     ui.protectionCard.className = `protection-card ${supported ? 'is-supported' : 'is-unsupported'}`;
+    if (ui.protectionToggle) ui.protectionToggle.classList?.toggle('is-unsupported', !supported);
+    if (ui.protectionDrawer && typeof userTouchedProtectionDrawer !== 'undefined' && !userTouchedProtectionDrawer && !supported) {
+      ui.protectionDrawer.open = true;
+      ui.protectionToggle?.setAttribute?.('aria-expanded', 'true');
+      const chevron = ui.protectionToggle?.querySelector?.('.health-chevron');
+      if (chevron) chevron.textContent = '收起 ▴';
+    }
     ui.protectionBadge.textContent = !supported ? '不可用，启动受阻'
       : (isGlobal() ? '全局系统代理可用' : (isWindows() ? '应用代理可用' : '隔离能力可用'));
     ui.protectionDetail.textContent = (protection.detail || (supported ? '本机后端可用，应用状态见下方。' : '本机未报告可用代理或隔离能力，应用启动已阻断。'));
@@ -904,6 +1026,7 @@
         ui.yaml.value = '';
         ui.file.value = '';
         ui.fileName.textContent = '支持 .yaml / .yml';
+        if (ui.configDrawer) ui.configDrawer.open = false;
         setNotice('配置已导入。核心仍处于停止状态；需要时再手动启动。');
       } else {
         setNotice('配置已导入；导入期间修改的内容仍保留在编辑框中。');
@@ -1002,6 +1125,107 @@
     if (!ui.appLabel.value.trim()) ui.appLabel.value = match.label || '';
     if (Array.from(ui.appAdapter.options).some((option) => option.value === match.adapter)) ui.appAdapter.value = match.adapter;
   });
+
+  // Theme switcher (auto / light / dark), persisted safely in localStorage.
+  const THEME_ORDER = ['auto', 'light', 'dark'];
+  const THEME_LABELS = { auto: '外观：自动', light: '外观：浅色', dark: '外观：深色' };
+  function applyTheme(mode) {
+    const next = THEME_ORDER.includes(mode) ? mode : 'auto';
+    if (typeof document !== 'undefined' && document.documentElement) {
+      if (next === 'auto') document.documentElement.removeAttribute('data-theme');
+      else document.documentElement.setAttribute('data-theme', next);
+    }
+    if (ui.themeToggle) {
+      ui.themeToggle.textContent = THEME_LABELS[next];
+      ui.themeToggle.dataset.theme = next;
+    }
+    try { window.localStorage?.setItem('ruleproxy_theme', next); } catch (_) {}
+  }
+  let initialTheme = 'auto';
+  try { initialTheme = window.localStorage?.getItem('ruleproxy_theme') || 'auto'; } catch (_) {}
+  applyTheme(initialTheme);
+  ui.themeToggle?.addEventListener('click', () => {
+    const current = ui.themeToggle.dataset.theme || 'auto';
+    applyTheme(THEME_ORDER[(THEME_ORDER.indexOf(current) + 1) % THEME_ORDER.length]);
+  });
+
+  // Copy local proxy URL button
+  ui.copyProxy?.addEventListener('click', async () => {
+    const text = state?.proxy_url;
+    if (!text) return;
+    let copied = false;
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      }
+    } catch (_) {}
+    if (!copied && typeof document !== 'undefined' && typeof document.execCommand === 'function') {
+      const ghost = document.createElement('textarea');
+      ghost.value = text;
+      ghost.setAttribute('readonly', '');
+      document.body.append(ghost);
+      ghost.select?.();
+      try { copied = document.execCommand('copy'); } catch (_) {}
+      ghost.remove?.();
+    }
+    if (copied && ui.copyProxy) {
+      ui.copyProxy.textContent = '已复制 ✓';
+      if (copyResetTimer) window.clearTimeout?.(copyResetTimer);
+      copyResetTimer = window.setTimeout(() => {
+        copyResetTimer = 0;
+        if (ui.copyProxy) ui.copyProxy.textContent = '复制';
+      }, 1600);
+    }
+  });
+
+  // Backend health details drawer toggle
+  ui.protectionToggle?.addEventListener('click', () => {
+    if (!ui.protectionDrawer) return;
+    userTouchedProtectionDrawer = true;
+    ui.protectionDrawer.open = !ui.protectionDrawer.open;
+    ui.protectionToggle.setAttribute('aria-expanded', String(!!ui.protectionDrawer.open));
+    const chevron = ui.protectionToggle.querySelector?.('.health-chevron');
+    if (chevron) chevron.textContent = ui.protectionDrawer.open ? '收起 ▴' : '详情 ▾';
+  });
+
+  // Node sorting segmented control
+  ui.nodeSort?.addEventListener('click', (event) => {
+    const btn = event?.target?.closest?.('.sort-chip');
+    if (!btn || !btn.dataset?.sort) return;
+    nodeSortMode = btn.dataset.sort;
+    ui.nodeSort.querySelectorAll('.sort-chip').forEach((chip) => {
+      const active = chip.dataset.sort === nodeSortMode;
+      chip.classList?.toggle('is-active', active);
+      chip.setAttribute('aria-pressed', String(active));
+    });
+    renderNodes();
+    renderControls();
+  });
+
+  // Drag-and-drop YAML onto file picker
+  if (ui.yamlDropzone) {
+    ui.yamlDropzone.addEventListener('dragover', (event) => {
+      event.preventDefault?.();
+      ui.yamlDropzone.classList?.toggle('is-dragover', true);
+    });
+    ui.yamlDropzone.addEventListener('dragleave', () => {
+      ui.yamlDropzone.classList?.toggle('is-dragover', false);
+    });
+    ui.yamlDropzone.addEventListener('drop', async (event) => {
+      event.preventDefault?.();
+      ui.yamlDropzone.classList?.toggle('is-dragover', false);
+      const file = event.dataTransfer?.files?.[0];
+      if (!file) return;
+      ui.fileName.textContent = file.name;
+      try {
+        ui.yaml.value = await file.text();
+        showError('');
+      } catch (_) {
+        showError('无法读取这个配置文件，请重试。');
+      }
+    });
+  }
 
   readState();
   // Refresh every 5 seconds while visible. A background tab still checks in about
