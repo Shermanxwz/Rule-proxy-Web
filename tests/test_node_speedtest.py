@@ -488,7 +488,7 @@ class Element {{
   assert.equal(batchBtn.textContent, '一键测速');
 }})().catch(err => {{ console.error(err); process.exitCode = 1; }});
 """
-        cp = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=20)
+        cp = subprocess.run([NODE], input=script, capture_output=True, text=True, encoding="utf-8", timeout=20)
         self.assertEqual(cp.returncode, 0, cp.stderr)
 
 
