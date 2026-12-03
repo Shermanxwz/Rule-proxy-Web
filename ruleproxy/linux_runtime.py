@@ -305,28 +305,52 @@ def build_command(command: list[str], env: dict[str, str], profile: Path, bridge
 
 
 class _LaunchResources:
-    def __init__(self, bridge, keyring=None, policy_directories=()):
+    def __init__(self, bridge, keyring=None, policy_directories=(), control_stream=None):
         self.bridge, self.keyring = bridge, keyring
         self.policy_directories = tuple(policy_directories)
+        self.control_stream = control_stream
         self.lock = threading.Lock()
+
+    def launch_extra(self, command: list[str]) -> bool:
+        """Ask the running in-sandbox helper to launch an extra window of the same app."""
+        if not isinstance(command, list) or not command or not all(isinstance(part, str) and part for part in command):
+            return False
+        with self.lock:
+            stream = self.control_stream
+            if stream is None:
+                return False
+            try:
+                stream.write(json.dumps({"action": "launch", "command": list(command)}) + "\n")
+                stream.flush()
+                return True
+            except (OSError, ValueError):
+                return False
 
     def close(self):
         with self.lock:
             try:
-                if self.keyring is not None:
-                    self.keyring.close()
+                if self.control_stream is not None:
+                    try:
+                        self.control_stream.close()
+                    except OSError:
+                        pass
+                    self.control_stream = None
             finally:
                 try:
-                    self.bridge.close()
+                    if self.keyring is not None:
+                        self.keyring.close()
                 finally:
-                    for directory in self.policy_directories:
-                        shutil.rmtree(directory, ignore_errors=True)
+                    try:
+                        self.bridge.close()
+                    finally:
+                        for directory in self.policy_directories:
+                            shutil.rmtree(directory, ignore_errors=True)
 
 
 def launch(command: list[str], env: dict[str, str], profile: Path, port: int, downloads: tuple[Path, Path] | None = None,
            *, original_profile: Path | None = None, profile_adapter: str | None = None):
     proxy_bridge = ProxyBridge(port)
-    resource = proxy_bridge
+    resource = _LaunchResources(proxy_bridge)
     process = None
     try:
         if original_profile is not None:
@@ -336,7 +360,6 @@ def launch(command: list[str], env: dict[str, str], profile: Path, port: int, do
             if profile_adapter not in {'chromium', 'firefox'}:
                 raise ValueError('只有已识别的浏览器可以共用原应用资料。')
             profile.mkdir(mode=0o700, parents=True, exist_ok=True)
-            resource = _LaunchResources(proxy_bridge)
             resource.keyring = prepare_keyring(env, original_profile, profile_adapter)
             mounts = None
             if profile_adapter == 'firefox':
@@ -353,8 +376,9 @@ def launch(command: list[str], env: dict[str, str], profile: Path, port: int, do
         # Apps may print any bytes; a strict decode would stop the drain thread and let the app block on a full pipe.
         process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
                                    encoding="utf-8", errors="replace")
-        process.stdin.write(json.dumps({"command": command, "env": isolated_env, "port": port}))
-        process.stdin.close()
+        process.stdin.write(json.dumps({"command": command, "env": isolated_env, "port": port, "control": True}) + "\n")
+        process.stdin.flush()
+        resource.control_stream = process.stdin
         process.stdin = None
         ready, _, _ = select.select([process.stdout], [], [], 8)
         if not ready or process.stdout.readline().strip() != "RULEPROXY_NAMESPACE_READY":

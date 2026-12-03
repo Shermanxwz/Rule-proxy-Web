@@ -26,7 +26,7 @@
     advancedNetwork: $('advanced-network-settings'), advancedNetworkSummary: $('advanced-network-summary'),
     themeToggle: $('theme-toggle'), activeNodePill: $('active-node-pill'), copyProxy: $('copy-proxy-button'),
     protectionToggle: $('protection-toggle'), protectionDrawer: $('protection-drawer'),
-    nodeCountBadge: $('node-count-badge'), appsCountBadge: $('apps-count-badge'), nodeSort: $('node-sort'),
+    nodeCountBadge: $('node-count-badge'), appsCountBadge: $('apps-count-badge'),
     nodeProgressWrap: $('node-progress-wrap'), nodeProgressLabel: $('node-progress-label'),
     nodeProgressCount: $('node-progress-count'), nodeProgressBar: $('node-progress-bar'),
     configDrawer: $('config-drawer'), discoveryDrawer: $('discovery-drawer'), yamlDropzone: $('yaml-dropzone'),
@@ -48,7 +48,6 @@
   let testingAllNodes = false;
   let speedtestingAllNodes = false;
   let cancelSpeedtestAll = false;
-  let nodeSortMode = 'default';
   let batchProgress = { active: false, label: '', done: 0, total: 0 };
   let initializedDrawers = false;
   let userTouchedProtectionDrawer = false;
@@ -411,7 +410,7 @@
   }
 
   function canOpenNewWindow(app) {
-    return !!app && !!app.web_app && isChromiumAdapter(app.adapter) && (isWindows() || isGlobal());
+    return !!app && !!app.web_app && isChromiumAdapter(app.adapter) && (isWindows() || isLinux() || isGlobal());
   }
 
   function isBrowserAdapter(adapter) {
@@ -549,28 +548,6 @@
     return ' is-slow';
   }
 
-  function sortedNodes(nodes) {
-    if (nodeSortMode === 'default') return nodes;
-    const keyed = nodes.map((node, index) => {
-      const name = typeof node === 'string' ? node : node.name;
-      const delay = nodeResults.get(name);
-      const speed = nodeSpeedResults.get(name);
-      return { node, index, delay, speed };
-    });
-    keyed.sort((a, b) => {
-      if (nodeSortMode === 'delay') {
-        const av = Number.isInteger(a.delay) ? a.delay : Number.POSITIVE_INFINITY;
-        const bv = Number.isInteger(b.delay) ? b.delay : Number.POSITIVE_INFINITY;
-        return av !== bv ? av - bv : a.index - b.index;
-      }
-      const field = nodeSortMode === 'upload' ? 'upload_peak_mbps' : 'download_peak_mbps';
-      const av = typeof a.speed?.[field] === 'number' && a.speed[field] > 0 ? a.speed[field] : -1;
-      const bv = typeof b.speed?.[field] === 'number' && b.speed[field] > 0 ? b.speed[field] : -1;
-      return av !== bv ? bv - av : a.index - b.index;
-    });
-    return keyed.map((entry) => entry.node);
-  }
-
   function renderBatchProgress() {
     if (!ui.nodeProgressWrap) return;
     ui.nodeProgressWrap.hidden = !batchProgress.active;
@@ -584,9 +561,8 @@
   }
 
   function renderNodes() {
-    const rawNodes = Array.isArray(state?.nodes) ? state.nodes : [];
-    const nodes = sortedNodes(rawNodes);
-    const signature = JSON.stringify([rawNodes, state?.selected_node, state?.running, nodeSortMode,
+    const nodes = Array.isArray(state?.nodes) ? state.nodes : [];
+    const signature = JSON.stringify([nodes, state?.selected_node, state?.running,
       Array.from(nodeResults), Array.from(testingNodes), testingAllNodes,
       Array.from(nodeSpeedResults), Array.from(speedtestingNodes), speedtestingAllNodes]);
     if (signature === lastNodeSignature) return;
@@ -1187,20 +1163,6 @@
     ui.protectionToggle.setAttribute('aria-expanded', String(!!ui.protectionDrawer.open));
     const chevron = ui.protectionToggle.querySelector?.('.health-chevron');
     if (chevron) chevron.textContent = ui.protectionDrawer.open ? '收起 ▴' : '详情 ▾';
-  });
-
-  // Node sorting segmented control
-  ui.nodeSort?.addEventListener('click', (event) => {
-    const btn = event?.target?.closest?.('.sort-chip');
-    if (!btn || !btn.dataset?.sort) return;
-    nodeSortMode = btn.dataset.sort;
-    ui.nodeSort.querySelectorAll('.sort-chip').forEach((chip) => {
-      const active = chip.dataset.sort === nodeSortMode;
-      chip.classList?.toggle('is-active', active);
-      chip.setAttribute('aria-pressed', String(active));
-    });
-    renderNodes();
-    renderControls();
   });
 
   // Drag-and-drop YAML onto file picker

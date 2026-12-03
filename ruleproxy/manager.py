@@ -1214,7 +1214,7 @@ class Manager:
             if not self.protection()["supported"]:
                 raise ValueError(self.protection()["detail"])
             global_mode = self.capture_mode == 'global'
-            can_multi_window = (sys.platform == 'win32' or global_mode) and app['adapter'] == 'chromium'
+            can_multi_window = (sys.platform in ('win32', 'linux') or global_mode) and app['adapter'] == 'chromium'
             if new_window and not can_multi_window:
                 raise ValueError("当前应用或运行模式不支持新开窗口。")
 
@@ -1241,28 +1241,41 @@ class Manager:
             if ident in self.active and self.active[ident][0].poll() is None:
                 if getattr(self.active[ident][1], "failed_process", None) is not None:
                     raise ValueError("上次启动的隔离守卫尚未完成清理，请先点击关闭守卫。")
-                auto_relaunch_web_app = sys.platform == 'win32' and bool(app.get('web_app'))
+                auto_relaunch_web_app = (
+                    sys.platform == 'win32' or (sys.platform == 'linux' and not global_mode)
+                ) and bool(app.get('web_app'))
                 if (auto_relaunch_web_app or new_window) and can_multi_window:
-                    if sys.platform == 'win32' and not global_mode:
-                        routed = {path.replace('/', '\\').casefold() for path in self._windows_paths}
-                        if app['path'].replace('/', '\\').casefold() not in routed:
-                            self._sync_windows_policy()
-                    options = {'transparent': True, 'native_proxy': True,
-                               'system_proxy': self.uses_system_proxy, 'new_window': True}
-                    command, env, _detail = prepare_app(app, self.mixed_port, self.directory / "profiles", **options)
-                    if sys.platform == "win32":
-                        from .windows_app_process import launch
-                        extra = launch(command, env, native_proxy_port=self.mixed_port)
+                    if sys.platform == 'linux' and not global_mode:
+                        command, _env, _detail = prepare_app(app, self.mixed_port, self.directory / "profiles", new_window=True)
+                        launch_extra = getattr(self.active[ident][1], "launch_extra", None)
+                        if callable(launch_extra) and launch_extra(command):
+                            self.error = ""
+                            detail = launch_detail()
+                            return {"pid": self.active[ident][0].pid, "adapter": app["adapter"], "new_window": True,
+                                    "detail": f"已请求新开应用窗口。 {detail}"}
+                        if new_window:
+                            raise ValueError("当前隔离实例不支持新开窗口，请关闭后重新启动应用。")
                     else:
-                        extra = subprocess.Popen(command, env=env, start_new_session=True)
-                    aux_map = self.__dict__.setdefault('_aux_processes', {})
-                    live = [proc for proc in aux_map.get(ident, ()) if proc.poll() is None]
-                    live.append(extra)
-                    aux_map[ident] = live
-                    self.error = ""
-                    detail = launch_detail()
-                    return {"pid": extra.pid, "adapter": app["adapter"], "new_window": True,
-                            "detail": f"已请求新开应用窗口。 {detail}"}
+                        if sys.platform == 'win32' and not global_mode:
+                            routed = {path.replace('/', '\\').casefold() for path in self._windows_paths}
+                            if app['path'].replace('/', '\\').casefold() not in routed:
+                                self._sync_windows_policy()
+                        options = {'transparent': True, 'native_proxy': True,
+                                   'system_proxy': self.uses_system_proxy, 'new_window': True}
+                        command, env, _detail = prepare_app(app, self.mixed_port, self.directory / "profiles", **options)
+                        if sys.platform == "win32":
+                            from .windows_app_process import launch
+                            extra = launch(command, env, native_proxy_port=self.mixed_port)
+                        else:
+                            extra = subprocess.Popen(command, env=env, start_new_session=True)
+                        aux_map = self.__dict__.setdefault('_aux_processes', {})
+                        live = [proc for proc in aux_map.get(ident, ()) if proc.poll() is None]
+                        live.append(extra)
+                        aux_map[ident] = live
+                        self.error = ""
+                        detail = launch_detail()
+                        return {"pid": extra.pid, "adapter": app["adapter"], "new_window": True,
+                                "detail": f"已请求新开应用窗口。 {detail}"}
                 isolated = sys.platform != 'win32' and not global_mode
                 return {"pid": self.active[ident][0].pid, "adapter": app["adapter"],
                         "detail": "这个应用已经在隔离中运行。" if isolated else "这个应用已经在运行。"}

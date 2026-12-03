@@ -254,6 +254,76 @@ Path("report.json").write_text(json.dumps(report))
                     process.kill()
                 resource.close()
 
+    def test_in_sandbox_extra_launch_shares_namespace_and_stays_isolated(self):
+        require_isolation(self)
+        host = socket.socket()
+        host.bind(("127.0.0.1", 0))
+        host.listen(4)
+        proxy_port = host.getsockname()[1]
+        self.addCleanup(host.close)
+        unrelated = socket.socket()
+        unrelated.bind(("127.0.0.1", 0))
+        unrelated.listen(2)
+        other_port = unrelated.getsockname()[1]
+        self.addCleanup(unrelated.close)
+        accepted = threading.Event()
+        def accept_proxy():
+            host.settimeout(10)
+            try:
+                conn, _ = host.accept()
+                conn.sendall(b"BRIDGE-OK")
+                conn.close()
+                accepted.set()
+            except OSError:
+                pass
+        threading.Thread(target=accept_proxy, daemon=True).start()
+
+        with tempfile.TemporaryDirectory(prefix="ruleproxy-extra-test-") as temporary:
+            profile = Path(temporary) / "profile"
+            profile.mkdir()
+            main_code = (
+                "import os, pathlib, socket, time; "
+                "pathlib.Path('main.json').write_text(f'{os.getpid()}:{socket.gethostname()}'); "
+                "deadline = time.monotonic() + 12; "
+                "\nwhile time.monotonic() < deadline and not pathlib.Path('extra.json').exists(): time.sleep(0.05)"
+            )
+            extra_code = (
+                "import json, pathlib, socket; "
+                "s = socket.create_connection(('127.0.0.1', %d), timeout=3); "
+                "got = s.recv(32).decode(); s.close(); "
+                "blocked = False\n"
+                "try:\n"
+                "    c = socket.create_connection(('127.0.0.1', %d), timeout=0.5); c.close()\n"
+                "except OSError:\n"
+                "    blocked = True\n"
+                "pathlib.Path('extra.json').write_text(json.dumps({'ifaces': sorted(n for _, n in socket.if_nameindex()), 'host': socket.gethostname(), 'bridge': got, 'unrelated_blocked': blocked}))"
+            ) % (proxy_port, other_port)
+            env = {k: v for k, v in os.environ.items() if k not in {"DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS"}}
+            process, resource = launch([sys.executable, "-c", main_code], env, profile, proxy_port)
+            try:
+                deadline = time.monotonic() + 8
+                while time.monotonic() < deadline and not (profile / "main.json").exists():
+                    time.sleep(0.05)
+                self.assertTrue((profile / "main.json").exists(), "main sandbox process did not start")
+                main_host = (profile / "main.json").read_text().split(":", 1)[1]
+                # Disallowed executable must be ignored inside namespace_helper
+                self.assertTrue(resource.launch_extra(["/bin/sh", "-c", "touch forbidden.txt"]))
+                # Same validated executable spawns inside the exact same namespace
+                self.assertTrue(resource.launch_extra([sys.executable, "-c", extra_code]))
+                self.assertEqual(process.wait(timeout=12), 0, (profile / "runtime.log").read_text() if (profile / "runtime.log").exists() else "")
+                report = json.loads((profile / "extra.json").read_text())
+                self.assertEqual(report["ifaces"], ["lo"])
+                self.assertEqual(report["host"], main_host)
+                self.assertEqual(report["bridge"], "BRIDGE-OK")
+                self.assertTrue(report["unrelated_blocked"])
+                self.assertTrue(accepted.wait(2))
+                self.assertFalse((profile / "forbidden.txt").exists())
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=3)
+                resource.close()
+
 
 @unittest.skipUnless(sys.platform == "linux", "XDG folders are Linux-only here")
 class DownloadsFolderTests(unittest.TestCase):

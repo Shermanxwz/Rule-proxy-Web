@@ -107,6 +107,16 @@ def drive(port: int, mixed: int, panel: subprocess.Popen | None) -> tuple[str, s
         raise SmokeFailure("the core did not start: " + str(current.get("error")))
     wait_for(lambda: port_open(mixed), 60, "the core's proxy port", panel)
     print(f"Core is running from the bundled runtime; proxy port {mixed} accepts connections.", flush=True)
+    # Verify the redesigned single-page UI and isolated node speedtest endpoint on the live bundled core.
+    with OPENER.open(urllib.request.Request(f"http://127.0.0.1:{port}/", headers=HEADERS), timeout=15) as page:
+        html = page.read().decode("utf-8")
+    if 'class="panel command-deck"' not in html or 'id="speedtest-nodes-button"' not in html or 'id="node-sort"' in html:
+        raise SmokeFailure("served panel HTML does not match the streamlined single-page layout")
+    first_node = current["nodes"][0]["name"] if isinstance(current["nodes"][0], dict) else current["nodes"][0]
+    speed = call(port, "POST", "/api/node-speedtest", token, {"name": first_node})
+    if speed.get("name") != first_node or "reachable" not in speed or "download_peak_mbps" not in speed or "upload_peak_mbps" not in speed:
+        raise SmokeFailure("unexpected /api/node-speedtest reply: " + json.dumps(speed, ensure_ascii=False))
+    print(f"Verified panel UI and isolated /api/node-speedtest endpoint for {first_node}.", flush=True)
     current = call(port, "POST", "/api/stop", token, {})
     if current["running"]:
         raise SmokeFailure("the core is still running after stop")

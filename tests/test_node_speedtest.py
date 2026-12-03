@@ -489,24 +489,6 @@ class Element {{
   assert.equal(document.getElementById('node-progress-wrap').hidden, true);
   assert.equal(finalCards[0].querySelector('.node-card-test').classList.contains('is-fast'), true);
 
-  // Sorting by download/upload/delay reorders rendered cards without mutating state.nodes
-  const sortGroup = document.getElementById('node-sort');
-  const chipDownload = document.createElement('button');
-  chipDownload.className = 'sort-chip'; chipDownload.dataset.sort = 'download';
-  const chipUpload = document.createElement('button');
-  chipUpload.className = 'sort-chip'; chipUpload.dataset.sort = 'upload';
-  const chipDelay = document.createElement('button');
-  chipDelay.className = 'sort-chip'; chipDelay.dataset.sort = 'delay';
-  sortGroup.append(chipDownload, chipUpload, chipDelay);
-  const cardNames = () => document.getElementById('node-cards').querySelectorAll('.node-card').map(c => c.querySelector('strong').textContent);
-  for (const fn of (sortGroup.events.click || [])) fn({{ target: {{ closest: () => chipDownload }} }});
-  assert.deepEqual(cardNames(), ['NodeB', 'NodeA']);
-  for (const fn of (sortGroup.events.click || [])) fn({{ target: {{ closest: () => chipUpload }} }});
-  assert.deepEqual(cardNames(), ['NodeA', 'NodeB']);
-  for (const fn of (sortGroup.events.click || [])) fn({{ target: {{ closest: () => chipDelay }} }});
-  assert.deepEqual(cardNames(), ['NodeA', 'NodeB']);
-  assert.deepEqual(state.nodes.map(n => n.name), ['NodeA', 'NodeB']);
-
   // Theme switcher cycles auto -> light -> dark -> auto safely
   const themeBtn = document.getElementById('theme-toggle');
   assert.equal(themeBtn.textContent, '外观：自动');
@@ -520,6 +502,9 @@ class Element {{
 """
         cp = subprocess.run([NODE], input=script, capture_output=True, text=True, encoding="utf-8", timeout=20)
         self.assertEqual(cp.returncode, 0, cp.stderr)
+        html = (ROOT / "web/index.html").read_text(encoding="utf-8")
+        self.assertNotIn('id="node-sort"', html)
+        self.assertIn('id="speedtest-nodes-button"', html)
 
 
 if __name__ == "__main__":

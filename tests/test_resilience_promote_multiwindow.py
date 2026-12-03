@@ -734,6 +734,95 @@ class MultiWindowWebAppTests(unittest.TestCase):
                 post_launch(bad)
             self.assertEqual(http_err.exception.code, 400)
 
+    def test_linux_web_app_isolated_and_global_relaunch_and_helper_allowlist(self):
+        import io
+        from types import SimpleNamespace
+        from ruleproxy import linux_runtime, namespace_helper
+
+        # 1. namespace_helper control loop executes ONLY exact allowed executable
+        policy = {"command": ["/opt/google/chrome/chrome", "--app=https://a.invalid"], "env": {"NO_PROXY": ""}, "port": 10809, "control": True}
+        stream_data = (
+            json.dumps(policy) + "\n"
+            + json.dumps({"action": "launch", "command": ["/bin/sh", "-c", "id"]}) + "\n"
+            + json.dumps({"action": "launch", "command": ["/opt/google/chrome/chrome", "--new-window", "--app=https://a.invalid"]}) + "\n"
+        ).encode("utf-8")
+        spawned = []
+        class FakeProc:
+            def __init__(self, cmd, **kw):
+                self.cmd = cmd
+                self.kw = kw
+                spawned.append(cmd)
+            def poll(self):
+                return None
+            def wait(self):
+                time.sleep(0.08)
+                return 0
+            def send_signal(self, sig):
+                pass
+        listener = Mock()
+        listener.accept.side_effect = OSError("stop")
+        with patch.object(namespace_helper.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(stream_data))), \
+                patch.object(namespace_helper.socket, "if_nameindex", return_value=[(1, "lo")]), \
+                patch.object(namespace_helper.socket, "socket", return_value=listener), \
+                patch.object(namespace_helper.subprocess, "Popen", side_effect=FakeProc), \
+                patch.object(namespace_helper.signal, "signal"), \
+                patch("builtins.print"):
+            self.assertEqual(namespace_helper.main(), 0)
+        self.assertEqual(spawned, [
+            ["/opt/google/chrome/chrome", "--app=https://a.invalid"],
+            ["/opt/google/chrome/chrome", "--new-window", "--app=https://a.invalid"],
+        ])
+
+        # 2. Manager on Linux isolated mode delegates relaunch & new_window via resource.launch_extra
+        from ruleproxy import manager as manager_mod
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        mgr = manager_mod.Manager(Path(tmp.name), 8879)
+        self.addCleanup(mgr.close)
+        mgr.core = Mock(poll=Mock(return_value=None))
+        mgr.compiled = "ok"
+        app = {
+            "id": "linux-pwa",
+            "label": "Linux PWA",
+            "path": "/opt/google/chrome/chrome",
+            "adapter": "chromium",
+            "args": [],
+            "enabled": True,
+            "use_original_data": False,
+            "web_app": {
+                "browser": "chrome",
+                "profile_directory": "Default",
+                "app_id": "a" * 32,
+                "start_url": "https://example.invalid/app",
+                "launch_mode": "isolated_url",
+            },
+        }
+        mgr.settings["apps"] = [app]
+        p1 = Mock(pid=2001, poll=Mock(return_value=None))
+        extra_cmds = []
+        res1 = Mock(failed_process=None, launch_extra=Mock(side_effect=lambda cmd: (extra_cmds.append(cmd), True)[1]), close=Mock())
+        with patch.object(manager_mod.sys, "platform", "linux"), \
+                patch.object(mgr, "protection", return_value={"supported": True, "detail": "ok"}), \
+                patch.object(mgr, "_require_proxy_ready"), \
+                patch.object(manager_mod, "prepare_app", side_effect=lambda a, port, prof, **kw: (
+                    ["/opt/google/chrome/chrome", *(["--new-window"] if kw.get("new_window") else []), "--app=https://example.invalid/app"],
+                    {}, "ok",
+                )), \
+                patch.object(linux_runtime, "downloads_folder", return_value=None), \
+                patch.object(linux_runtime, "launch", return_value=(p1, res1)), \
+                patch.object(linux_runtime, "stop"):
+            r1 = mgr.launch("linux-pwa")
+            self.assertEqual(r1["pid"], 2001)
+            self.assertNotIn("new_window", r1)
+            r2 = mgr.launch("linux-pwa")
+            self.assertIs(r2["new_window"], True)
+            r3 = mgr.launch("linux-pwa", new_window=True)
+            self.assertIs(r3["new_window"], True)
+            self.assertEqual(len(extra_cmds), 2)
+            self.assertIn("--new-window", extra_cmds[0])
+            mgr.stop_app("linux-pwa")
+            mgr.core = None
+
 
 if __name__ == "__main__":
     unittest.main()
