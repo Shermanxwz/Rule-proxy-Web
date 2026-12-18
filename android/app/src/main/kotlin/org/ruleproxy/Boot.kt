@@ -93,6 +93,8 @@ internal fun Context.clearRenewal() {
 
 private fun Context.requestRenewal() {
     Store.prefs.edit().putBoolean("needs-vpn-consent",true).apply()
+    // MainActivity can reuse the process that received BOOT_COMPLETED.
+    Store.showConsentReminder()
     val manager = getSystemService(NotificationManager::class.java)
     if (!manager.areNotificationsEnabled()) return
     val title=Store.text("开机自动连接","Connect on startup")

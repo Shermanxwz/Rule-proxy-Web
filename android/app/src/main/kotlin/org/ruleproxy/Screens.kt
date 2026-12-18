@@ -130,7 +130,9 @@ internal fun DAV() {
                     Button({
                         focus.clearFocus()
                         val secret=if (sameAccount && pass.isEmpty()) Store.pref("pass") else pass
-                        Store.task { Store.saveDav(url.trim(),user.trim(),secret) }
+                        if (saved && !sameAccount && pass.isEmpty())
+                            Store.message=text("更换目录或用户名后，请重新输入应用密码","Enter the app password again for the new folder or user.")
+                        else Store.task { Store.saveDav(url.trim(),user.trim(),secret) }
                     },enabled=!Store.working) { Text(text("保存设置","Save")) }
                     if (saved) TextButton({ editing=false; Store.message="" },enabled=!Store.working) { Text(text("取消","Cancel")) }
                 }

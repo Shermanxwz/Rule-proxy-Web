@@ -722,6 +722,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .protection-intro { margin: 8px 0 0; color: var(--ink-secondary); font-size: 12.5px; }
 .protection-detail { margin: 6px 0 0; color: var(--ink-secondary); font-size: 12.5px; line-height: 1.55; }
 .process-permission-note { margin: 8px 0 0; color: var(--amber); font-size: 12px; font-weight: 560; }
+.protection-scope { margin-top: 8px; font-size: 12px; color: var(--ink-secondary); }
+.protection-scope > summary { width: fit-content; cursor: pointer; font-weight: 580; padding: 5px 0; }
 .protection-limitations { margin: 8px 0 0; padding-left: 18px; color: var(--ink-muted); font-size: 12px; line-height: 1.55; }
 .is-unsupported .protection-detail { color: var(--danger); font-weight: 620; }
 .protection-note { margin: 10px 0 0; padding-top: 9px; border-top: 1px solid var(--divider); color: var(--ink-muted); font-size: 11.5px; line-height: 1.5; }
@@ -1138,11 +1140,19 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   font-family: var(--mono);
 }
 
+.app-data-details { min-width: 0; }
+.app-data-details[open] { width: 100%; }
+.app-data-details > summary { display: flex; cursor: pointer; width: fit-content; max-width: 100%; list-style: none; }
+.app-data-details > summary::-webkit-details-marker { display: none; }
+.app-data-details .app-adapter { padding-block: 5px; color: var(--accent); }
+.app-data-details .app-adapter::after { content: "▾"; margin-left: 6px; }
+.app-data-details[open] .app-adapter::after { content: "▴"; }
+.app-data-details .app-adapter:hover { background: var(--accent-soft); }
+.app-data-details[open] .app-web-note { margin: 6px 0; }
 .app-web-note {
   display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
   color: var(--ink-muted);
   font-size: 11.5px;
   line-height: 1.45;

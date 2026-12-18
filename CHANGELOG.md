@@ -1,5 +1,16 @@
 # 更新记录
 
+## 0.5.2
+
+- Android 的 VPN Service 支持无 Root 开机自动连接。首次授权后，重启解锁可在后台连接。覆盖更新仅恢复中断的 VPN，授权失效时给出提示。
+- 设置首页直接切换应用接管范围，首页显示当前范围。修复 Root 启停与退出确认、TUN 路由回收及 fake-IP 网段兼容问题。减少通知刷新和空闲写入。
+- Windows 和 Linux 面板按状态显示启停操作，区分应用路径与系统代理的作用范围，优化紧凑布局和主题。
+- 双端 WebDAV 新增只读连接测试、具体失败原因与独立的同步范围设置。新配置默认同步当前节点和源 DNS，升级保留已有选择。
+- Android VPN Service supports opt-in background connection after boot and unlock without root. Updates resume interrupted VPN sessions. Expired consent prompts the user to renew it.
+- Move app scope into Settings and show it on Home. Improve root session diagnostics, TUN cleanup and fake-IP CIDR handling. Avoid redundant notifications and idle writes.
+- Desktop controls follow the current state, clarify app and system proxy coverage and adapt to compact layouts and themes.
+- WebDAV adds read-only connection checks, specific errors and locally saved scope switches. New setups include node selection and profile DNS by default. Existing preferences are preserved.
+
 ## 0.5.1
 
 - Android: Allow empty `proxy-providers` / `rule-providers`, null YAML fields, and string ports during import; surface specific import/network error messages instead of a generic banner and clear stale banners on tab switch.

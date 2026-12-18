@@ -243,7 +243,8 @@ def reboot():
         try:
             if (adb("shell","getprop","sys.boot_completed")=="1"
                     and int(adb("shell","settings","get","global","boot_count"))>count):
-                adb("shell","input","keyevent","82")
+                adb("shell","input","keyevent","KEYCODE_WAKEUP")
+                adb("shell","wm","dismiss-keyguard")
                 assert adb("shell","id","-u")=="2000"
                 return
         except (subprocess.CalledProcessError,ValueError):
@@ -294,7 +295,25 @@ def test_resume():
     time.sleep(6)
     assert not marker() and not foreground()
     print("PASS stopped VPN stays stopped across upgrade")
+    # The only target is the disposable emulator's debug build. Revoke both
+    # permissions to prove recovery works without a notification or an activity.
+    assert adb("shell","getprop","ro.kernel.qemu")=="1" and PKG.endswith(".debug")
+    adb("shell","cmd","appops","set",PKG,"ACTIVATE_VPN","ignore")
+    adb("shell","pm","revoke",PKG,"android.permission.POST_NOTIFICATIONS")
+    reboot()
+    end=time.monotonic()+60
+    while time.monotonic()<end:
+        if "needs-vpn-consent" in adb("shell",f"run-as {PKG} grep -o needs-vpn-consent shared_prefs/private.xml || true"):
+            break
+        time.sleep(1)
+    else:
+        raise AssertionError("Missing consent reminder after revocation")
+    assert not marker() and not foreground()
+    assert "isForeground=true" not in adb("shell","dumpsys","activity","services",PKG)
     adb("shell","am","start","-W","-n",PKG+"/org.ruleproxy.MainActivity")
+    find("开机未连接，请点启动重新授权 VPN")
+    screenshot("12-consent-required")
+    print("PASS revoked VPN consent, notifications off, no background dialog or tunnel, in-app renewal prompt")
     tap("设置")
     find("重启解锁后在后台连接 VPN，无需打开应用。")
     tap("开机自动连接")
@@ -356,6 +375,7 @@ def accept(m):
     fault="unauthorized"
     tap("测试连接")
     find("WebDAV 401 · 请检查用户名和应用密码")
+    find("连接测试失败")
     fault=None
     tap("测试连接")
     find("连接成功 · 云端配置有效")

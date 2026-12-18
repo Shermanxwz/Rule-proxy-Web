@@ -265,17 +265,19 @@
 
       const appInfo = textElement('div', 'app-info');
       const appMeta = textElement('div', 'app-meta');
-      appMeta.append(textElement('span', 'app-adapter', adapter), textElement('span', `app-inline-status ${statusClass}`, statusText));
+      const badge = textElement('span', 'app-adapter', adapter);
+      if (app.web_app) {
+        const info = textElement('details', 'app-data-details');
+        const summary = textElement('summary');
+        summary.append(badge);
+        info.append(summary, textElement('span', 'app-web-note', webAppDataNote(app)));
+        appMeta.append(info);
+      } else appMeta.append(badge);
+      appMeta.append(textElement('span', 'app-inline-status ' + statusClass, statusText));
       appInfo.append(appMeta);
       const appPath = textElement('span', 'app-path', app.path || '未设置路径');
       appPath.title = app.path || '未设置路径';
       appInfo.append(appPath);
-      if (app.web_app) {
-        const noteText = webAppDataNote(app);
-        const noteEl = textElement('span', 'app-web-note', noteText);
-        noteEl.title = noteText;
-        appInfo.append(noteEl);
-      }
       if (app.store_binding) appInfo.append(textElement('span', 'app-path', '自动跟随当前商店软件包版本；包含包内全部辅助程序。'));
       if (app.related_paths?.length) {
         const relatedText = `相关程序：${app.related_paths.join('；')}`;
@@ -868,7 +870,7 @@
     ui.proxy.textContent = state.proxy_url || '等待配置';
     const ports = state.ports || {};
     const portParts = [];
-    if (ports.mixed) portParts.push(`混合端口 ${ports.mixed}`);
+    if (ports.mixed && !state.proxy_url) portParts.push(`混合端口 ${ports.mixed}`);
     if (ports.panel) portParts.push(`面板 ${ports.panel}`);
     ui.ports.textContent = portParts.length ? portParts.join(' · ') : '端口：—';
     ui.version.textContent = state.version ? `版本：${state.version}` : '版本：—';
@@ -1190,6 +1192,7 @@
   ui.captureMode?.addEventListener('change', async () => {
     const result = await mutate('/api/mode', { body: { capture_mode: ui.captureMode.value } });
     if (!result && state) render(state);
+    else if (result && isGlobal() && ui.discoveryDrawer) ui.discoveryDrawer.open = false;
   });
   ui.stop.addEventListener('click', () => mutate('/api/stop', {}, { stoppingCore: true }));
   ui.launchAll.addEventListener('click', () => {

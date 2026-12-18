@@ -87,7 +87,11 @@ internal object Store {
         if (active in files) profile = runCatching { read(active) }.getOrNull()
         app.updateBootReceiver()
         if (mode==Mode.VPN && VPN_BOOT in options && prefs.getBoolean("needs-vpn-consent",false))
-            message=text("开机未连接，请点启动重新授权 VPN","Auto connect paused. Tap Start to approve VPN access.")
+            showConsentReminder()
+    }
+
+    fun showConsentReminder() {
+        message=text("开机未连接，请点启动重新授权 VPN","Auto connect paused. Tap Start to approve VPN access.")
     }
 
     fun savePrefs() {
@@ -154,13 +158,14 @@ internal object Store {
         install(data.copy(order=names),active,title(active),pref("usage.$active"))
     }
 
-    fun task(block: () -> Unit) {
+    fun task(onFailure: () -> Unit = {}, block: () -> Unit) {
         if (working) return
         working=true
         message=""
         scope.launch {
             try { withContext(Dispatchers.IO) { block() } }
             catch (e: Exception) {
+                onFailure()
                 message = when {
                     e is UserError -> text(e.zh, e.en)
                     e is java.io.IOException -> text("网络或文件读取失败，请检查链接、网络或存储权限","Network or file read failed")
@@ -190,8 +195,10 @@ internal object Store {
         accountRevision++
         status=text("已清除","Cleared")
     }
-    fun sync(action: String) = task {
-        status=""
+    fun sync(action: String) = task(onFailure = {
+        status=if (action=="check") text("连接测试失败","Connection test failed") else text("上次同步失败","Last sync failed")
+    }) {
+        status=if (action=="check") text("正在测试连接…","Testing connection…") else text("正在同步…","Syncing…")
         val dav = Dav(pref("url"),pref("user"),pref("pass"))
         if (action=="check") {
             status=if (davOperation { dav.checkConnection() }) text("连接成功 · 云端配置有效","Connected · profile verified")

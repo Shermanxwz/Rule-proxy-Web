@@ -21,7 +21,9 @@ cleanup() {
 trap cleanup EXIT
 timeout 240 bash -c 'adb wait-for-device; until adb shell getprop sys.boot_completed | grep -q 1; do sleep 2; done' || exit 1
 sleep 12
-adb shell input keyevent 82
+adb shell input keyevent KEYCODE_WAKEUP
+adb shell wm dismiss-keyguard
+adb shell svc power stayon true
 adb shell wm size
 adb shell wm density
 adb shell settings put secure show_ime_with_hard_keyboard 0
@@ -42,16 +44,28 @@ done
 SSL_CERT_FILE="$RUNNER_TEMP/dav.crt" python3 -u ci/acceptance.py
 python3 -u ci/native_root.py
 if [[ "$GITHUB_REF" == "refs/heads/main" && "$GITHUB_EVENT_NAME" != pull_request ]]; then
-  adb install -r RuleProxy-*.apk
+  adb install --no-incremental -r RuleProxy-*.apk
+  # A reboot and two adbd restarts precede the distribution APK check.
+  adb shell input keyevent KEYCODE_WAKEUP
+  adb shell wm dismiss-keyguard
+  adb shell cmd statusbar collapse
+  adb shell input keyevent HOME
   adb shell am start -W -n org.ruleproxy.android/org.ruleproxy.MainActivity
   for i in $(seq 1 12); do
-    adb exec-out uiautomator dump /dev/tty > "$RUNNER_TEMP/release.xml"
-    if grep -q 'package="org.ruleproxy.android"' "$RUNNER_TEMP/release.xml" && grep -q 'text="RuleProxy"' "$RUNNER_TEMP/release.xml"; then
+    if adb exec-out uiautomator dump /dev/tty > "$RUNNER_TEMP/release.xml" &&
+        grep -q 'package="org.ruleproxy.android"' "$RUNNER_TEMP/release.xml" &&
+        grep -q 'text="RuleProxy"' "$RUNNER_TEMP/release.xml" &&
+        grep -q 'text="导入配置"' "$RUNNER_TEMP/release.xml"; then
       adb exec-out screencap -p > ci/screens/07-signed-release.png
       echo "PASS signed distribution APK installed and opened"
       exit 0
     fi
     sleep 1
   done
+  echo "::error::Signed APK did not show its home screen"
+  adb exec-out screencap -p > ci/screens/07-signed-failure.png
+  adb shell dumpsys activity activities | grep -E 'ResumedActivity|mFocusedApp' || true
+  adb shell dumpsys window | grep -E 'mCurrentFocus|mShowingLockscreen|mDreamingLockscreen' || true
+  grep -oE '(package|text)="[^"]+"' "$RUNNER_TEMP/release.xml" | sort -u | head -50 || true
   exit 1
 fi

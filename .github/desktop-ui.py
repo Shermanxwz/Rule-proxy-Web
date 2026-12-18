@@ -212,6 +212,36 @@ def main():
             print("PASS Edge global start / lock / stop / exact WinINet restoration")
         sync("forget","已清除本机同步设置")
         expect(page.locator("#dav-account")).to_be_visible()
+        # Visual fixture only. Do not install or launch a real browser profile here.
+        def with_apps(route):
+            original=route.fetch()
+            data=original.json()
+            data["apps"]=[dict(
+                id="view-"+str(index), label=label, path=r"C:\Browser\browser.exe" if os.name=="nt" else "/opt/browser/browser",
+                adapter="chrome", enabled=True, active=False, cleanup_pending=False, profile_preparing=False,
+                use_original_data=index==0, web_app=dict(browser="chrome",profile_directory="Profile 1",
+                    app_id=char*32,start_url="https://example.org/app"))
+                for index,(label,char) in enumerate((("文档空间 · 同步与协作","a"),("工作日历","b")))]
+            route.fulfill(response=original,json=data)
+        page.route("**/api/state*",with_apps)
+        page.reload()
+        expect(page.locator("#apps-list .app-row")).to_have_count(2)
+        for width in (390,1024):
+            page.emulate_media(color_scheme="light")
+            page.set_viewport_size({"width":width,"height":940})
+            note=page.locator("#apps-list .app-web-note").first
+            summary=page.locator(".app-data-details > summary").first
+            expect(note).to_be_hidden()
+            summary.focus()
+            summary.press("Enter")
+            expect(note).to_be_visible()
+            expect(note).to_contain_text("原所属 Profile")
+            assert note.evaluate("el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight + 1")
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            page.locator("#apps-list").screenshot(path=f"desktop-apps-{width}.png",animations="disabled")
+            summary.press("Space")
+            expect(note).to_be_hidden()
+        print("PASS",channel,"app profile disclosure keyboard and layout 390 / 1024")
         assert not errors,errors
         print("PASS",channel,"reorder, reload, all sort modes, HTTPS save / push / merge / pull / forget", events)
 
