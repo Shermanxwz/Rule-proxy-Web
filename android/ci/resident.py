@@ -1,0 +1,161 @@
+"""Exercise the packaged service.d program only on the disposable hosted AOSP VM."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import time
+import uuid
+from zipfile import ZipFile
+
+PKG="org.ruleproxy.android.debug"
+HOME=f"/data/adb/{PKG}.resident"
+ENTRY=f"/data/adb/service.d/{PKG}.sh"
+DE=f"/data/user_de/0/{PKG}/no_backup"
+FLAG=DE+"/root-generation"
+PERMIT=DE+"/root-enabled"
+BASE="/data/local/tmp/rp-accept"
+SCRIPT=BASE+"/source/manager.sh"
+FILES=Path("app/build/ci-inputs")
+
+
+def test_resident(adb,shell,snapshot,traffic):
+    assert os.environ.get("GITHUB_ACTIONS")=="true" and shell("getprop ro.kernel.qemu")=="1"
+    assert shell("id -u")=="0" and shell("getprop sys.boot_completed")=="1"
+    assert shell(f"test ! -e {ENTRY} && test ! -e {HOME} && test ! -e {FLAG} && test ! -e {PERMIT} && echo empty")=="empty"
+    uid=int(shell(f"stat -c %u /data/user_de/0/{PKG}"))
+    assert 10000<=uid<100000
+    shell(f"mkdir -p {DE} && chown {uid}:{uid} {DE}")
+    with ZipFile("app/build/outputs/apk/release/app-release-unsigned.apk") as apk:
+        script=apk.read("assets/resident.sh").replace(b"__PACKAGE__",PKG.encode())
+    digest=hashlib.sha256(script).hexdigest()
+    def put(name,value):
+        path=Path(os.environ["RUNNER_TEMP"])/name
+        path.write_bytes(value if isinstance(value,bytes) else value.encode())
+        adb("push",path,BASE+"/source/"+name)
+    put("manager.sh",script)
+    shell(f"sh -n {SCRIPT}")
+    put("uid",str(uid))
+    put("apps",f"{PKG} {uid}\ncom.android.shell 2000\n")
+    put("control",f"20000 {uuid.uuid4()} 20001 {uuid.uuid4()}\n")
+    def call(*args,expected):
+        cmd=shlex.join(["sh",SCRIPT,*args])
+        result=subprocess.run(["adb","shell",cmd],text=True,capture_output=True,timeout=65)
+        states=[line for line in result.stdout.splitlines() if line.startswith("RP_")]
+        if not states or states[-1]!=expected:
+            print("Resident diagnostics",shell(f"tail -c 580 {HOME}/watch.log 2>/dev/null || true"))
+            raise AssertionError((args[0],expected,states,result.stderr[-420:]))
+        assert result.returncode==0 or expected in {"RP_FILES","RP_CHANGED","RP_BUSY","RP_CONFLICT","RP_SPAWN"}
+    def mark(generation):
+        shell(f"echo enabled >{PERMIT} && chown {uid}:{uid} {PERMIT}")
+        shell(f"echo {generation} >{FLAG}.tmp && chown {uid}:{uid} {FLAG}.tmp && mv -f {FLAG}.tmp {FLAG}")
+    def publish(mode,boot="yes",valid=True):
+        gen=uuid.uuid4().hex
+        config=json.loads((FILES/f"{mode}.json").read_text())
+        for node in config["proxies"]:
+            if node.get("name") in {"A","B"}:
+                node.update(type="http",server="10.0.2.2",port=18880)
+        daemon=json.dumps(json.loads((FILES/f"{mode}.root.json").read_text()))
+        put("config.yaml",json.dumps(config))
+        put("mode",mode)
+        put("daemon.json",daemon.replace(BASE+"/active",HOME+"/"+gen))
+        call("publish",gen,BASE+"/source",BASE+"/libs",boot,digest if valid else "0"*64,BASE+"/source",
+             expected="RP_PUBLISHED" if valid else "RP_FILES")
+        if valid:
+            assert shell(f"cat {HOME}/current")==gen
+            assert shell(f"stat -c %a {HOME}/{gen}/config.yaml")=="600"
+            assert shell(f"stat -c %a {HOME}")=="700"
+            mark(gen)
+        return gen
+    def check_traffic(mode):
+        request=r"printf 'GET /live HTTP/1.1\r\nHost: check.example.net\r\nConnection: close\r\n\r\n' | toybox nc -w 5 -W 5 198.18.10.17 8080"
+        got=shell(shlex.join(["su","2000,3003","sh","-c",request]))
+        assert "online-A" in got and traffic[-1][0]==18880,mode
+    def up(mode,previous=0):
+        end=time.monotonic()+55
+        while time.monotonic()<end:
+            try:
+                gen=shell(f"cat {HOME}/active 2>/dev/null || true")
+                if len(gen)==32:
+                    raw=shell(f"{HOME}/{gen}/asteriskd status 2>/dev/null || true")
+                    if raw:
+                        state=json.loads(raw)["result"]["snapshot"]
+                        if (state["supervisorPid"]!=previous and state["phase"]=="running"
+                                and state["mode"]==mode.lower()):
+                            call("status",expected="RP_RUNNING")
+                            check_traffic(mode)
+                            return state
+            except (KeyError,ValueError,subprocess.CalledProcessError):
+                pass
+            time.sleep(.4)
+        print(shell(f"tail -c 600 {HOME}/watch.log; cat {HOME}/failure 2>/dev/null || true"))
+        raise AssertionError("Root supervisor did not reach running")
+    def stopped():
+        assert not shell("pidof asteriskd mihomo || true")
+        assert not shell("ls /sys/class/net/rp0 2>/dev/null || true")
+        after=snapshot()
+        for key,rules in before.items():
+            assert rules==after[key],(key,set(after[key])^set(rules))
+    before=snapshot()
+    try:
+        first=publish("TPROXY","enable")
+        assert shell(f"stat -c %a {ENTRY}")=="700"
+        shell(f"sh -n {ENTRY}")
+        publish("TPROXY",valid=False)
+        assert shell(f"cat {HOME}/current")==first
+        mark("0"*32)
+        call("start",expected="RP_CHANGED")
+        shell(f"sh {ENTRY}")
+        time.sleep(1)
+        stopped()
+        mark(first)
+        print("PASS APK service.d syntax, private files, digest failure rollback, stale generation veto")
+        shell(f"sh {ENTRY}")
+        state=up("TPROXY")
+        # The same entry must be idempotent, including during a live refresh.
+        shell(f"sh {ENTRY}")
+        second=publish("TPROXY")
+        assert shell(f"cat {HOME}/active")==first
+        assert up("TPROXY")["supervisorPid"]==state["supervisorPid"]
+        child=int(state["supervisorPid"])
+        assert child>1 and shell(f"readlink /proc/{child}/exe")==f"{HOME}/{first}/asteriskd"
+        shell(f"kill -KILL {child}")
+        state=up("TPROXY",child)
+        assert shell(f"cat {HOME}/active")==second
+        print("PASS independent TPROXY, duplicate boot ignored, atomic live refresh, recovered supervisor, selected UID traffic")
+        call("stop",expected="RP_STOPPED")
+        shell(f"sh {ENTRY}")
+        time.sleep(2)
+        call("status",expected="RP_STOPPED")
+        stopped()
+        print("PASS explicit stop marker survives service.d invocation, all route and firewall rules restored")
+        publish("TUN","enable")
+        # A foreign policy rule must remain intact. No retry on conflict.
+        shell("ip rule add priority 8884 lookup 28887")
+        try:
+            call("start",expected="RP_CONFLICT")
+            time.sleep(3)
+            call("status",expected="RP_CONFLICT")
+            assert "8884:" in shell("ip rule show")
+            assert not shell("pidof asteriskd mihomo || true")
+        finally:
+            shell("ip rule del priority 8884 lookup 28887")
+        call("start",expected="RP_RUNNING")
+        up("TUN")
+        shell(f"rm -f {PERMIT}")
+        end=time.monotonic()+25
+        while shell("pidof asteriskd mihomo || true") and time.monotonic()<end:
+            time.sleep(.3)
+        call("status",expected="RP_STOPPED")
+        stopped()
+        print("PASS withdrawal of the private DE flag shuts down the running TUN without another su request")
+        publish("TUN","no")
+        assert shell(f"test ! -e {ENTRY} && echo removed")=="removed"
+        stopped()
+        print("PASS TUN conflict fails closed, manual start after resolution, service.d toggle and route cleanup")
+    finally:
+        call("remove",expected="RP_REMOVED")
+        shell(f"rm -f {FLAG} {PERMIT}")
+    assert shell(f"test ! -e {HOME} && test ! -e {ENTRY} && echo removed")=="removed"
+    print("PASS opt-out removed only the independent test directory and boot entry")

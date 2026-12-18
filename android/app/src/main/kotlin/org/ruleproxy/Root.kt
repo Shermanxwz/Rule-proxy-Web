@@ -70,6 +70,8 @@ internal fun suExecutable(available: (String) -> Boolean): String =
         .firstOrNull(available) ?: "su"
 
 internal fun rootFailure(stage: String, log: String = ""): UserError = when {
+    stage == "RP_CHANGED" -> UserError("应用或配置已更改，请检查所选应用并重新同步","Apps or profile changed. Check selected apps and sync again.")
+    stage == "RP_UNCONFIRMED" -> UserError("Root 停止未确认，已禁止自动恢复，请检查守护进程和路由","Automatic recovery disabled. Verify the supervisor and routes before starting again.")
     stage == "RP_CONFLICT" -> UserError("TUN 接口或路由已被占用，请先停止其他代理","TUN interface or route in use. Stop the other proxy first.")
     stage == "RP_BUSY" -> UserError("已有其他 Root 代理在运行，请先停止它", "Stop the other root proxy first")
     stage == "RP_FILES" -> UserError("Root 运行文件准备失败，请检查存储空间和权限", "Root setup failed. Check storage and permissions.")
@@ -94,6 +96,7 @@ internal fun rootFailure(stage: String, log: String = ""): UserError = when {
 internal class RootSession(private val app: RootService) {
     private val dir = "/data/adb/${app.packageName}"
     private var process: Process? = null
+    val supervisorShell get() = process
     private var reader: Thread? = null
     @Volatile private var stage = "denied"
     @Volatile private var launched = false

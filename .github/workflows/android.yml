@@ -49,6 +49,11 @@ jobs:
         run: bash ci/prepare.sh
       - name: Trust ephemeral WebDAV certificate in Debug only
         run: bash ci/trust.sh
+      - name: Validate controlled and independent Root shell syntax
+        run: |
+          for script in app/src/main/assets/{root-session,resident}.sh; do
+            sh -n "$script"
+          done
       - name: Kotlin tests and Release APK
         run: ./gradlew --no-daemon --no-configuration-cache --max-workers=3 -Pfixture=true test :app:assembleRelease :app:assembleDebug
       - name: Check native alignment
@@ -74,7 +79,7 @@ jobs:
             android/RuleProxy-*.apk
             android/RuleProxy-*.apk.sha256
           if-no-files-found: error
-      - name: Android 35 VPN recovery, reboot and update, WebDAV, TPROXY, fake IP and TUN
+      - name: Android 35 service.d, TPROXY, TUN, VPN network and process recovery, tile, reboot, update and WebDAV
         timeout-minutes: 28
         run: bash ci/emulator.sh
       - uses: actions/upload-artifact@v7

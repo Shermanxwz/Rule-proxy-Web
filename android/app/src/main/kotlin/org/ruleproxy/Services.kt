@@ -30,6 +30,10 @@ import org.json.JSONObject
 
 internal fun Context.command(stop: Boolean=false, boot: Boolean=false) {
     if (Store.stopping || !stop && (Store.starting || Store.core!=null)) return
+    if (Store.independent) {
+        if (!boot) Resident.command(stop)
+        return
+    }
     val vpn=Store.mode==Mode.VPN
     val service=if (vpn) VpnHost::class.java else RootService::class.java
     val request=Intent(this,service).setAction(when {
@@ -188,18 +192,21 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
     private val pulse=Channel<Unit>(Channel.CONFLATED)
     private val uplink=MutableStateFlow<Network?>(null)
     private var changes: ConnectivityManager.NetworkCallback?=null
+    private var physical: ConnectivityManager.NetworkCallback?=null
     private var flush: Job?=null
 
     init { reporter.onDemandChanged={ pulse.trySend(Unit) } }
 
     private fun trackNetwork() {
         val links=UplinkState<Network>()
+        val main=Handler(Looper.getMainLooper())
         val callback=object : ConnectivityManager.NetworkCallback() {
             private var candidate: Network?=null
             override fun onAvailable(network: Network) {
                 // Android 8+ immediately follows this with capabilities. Do
                 // not synchronously query connectivity inside onAvailable.
                 candidate=network
+                if (BuildConfig.DEBUG) android.util.Log.i("RuleProxy","Default available=$network")
             }
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
                 if (candidate!=network) return
@@ -208,6 +215,7 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
                 if (if (direct) links.available(network) else links.lost(network)) changed()
             }
             override fun onLost(network: Network) {
+                if (BuildConfig.DEBUG) android.util.Log.i("RuleProxy","Uplink lost=$network current=${links.current}")
                 if (network==candidate) candidate=null
                 if (links.lost(network)) changed()
             }
@@ -233,7 +241,30 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
             }
         }
         changes=callback
-        connectivity.registerDefaultNetworkCallback(callback,Handler(Looper.getMainLooper()))
+        connectivity.registerDefaultNetworkCallback(callback,main)
+        if (vpn==null) return
+        // The system default may change to a VPN before the old radio goes
+        // away. A default callback alone can then miss that physical loss.
+        val transport=object : ConnectivityManager.NetworkCallback() {
+            override fun onLost(network: Network) {
+                if (physical===this && links.current==network) callback.onLost(network)
+            }
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                if (physical!==this || links.current!=null) return
+                main.post {
+                    // Never choose a secondary network solely because it is
+                    // available. Only Android's current default is eligible.
+                    if (physical===this && links.current==null && connectivity.activeNetwork==network) {
+                        callback.onAvailable(network)
+                        callback.onCapabilitiesChanged(network,caps)
+                    }
+                }
+            }
+        }
+        physical=transport
+        connectivity.registerNetworkCallback(NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build(),transport,main)
     }
 
     private fun updateUnderlying() {
@@ -330,13 +361,16 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
                     Store.stopping=true
                     reporter.publish()
                     val old=changes
+                    val radio=physical
                     changes=null
+                    physical=null
                     flush?.cancelAndJoin()
                     flush=null
                     uplink.value=null
                     withContext(Dispatchers.IO) {
                         clearRequest()
                         old?.let { runCatching { connectivity.unregisterNetworkCallback(it) } }
+                        radio?.let { runCatching { connectivity.unregisterNetworkCallback(it) } }
                         releaseEngine()
                         runCatching { descriptor?.close() }
                         descriptor=null
@@ -530,7 +564,7 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
         }
         recovery.connected(SystemClock.elapsedRealtime())
         coroutineScope {
-            val exit=process?.let { child ->
+            val exit=(process ?: daemon?.supervisorShell)?.let { child ->
                 launch(Dispatchers.IO) {
                     runInterruptible { child.waitFor() }
                     pulse.trySend(Unit)
@@ -555,7 +589,9 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
         try {
             while (currentCoroutineContext().isActive) {
                 val visible=reporter.visible
-                val period=samplingInterval(visible,"stats" in Store.options,power.isInteractive)
+                val showStatistics="stats" in Store.options &&
+                    service.getSystemService(NotificationManager::class.java).areNotificationsEnabled()
+                val period=samplingInterval(visible,showStatistics,power.isInteractive)
                 if (visible && memory==null) memory=core.watchMemory()
                 if (!visible) { memory?.cancel(); memory=null }
                 if (BuildConfig.DEBUG && period!=lastPeriod)

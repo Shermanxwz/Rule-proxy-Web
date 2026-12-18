@@ -124,6 +124,8 @@ def main():
             for mode in ("TPROXY","TUN"):
                 check_engine(mode)
             check_engine("TPROXY","FAKE")
+            from resident import test_resident
+            test_resident(adb,shell,snapshot,traffic)
         finally:
             server.shutdown()
             adb("unroot")

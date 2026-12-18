@@ -54,7 +54,7 @@ class MainActivity : ComponentActivity() {
         Store.init(this)
         enableEdgeToEdge()
         setContent {
-            DisposableEffect(Store.mode==Mode.VPN) {
+            DisposableEffect(Store.mode==Mode.VPN,Store.independent) {
                 var detach: (() -> Unit)?=null
                 val observer=LifecycleEventObserver { _,event ->
                     if (event==Lifecycle.Event.ON_START) detach=EngineLink.attach()
@@ -252,6 +252,7 @@ private fun Home(navigate: (Int)->Unit, toggle: ()->Unit) {
                             Store.recovering -> text("正在重连","Reconnecting")
                             Store.attaching -> text("读取状态","Checking")
                             Store.starting -> text("切换中","Working")
+                            Store.independent && running -> text("独立守护中","Independent")
                             running && Store.mode==Mode.VPN && Store.alwaysOn -> text("始终开启","Always-on")
                             running -> text("运行中","Connected")
                             else -> text("已停止","Stopped")

@@ -72,24 +72,45 @@ set +e
 pid=$!
 echo RP_SPAWN
 # EOF also requests shutdown if Android kills the app without calling onDestroy.
+listener=
 for tick in $(seq 1 110); do
     if same_owner "$pid"; then
         case "$snapshot" in
-            *'"phase":"running"'*) echo RP_READY; IFS= read -r request; break ;;
+            *'"phase":"running"'*)
+                # Wait for either the parent's stop/EOF or the supervisor,
+                # even with the display asleep and statistics disabled.
+                exec 3<&0
+                (
+                    IFS= read -r request <&3
+                    if same_owner "$pid"; then "$daemon" shutdown >/dev/null 2>&1; fi
+                ) &
+                listener=$!
+                exec 3<&-
+                echo RP_READY
+                break ;;
             *'"phase":"failed"'*) break ;;
         esac
     fi
     [ -d "/proc/$pid" ] || break
     sleep .2
 done
-if same_owner "$pid"; then
+if [ -n "$listener" ]; then
+    wait "$pid"
+    result=$?
+    if [ "$(awk '/^PPid:/{print $2}' /proc/"$listener"/status 2>/dev/null)" = "$$" ]; then
+        kill -TERM "$listener" 2>/dev/null
+    fi
+    wait "$listener" 2>/dev/null
+elif same_owner "$pid"; then
     "$daemon" shutdown >/dev/null 2>&1
 elif [ "$(readlink "/proc/$pid/exe" 2>/dev/null)" = "$daemon" ]; then
     # The child may still be starting and have no control socket.
     kill -TERM "$pid"
 fi
-wait "$pid"
-result=$?
+if [ -z "$listener" ]; then
+    wait "$pid"
+    result=$?
+fi
 if [ ! -e "/proc/$pid/exe" ] && ! socket_busy; then
     rm -f config.yaml daemon.json
     if [ "$4" != TUN ] || tun_free "$5" "$6"; then echo RP_EXIT; fi

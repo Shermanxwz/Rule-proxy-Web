@@ -254,6 +254,7 @@ private fun BackgroundStatus() {
     var protection by rememberSaveable { mutableStateOf(false) }
     val restricted=Store.app.backgroundRestricted()
     Line(text("后台运行","Background operation"),when {
+        Store.independent -> text("独立 Root 守护","Independent root")
         Store.lockdown -> text("始终开启 · 阻止直连","Always-on · Block")
         Store.alwaysOn -> text("始终开启 VPN","Always-on VPN")
         restricted -> text("系统已限制","Restricted")
@@ -284,7 +285,9 @@ private fun BackgroundOptions(dismiss: ()->Unit) {
         title={ Text(text("后台运行","Background operation"),fontSize=21.sp) },
         text={
             Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                Text(if (vpn) text("划掉最近任务不会停止 VPN。核心意外退出时，服务会保留 VPN 接口并自动重连。",
+                Text(if (Store.independent) text("独立守护由 Root 管理器启动。应用仅作控制台，离开后不再轮询。停止会暂停后续自启，重新点启动或再次开启自启可恢复。",
+                    "The root manager runs the supervisor. Closing the dashboard ends polling. Stop also pauses boot until you tap Start or re-enable startup.")
+                    else if (vpn) text("划掉最近任务不会停止 VPN。核心意外退出时，服务会保留 VPN 接口并自动重连。",
                     "Swiping away the app keeps the VPN running. If the core exits, the service keeps the VPN interface and reconnects.")
                     else text("划掉最近任务不会停止代理。核心意外退出时，先确认旧路由已清理，再用已授权的 Root 会话恢复连接。请在 Root 管理器中保留授权。",
                         "Swiping away the app keeps the proxy running. After a core failure, the service checks route cleanup before reconnecting. Keep permission in your root manager."),
@@ -319,12 +322,48 @@ private fun BackgroundOptions(dismiss: ()->Unit) {
                 Text(text("HyperOS 请允许自启动并选择省电策略「无限制」。ColorOS 或 OriginOS 请允许自启动、后台运行，并关闭应用省电限制。",
                     "On HyperOS allow autostart and select No restrictions. On ColorOS or OriginOS allow autostart and background use without battery restrictions."),
                     color=muted,fontSize=13.sp,lineHeight=19.sp)
-                Text(text("配置受设备锁保护，首次解锁后才能读取。强行停止或撤销授权后，需要手动恢复。",
+                if (!Store.independent) Text(text("配置受设备锁保护，首次解锁后才能读取。强行停止或撤销授权后，需要手动恢复。",
                     "Profiles remain encrypted until first unlock. After force stop or revoked access, start manually."),
                     color=muted,fontSize=13.sp,lineHeight=19.sp)
             }
         },
         confirmButton={ TextButton(onClick=dismiss) { Text(text("知道了","Done")) } })
+}
+
+@Composable
+private fun RootStartup() {
+    var consent by rememberSaveable { mutableStateOf(false) }
+    val active=Store.independent
+    val editable=!Store.working && !Resident.publishing && !Store.starting && !Store.stopping && !Store.attaching
+    Toggle(INDEPENDENT,text("独立 Root 守护","Independent root"),editable && Store.idle) { enable ->
+        if (enable) consent=true else Resident.enable(false)
+    }
+    if (active) {
+        Text(text("进程回收不影响代理。切换引擎或卸载前，请停止代理并关闭独立守护。",
+            "The session runs separately. Stop it and turn this off before switching engines or uninstalling."),
+            color=muted,fontSize=13.sp,lineHeight=19.sp)
+        if (Resident.publishing) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (Resident.needsSync && !Resident.publishing) {
+            Line(text("独立配置待同步","Root profile pending"),text("重试","Retry"),editable) { Resident.changed() }
+        }
+    }
+    Toggle("boot",text("开机自启 · ROOT","Start on boot · ROOT"),editable) {
+        if (active) Resident.boot(it) else changeOption("boot",it)
+    }
+    if ("boot" in Store.options) Text(when {
+        !active -> text("解锁后按当前模式连接，需要已授予 Root 权限。",
+            "Connect after unlock using an existing root grant.")
+        Resident.manuallyStopped -> text("已手动停止，自启暂停。点启动或重新开启自启即可恢复。",
+            "Paused after Stop. Tap Start or re-enable startup to resume.")
+        Resident.needsSync -> text("请先同步当前配置，避免按旧设置启动。","Sync the latest settings before boot.")
+        else -> text("由 Root 管理器在开机后启动，无需打开应用。","The root manager starts the proxy at boot.")
+    },color=muted,fontSize=13.sp,lineHeight=19.sp)
+    if (consent) AlertDialog(onDismissRequest={ consent=false },
+        title={ Text(text("启用独立 Root 守护？","Enable independent root?")) },
+        text={ Text(text("代理将独立于应用运行。即使强行停止应用，代理也可继续工作。请用首页或快捷磁贴停止。\n\n会将配置和节点凭据复制到 /data/adb 下仅 Root 可读的目录。开启自启后，service.d 可在首次解锁前启动代理。\n\n卸载前请关闭此选项，删除脚本和配置副本。",
+            "The proxy can run even when the app is force-stopped. Stop it from Home or the tile.\n\nThe profile and credentials are copied to a root-only directory under /data/adb. With startup enabled, service.d can run before unlock.\n\nTurn this off before uninstalling to delete scripts and copies.")) },
+        confirmButton={ TextButton({ consent=false; Resident.enable(true) }) { Text(text("授权并启用","Allow and enable")) } },
+        dismissButton={ TextButton({ consent=false }) { Text(text("取消","Cancel")) } })
 }
 
 @Composable
@@ -334,7 +373,7 @@ internal fun Settings(navigate:(Int)->Unit) {
     Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=gap) {
         Panel {
             Section(text("代理引擎","Proxy engine"))
-            Segment(Mode.entries.map { it.title },Store.mode.ordinal,idle && !Store.working) {
+            Segment(Mode.entries.map { it.title },Store.mode.ordinal,idle && !Store.working && !Store.independent && !Resident.publishing) {
                 Store.mode=Mode.entries[it]
                 Store.savePrefs()
                 Store.message=""
@@ -346,11 +385,7 @@ internal fun Settings(navigate:(Int)->Unit) {
                 else "${Store.apps.size} "+text("项","selected")) { navigate(4) }
         }
         Panel {
-            if (Store.mode==Mode.VPN) VpnAutoConnect() else {
-                Toggle("boot",text("开机自启 · ROOT","Start on boot · ROOT"),!Store.starting)
-                if ("boot" in Store.options) Text(text("解锁后按当前模式连接，需要已授予 Root 权限。",
-                    "Connect after unlock using an existing root grant."),color=muted,fontSize=13.sp,lineHeight=19.sp)
-            }
+            if (Store.mode==Mode.VPN) VpnAutoConnect() else RootStartup()
             BackgroundStatus()
             if (Store.mode!=Mode.VPN) {
                 Line(text("热点共享","Tethering"),if (hotspot) "−" else "+") { hotspot=!hotspot }
@@ -367,7 +402,9 @@ internal fun Settings(navigate:(Int)->Unit) {
         Panel {
             Section(text("同步与体验","Sync and appearance"))
             Line("WebDAV",Store.status) { navigate(5) }
-            Toggle("stats",text("通知栏速度与流量统计","Notification speed and traffic"))
+            if (!Store.independent) Toggle("stats",text("通知栏速度与流量统计","Notification speed and traffic"))
+            else Text(text("独立守护仅在打开控制台时刷新流量。","Traffic updates when the console is open."),
+                color=muted,fontSize=13.sp,lineHeight=19.sp)
             Line(text("外观","Appearance"),listOf(text("跟随系统","System"),text("浅色","Light"),text("深色","Dark"))[Store.theme]) {
                 Store.theme=(Store.theme+1)%3
                 Store.savePrefs()

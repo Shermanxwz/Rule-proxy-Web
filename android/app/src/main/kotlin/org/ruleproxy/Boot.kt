@@ -27,7 +27,7 @@ private const val PERMISSION_ID = 88
 private const val CHANNEL = "auto-connect"
 
 internal fun bootEnabled(mode: Mode, options: Set<String>) =
-    (if (mode == Mode.VPN) VPN_BOOT else "boot") in options
+    !independentEnabled(mode,options) && (if (mode == Mode.VPN) VPN_BOOT else "boot") in options
 
 internal fun mayResume(mode: Mode, options: Set<String>, ready: Boolean, update: Boolean, interrupted: Boolean) =
     ready && bootEnabled(mode,options) && (!update || mode == Mode.VPN && interrupted)

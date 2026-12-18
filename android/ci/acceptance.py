@@ -363,6 +363,8 @@ def test_network():
         adb("shell","svc wifi disable")
         adb("shell","svc data disable")
         time.sleep(4)
+        print("Offline connectivity", [line.strip()[:170] for line in
+            adb("shell","dumpsys connectivity").splitlines() if "Active default network" in line or "NetworkAgentInfo{" in line][:6])
     def online():
         adb("shell","cmd connectivity airplane-mode disable")
         adb("shell","svc data enable")

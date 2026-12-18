@@ -19,7 +19,7 @@ class EngineInputs : ContentProvider() {
         val app=checkNotNull(context).applicationContext
         Store.init(app)
         val vpn=Store.mode==Mode.VPN
-        if (method!=(if (vpn) "vpn" else "root") || Store.profile==null ||
+        if (Store.independent || method!=(if (vpn) "vpn" else "root") || Store.profile==null ||
             (arg==EngineStart.BOOT.name && !bootEnabled(Store.mode,Store.options))) return null
         if (vpn && app.prepared() && Store.prefs.getBoolean("needs-vpn-consent",false)) app.clearRenewal()
         return Bundle().apply {
@@ -126,12 +126,17 @@ internal object EngineLink {
     private var listeners=0
     private var dashboards=0
     val visible get()=dashboards>0
+    val observing get()=listeners>0
 
     fun attach(dashboard: Boolean=true): ()->Unit {
         val vpn=Store.mode==Mode.VPN
         listeners++
         if (dashboard) dashboards++
-        if (current?.vpn!=vpn) {
+        if (Store.independent) {
+            release()
+            Resident.attach()
+        } else if (current?.vpn!=vpn) {
+            Resident.detach()
             release()
             val watcher=Watcher(vpn)
             current=watcher
@@ -146,7 +151,10 @@ internal object EngineLink {
                 closed=true
                 listeners--
                 if (dashboard) dashboards--
-                if (listeners==0) release() else current?.watch()
+                if (listeners==0) {
+                    release()
+                    Resident.detach()
+                } else current?.watch()
             }
         }
     }
@@ -175,7 +183,7 @@ internal object EngineLink {
         var bound=false
         private var remote: Messenger?=null
         private val replies=Messenger(Handler(Looper.getMainLooper()) { msg ->
-            if (this===current && (Store.mode==Mode.VPN)==vpn && msg.what==STATE && msg.sendingUid==Process.myUid())
+            if (this===current && !Store.independent && (Store.mode==Mode.VPN)==vpn && msg.what==STATE && msg.sendingUid==Process.myUid())
                 receive(msg.data)
             true
         })

@@ -70,6 +70,7 @@ internal object Store {
     var apps by mutableStateOf(emptySet<String>())
     var all by mutableStateOf(false)
     var options by mutableStateOf(setOf<String>())
+    val independent get() = independentEnabled(mode,options)
     var theme by mutableStateOf(0)
     var english by mutableStateOf(false)
     val idle get() = !attaching && !starting && !recovering && !waiting && !stopping && core==null
@@ -132,11 +133,15 @@ internal object Store {
         message=text("开机未连接，请点启动重新授权 VPN","Auto connect paused. Tap Start to approve VPN access.")
     }
 
-    fun savePrefs() {
+    fun savePrefs(syncRoot: Boolean=true) {
+        val refresh=independent && syncRoot && (all!=prefs.getBoolean("all",false) ||
+            apps!=prefs.getStringSet("apps",emptySet()) || mode.ordinal!=prefs.getInt("mode",0) ||
+            (options.intersect(Resident.routeOptions)!=prefs.getStringSet("options",emptySet())!!.intersect(Resident.routeOptions)))
         prefs.edit().putInt("mode",mode.ordinal).putBoolean("all",all).putStringSet("apps",apps)
             .putStringSet("options",options).putInt("theme",theme).putBoolean("english",english).apply()
         app.updateBootReceiver()
         EngineLink.preferences()
+        if (refresh) Resident.changed()
         if (mode!=Mode.VPN || VPN_BOOT !in options) {
             app.clearRenewal()
             if (mode!=Mode.VPN && idle) app.endSession()
@@ -168,6 +173,7 @@ internal object Store {
         if (id !in files) files = files+id
         active=id
         profile=data
+        if (independent) Resident.changed()
     }
 
     fun add(name: String, yaml: String, usage: String="") {
@@ -183,6 +189,7 @@ internal object Store {
         active=id
         profile=data
         clear()
+        if (independent) Resident.changed()
     }
 
     fun choose(node: String) = task {
@@ -306,6 +313,7 @@ internal object Store {
             File(home,name).persist(data)
         }
         message=text("GEO 已更新","GEO updated")
+        if (independent) Resident.changed()
     }
 
     fun clear() {

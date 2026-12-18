@@ -14,7 +14,7 @@ internal const val DNS = "RuleProxyDNS"
 internal const val LIMIT = 4 * 1024 * 1024
 internal const val CONFLICT = "同步冲突 · 请明确选择上传或拉取 / Sync conflict"
 
-internal class UserError(val zh: String, val en: String) : IllegalArgumentException("$zh / $en")
+internal class UserError(val zh: String, val en: String, val rootStage: String?=null) : IllegalArgumentException("$zh / $en")
 
 internal fun JSONArray.strings() = List(length()) { get(it) as String }
 

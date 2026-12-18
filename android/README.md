@@ -27,6 +27,24 @@ Release signing takes place only on the main branch. The emulator verifies launc
 
 ## Background operation
 
-The dashboard observes the foreground service over a same-UID Binder only while visible. VPN Service runs in `:vpn`, TPROXY and TUN in `:root`. A private provider returns the selected profile ID and app scope to the engine on startup. The engine opens the profile in credential-encrypted storage. No second copy is placed in direct-boot storage.
+VPN Service runs in `:vpn`. In the default controlled mode TPROXY and TUN run in `:root`. A private provider returns the profile ID and app scope at startup. Only the main process reads preferences. Closing the dashboard or removing its task releases the observation binding. Neither action stops the engine.
 
-Swiping away the dashboard leaves the service running. For an active session Android can recreate the sticky service. An interrupted native VPN core is retried with backoff on the existing VPN descriptor. Root recovery requires a confirmed cleanup of the previous session and a valid root grant. Force stop, permission revocation and intentional stops do not trigger a recovery loop. Startup after unlocking is a separate opt-in. Android-managed always-on VPN can be configured from Settings → Background operation.
+Android may recreate the foreground owner of an interrupted session. A VPN core failure keeps the existing descriptor during recovery. A controlled Root session requires a confirmed exit and a valid grant. A force stop, permission loss or explicit stop cannot rearm an interrupted Android service.
+
+### VPN without root
+
+1. Select VPN Service, a profile and the intended capture scope. Approve Android's initial consent request. **Connect on startup** is off by default. With it on, the locked boot receiver records only a pending flag. The VPN reads its profile after the first unlock. No profile, token or WebDAV account is copied to device-protected storage.
+2. **Background operation** links to Android's always-on settings and offers the system battery exemption dialog. The user controls both. Vendor restrictions may require enabling automatic startup and unrestricted battery use in system settings. Android's lockdown option can block traffic for unselected apps.
+3. Add **RuleProxy** via the system Quick Settings editor. With a valid profile and consent the tile starts or stops the engine. It opens the app for incomplete setup and Android settings for a managed VPN.
+
+Offline startup waits for the default physical network. Link changes update the underlying network of the established VPN and clear stale connections and DNS entries. Transient failures back off from 1 to 60 seconds. A visible dashboard or live notification requests 1-second samples. With both off the interval is 15 seconds while interactive and 60 seconds asleep. Process exit wakes the owner independently.
+
+### Independent Root
+
+This optional mode is off by default. It is available for the device owner in TPROXY and TUN. Select a profile and apps first, then enable **Independent root** and grant root when prompted. **Start on boot** installs the package-specific script under `/data/adb/service.d/` for root managers supporting Android late-start scripts. Without that switch only a manual start is possible. The Android boot receiver does not initiate a second session.
+
+The dashboard acts as a console. **Force-stopping the application may leave the root-owned session running.** Use Home → Stop or the tile. A manual stop disarms future automatic recovery and boot. Tap Start or explicitly re-enable startup to rearm it. Before uninstalling, stop the session and turn off Independent root to remove the entry and private directory. The engine selector stays locked while this option is on.
+
+Runtime configuration, including node credentials, is copied to a private root-only generation under `/data/adb/org.ruleproxy.android.resident/` and can be read by root before unlock. The WebDAV account is excluded. A generation ID and a revocable enable flag in device-protected app storage authorize the generation. Missing flags, a changed UID mapping, failed file checks and conflicts prevent automatic launch. Withdrawal of the enable flag requests shutdown via a file event. Changing configuration while connected stages the next start without replacing files used by the live process. An interrupted publication may need a manual sync from Settings.
+
+The supervisor must have reached running before automatic recovery is allowed. Only the matching binary and supervisor PID can receive a shutdown command. A route collision stops retries. Active TCP sessions can be interrupted, and Root recovery may leave a direct-routing interval. Root managers and device kernels vary in command availability, SELinux policy, interface support and boot timing.
