@@ -56,6 +56,32 @@ internal class Core(val ports: Ports) {
         JSONObject(it.bounded(8 * 1024 * 1024).decodeToString())
     }
 
+    // /connections contains cached RSS. /memory samples the process and starts
+    // with a synthetic zero frame. Close the stream when the service stops.
+    @Volatile var memoryBytes=0L
+        private set
+
+    fun watchMemory(): Call {
+        val call=control.newBuilder().callTimeout(0,TimeUnit.SECONDS).build().newCall(api("memory").build())
+        call.enqueue(object : okhttp3.Callback {
+            override fun onFailure(call: Call, e: java.io.IOException) { memoryBytes=0L }
+            override fun onResponse(call: Call, response: okhttp3.Response) {
+                response.use {
+                    if (!it.isSuccessful) return
+                    runCatching {
+                        val source=checkNotNull(it.body).source()
+                        while (!call.isCanceled()) {
+                            val bytes=JSONObject(source.readUtf8LineStrict(1024)).optLong("inuse")
+                            if (bytes>0) memoryBytes=bytes
+                        }
+                    }
+                    memoryBytes=0L
+                }
+            }
+        })
+        return call
+    }
+
     private fun select(group: String, name: String) {
         val req = api("proxies/$group").put(JSONObject().put("name",name).toString()
             .toRequestBody("application/json".toMediaType())).build()

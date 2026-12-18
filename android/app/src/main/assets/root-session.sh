@@ -1,6 +1,6 @@
 #!/system/bin/sh
 # SPDX-License-Identifier: GPL-3.0
-# One authorized shell for this service. Only the parent supplies the three paths.
+# One authorized shell for this service. Only the parent supplies paths and routing identifiers.
 set -u
 umask 077
 dir=$1
@@ -37,6 +37,19 @@ if socket_busy; then
     done
     if socket_busy; then echo RP_BUSY; exit 2; fi
 fi
+
+# Mihomo reconciles its reserved rule range on start. Leave any existing
+# process or conflicting route untouched. On shutdown require the range back.
+tun_free() {
+    [ ! -e /sys/class/net/rp0 ] || return 1
+    for family in 4 6; do
+        rules=$(ip -"$family" rule show) || return 1
+        echo "$rules" | awk -F: -v start="$1" '$1+0>=start && $1+0<=start+10 {exit 1}' || return 1
+        [ -z "$(ip -"$family" route show table "$2" 2>/dev/null)" ] || return 1
+    done
+    ! iptables -t nat -S mihomo-output >/dev/null 2>&1
+}
+if [ "$4" = TUN ] && ! tun_free "$5" "$6"; then echo RP_CONFLICT; exit 2; fi
 
 echo RP_FILES
 set -e
@@ -78,8 +91,8 @@ fi
 wait "$pid"
 result=$?
 if [ ! -e "/proc/$pid/exe" ] && ! socket_busy; then
-    echo RP_EXIT
     rm -f config.yaml daemon.json
+    if [ "$4" != TUN ] || tun_free "$5" "$6"; then echo RP_EXIT; fi
 fi
 echo RP_LOG
 echo "supervisor exit=$result"

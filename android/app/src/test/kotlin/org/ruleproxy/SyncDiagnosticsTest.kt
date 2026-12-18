@@ -62,6 +62,19 @@ class SyncDiagnosticsTest {
         }
     }
 
+    @Test fun vpnBypassesPrivateNetworksButCapturesInternet() {
+        val routes=engine.network.PrivateAddressRoutes
+        fun routed(value:String): Boolean {
+            val route=engine.network.NetworkCidrAddress(value,if (':' in value) 128 else 32)
+            return routes.excludeFrom(route).isNotEmpty()
+        }
+        for (address in listOf("10.0.0.1","172.17.0.1","192.168.1.1","127.0.0.1","::1","fe80::1","fd00::1"))
+            assertFalse(address,routed(address))
+        for (address in listOf("1.1.1.1","172.32.0.1","198.18.10.17","2001:db8::1"))
+            assertTrue(address,routed(address))
+        assertTrue(routes.ipv4.isNotEmpty() && routes.ipv6.isNotEmpty())
+    }
+
     @Test fun allAppsAndSelectedHaveDistinctRules() {
         val data=Profile.decode(javaClass.getResourceAsStream("/profile.json")!!.bufferedReader().readText())
         for (mode in listOf(Mode.TPROXY,Mode.TUN)) {
@@ -78,7 +91,9 @@ class SyncDiagnosticsTest {
                     assertEquals(policy.uids.size,appPolicy.getJSONArray("uids").length())
                     assertEquals(selected.self,appPolicy.getJSONArray("bypassUids").getInt(0))
                 } else {
-                    val tun=runtime.entriesFor("listeners").single { it["type"]=="tun" }
+                    val tun=runtime.getValue("tun") as Map<*,*>
+                    assertEquals(TUN_RULE_PRIORITY,tun["iproute2-rule-index"])
+                    assertEquals(TUN_ROUTE_TABLE,tun["iproute2-table-index"])
                     assertEquals(policy.apps!=null,tun.containsKey("include-uid"))
                     assertEquals(listOf(policy.self),tun["exclude-uid"])
                 }

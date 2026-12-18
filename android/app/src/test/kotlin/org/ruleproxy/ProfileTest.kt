@@ -62,7 +62,8 @@ class ProfileTest {
             assertEquals("127.0.0.1",probe["listen"])
             assertTrue(probe.toString().contains(ports.password))
             assertFalse(base.json().toString().contains(ports.password))
-            assertEquals(mode==Mode.TUN,data.entriesFor("listeners").any { it["type"]=="tun" })
+            assertEquals(mode==Mode.TUN,(data["tun"] as? Map<*,*>)?.get("enable")==true)
+            assertFalse(data.entriesFor("listeners").any { it["type"]=="tun" })
             assertEquals(mode==Mode.TPROXY,data.entriesFor("listeners").any { it["type"]=="tproxy" })
         }
     }
@@ -80,6 +81,10 @@ class ProfileTest {
             System.getProperty("ruleproxy.ciInputs")?.let { output ->
                 val dir = java.io.File(output).apply { mkdirs() }
                 java.io.File(dir, "${mode.name}.json").writeText(config.toString().yamlText())
+                if (mode!=Mode.VPN) {
+                    val root=daemonConfig("/data/local/tmp/rp-accept/active",policy,ports,dns)
+                    java.io.File(dir, "${mode.name}.root.json").writeText(root.toString())
+                }
             }
         }
     }

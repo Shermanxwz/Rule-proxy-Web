@@ -40,6 +40,7 @@ for mode in TPROXY TUN VPN; do
   echo "PASS native configuration $mode"
 done
 SSL_CERT_FILE="$RUNNER_TEMP/dav.crt" python3 -u ci/acceptance.py
+python3 -u ci/native_root.py
 if [[ "$GITHUB_REF" == "refs/heads/main" && "$GITHUB_EVENT_NAME" != pull_request ]]; then
   adb install -r RuleProxy-*.apk
   adb shell am start -W -n org.ruleproxy.android/org.ruleproxy.MainActivity

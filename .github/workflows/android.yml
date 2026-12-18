@@ -58,9 +58,6 @@ jobs:
         env:
           SIGNING_IDENTITY: ${{ secrets.RULEPROXY_SIGNING_IDENTITY }}
         run: bash ci/sign.sh
-      - name: Android 35 VPN, UI, isolation and desktop WebDAV round trip
-        timeout-minutes: 22
-        run: bash ci/emulator.sh
       - name: Inspect packaged release and exclude all test trust material
         if: always() && hashFiles('android/app/build/outputs/apk/release/app-release-unsigned.apk') != ''
         env:
@@ -77,6 +74,9 @@ jobs:
             android/RuleProxy-*.apk
             android/RuleProxy-*.apk.sha256
           if-no-files-found: error
+      - name: Android 35 VPN, WebDAV round trip, TPROXY and TUN lifecycle
+        timeout-minutes: 22
+        run: bash ci/emulator.sh
       - uses: actions/upload-artifact@v7
         if: always()
         with:

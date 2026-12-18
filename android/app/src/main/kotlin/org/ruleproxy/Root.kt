@@ -47,10 +47,13 @@ internal fun suExecutable(available: (String) -> Boolean): String =
         .firstOrNull(available) ?: "su"
 
 internal fun rootFailure(stage: String, log: String = ""): UserError = when {
+    stage == "RP_CONFLICT" -> UserError("TUN 接口或路由已被占用，请先停止其他代理","TUN interface or route in use. Stop the other proxy first.")
     stage == "RP_BUSY" -> UserError("已有其他 Root 代理在运行，请先停止它", "Stop the other root proxy first")
     stage == "RP_FILES" -> UserError("Root 运行文件准备失败，请检查存储空间和权限", "Root setup failed. Check storage and permissions.")
     stage == "RP_AUTH" -> UserError("Root 会话中断，请重新授权", "Root session ended. Check authorization.")
     stage == "RP_SPAWN" || stage == "RP_READY" -> when {
+        log.contains("Table does not exist", true) || log.contains("apply_rules",true) ->
+            UserError("系统无法安装透明代理规则，请检查内核模块或使用 VPN Service","Cannot install proxy rules. Check kernel support or use VPN Service.")
         log.contains("invalid config", true) -> UserError("Root 配置校验失败，请查看核心诊断日志", "Root configuration rejected. Check diagnostics.")
         log.contains("address already in use",true) -> UserError("代理端口已被占用，请重试", "Proxy port in use. Try again.")
         log.contains("permission denied", true) || log.contains("not permitted", true) ->
@@ -77,7 +80,7 @@ internal class RootSession(private val app: RootService) {
         p.inputStream.bufferedReader().use { input ->
             while (true) {
                 when (val line = input.readLine() ?: break) {
-                    "RP_AUTH", "RP_FILES", "RP_BUSY", "RP_READY" -> stage = line
+                    "RP_AUTH", "RP_FILES", "RP_BUSY", "RP_CONFLICT", "RP_READY" -> stage = line
                     "RP_SPAWN" -> { launched = true; stage = line }
                     "RP_EXIT" -> exited = true
                     "RP_LOG" -> { log = input.readText().takeLast(16000); break }
@@ -94,7 +97,8 @@ internal class RootSession(private val app: RootService) {
         val script = app.assets.open("root-session.sh").bufferedReader().use { it.readText() }
         val su = suExecutable { File(it).canExecute() }
         val p = try {
-            ProcessBuilder(su, "-c", "set -- " + args.joinToString(" ") { "'$it'" } + "\n" + script)
+            ProcessBuilder(su, "-c", "set -- " + args.joinToString(" ") { "'$it'" } +
+                " ${policy.mode.name} $TUN_RULE_PRIORITY $TUN_ROUTE_TABLE\n" + script)
                 .redirectErrorStream(true).start()
         } catch (_: java.io.IOException) { throw rootFailure("missing") }
         process = p

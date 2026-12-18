@@ -1,0 +1,116 @@
+"""Run the packaged root supervisor on an isolated, throwaway AOSP userdebug emulator."""
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import threading
+import time
+from zipfile import ZipFile
+
+from acceptance import Handler, ThreadingHTTPServer, traffic
+
+BASE = "/data/local/tmp/rp-accept"
+FILES = Path("app/build/ci-inputs")
+TEMP = Path(os.environ["RUNNER_TEMP"])
+
+
+def adb(*args, timeout=30):
+    return subprocess.check_output(["adb", *map(str, args)], timeout=timeout).decode().strip()
+
+
+def shell(cmd):
+    return adb("shell", cmd)
+
+
+def snapshot():
+    return {
+        cmd: sorted(line.strip() for line in shell(cmd).splitlines())
+        for cmd in ("ip rule show", "ip -6 rule show", "iptables -t mangle -S", "ip6tables -t mangle -S",
+                    "iptables -t nat -S", "ip6tables -t nat -S")
+    }
+
+
+def check_engine(mode):
+    cfg = json.loads((FILES / (mode + ".json")).read_text())
+    for node in cfg["proxies"]:
+        if node.get("name") in {"A","B"}:
+            node.update(type="http", server="10.0.2.2", port=18880)
+    (TEMP / "config.yaml").write_text(json.dumps(cfg))
+    adb("push", TEMP / "config.yaml", BASE + "/source/config.yaml")
+    adb("push", FILES / (mode + ".root.json"), BASE + "/source/daemon.json")
+    before = snapshot()
+    command = f"sh {BASE}/root-session.sh {BASE}/active {BASE}/libs {BASE}/source {mode} 8879 28879"
+    process = subprocess.Popen(["adb", "shell", "-T", command], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, text=True)
+    status = []
+    def read_events():
+        for line in process.stdout:
+            status.append(line.strip())
+            if line.startswith("RP_"):
+                print(mode, line.strip(), flush=True)
+    reader = threading.Thread(target=read_events, daemon=True)
+    reader.start()
+    try:
+        process.stdin.write("start\n")
+        process.stdin.flush()
+        deadline = time.monotonic()+40
+        while "RP_READY" not in status and time.monotonic()<deadline and process.poll() is None:
+            time.sleep(.25)
+        assert "RP_READY" in status,mode
+        snap = json.loads(shell(BASE+"/active/asteriskd status"))["result"]["snapshot"]
+        assert snap["phase"]=="running" and snap["mode"]==mode.lower()
+        assert snap["network"]["ipv4Ready"] and snap["network"]["ipv6Ready"]
+        assert before != snapshot()
+        request = r"printf 'GET /live HTTP/1.1\r\nHost: check.example.net\r\nConnection: close\r\n\r\n' | toybox nc -w 5 -W 5 198.18.10.17 8080"
+        # Drop to the selected application's UID for the actual traffic probe.
+        reply = shell(shlex.join(["su","2000,3003","sh","-c",request]))
+        assert "online-A" in reply and traffic[-1][0]==18880,mode
+    finally:
+        if process.poll() is None:
+            process.stdin.write("stop\n")
+            process.stdin.flush()
+        process.stdin.close()
+        process.wait(timeout=40)
+        reader.join(timeout=3)
+        for line in status:
+            if '"level":"error"' in line or "level=error" in line or "failed" in line:
+                print(line[:500])
+    assert "RP_EXIT" in status and process.returncode==0,status[:5]
+    assert not shell("pidof asteriskd mihomo || true")
+    assert not shell(f"ls {BASE}/active/*.yaml {BASE}/active/daemon.json /sys/class/net/rp0 2>/dev/null || true")
+    after = snapshot()
+    for key, rules in before.items():
+        assert rules==after[key],(key,set(after[key])^set(rules))
+    print("PASS", mode, "selected UID traffic, supervisor shutdown, private files, firewall and policy routes restored")
+
+
+def main():
+    assert os.environ.get("GITHUB_ACTIONS")=="true" and shell("getprop ro.kernel.qemu")=="1"
+    assert shell("id -u")=="2000"
+    adb("root")
+    adb("wait-for-device")
+    assert shell("id -u")=="0"
+    shell(f"mkdir -p {BASE}/libs {BASE}/source")
+    with ZipFile("app/build/outputs/apk/release/app-release-unsigned.apk") as apk:
+        for name, dest in [("assets/root-session.sh",""),("lib/x86_64/libasteriskd.so","libs/"),
+                           ("lib/x86_64/libmihomo.so","libs/")]:
+            path = TEMP / Path(name).name
+            path.write_bytes(apk.read(name))
+            adb("push", path, f"{BASE}/{dest}{path.name}")
+    for name in ("geoip.dat","geosite.dat","country.mmdb","GeoLite2-ASN.mmdb"):
+        adb("push", Path("app/build/generated/runtime/assets")/name, BASE+"/source/"+name)
+    with ThreadingHTTPServer(("127.0.0.1",18880),Handler) as server:
+        threading.Thread(target=server.serve_forever,daemon=True).start()
+        try:
+            for mode in ("TPROXY","TUN"):
+                check_engine(mode)
+        finally:
+            server.shutdown()
+            adb("unroot")
+            adb("wait-for-device")
+    assert shell("id -u")=="2000"
+
+
+if __name__=="__main__":
+    main()

@@ -8,6 +8,7 @@ import android.net.*
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import engine.network.PrivateAddressRoutes
 import engine.vpn.VpnDefaults
 import engine.vpn.hevtun.HevTunNative
 import java.io.File
@@ -53,13 +54,25 @@ class Tunnel : VpnService() {
 
     internal fun establish(policy: Policy): ParcelFileDescriptor {
         val b = Builder().setSession("RuleProxy").setMtu(VpnDefaults.MTU)
-            .addAddress("172.19.0.1",30).addRoute("0.0.0.0",0).addDnsServer(VpnDefaults.IPV4_DNS)
-        if (policy.ipv6) b.addAddress("fdfe:dcba:9876::1",126).addRoute("::",0)
+            .addAddress("172.19.0.1",30).addDnsServer(VpnDefaults.IPV4_DNS)
+        // Keep the virtual resolver in the tunnel even though LANs bypass it.
+        b.addRoute(VpnDefaults.IPV4_DNS,32)
+        PrivateAddressRoutes.ipv4.forEach { b.addRoute(it.address,it.prefixLength) }
+        if (policy.ipv6) {
+            b.addAddress("fdfe:dcba:9876::1",126)
+            PrivateAddressRoutes.ipv6.forEach { b.addRoute(it.address,it.prefixLength) }
+        }
         if (policy.apps==null) b.addDisallowedApplication(packageName) else {
             require(policy.apps.isNotEmpty())
             policy.apps.forEach { b.addAllowedApplication(it) }
         }
-        return checkNotNull(b.establish())
+        return try {
+            b.establish() ?: throw UserError("VPN 授权已失效，请重新启动","VPN permission expired. Start again.")
+        } catch (_: IllegalStateException) {
+            throw UserError("系统未能创建 VPN 接口，请检查 VPN 占用和 TUN 支持","Cannot create VPN interface. Check other VPNs and TUN support.")
+        } catch (_: SecurityException) {
+            throw UserError("系统拒绝创建 VPN，请检查 VPN 授权","VPN creation denied. Check VPN permission.")
+        }
     }
 }
 
@@ -141,7 +154,8 @@ private class Cycle(val service: Service) {
                     Store.core=core
                     Store.starting=false
                 }
-                monitor(core)
+                val memory=core.watchMemory()
+                try { monitor(core) } finally { memory.cancel() }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -214,7 +228,7 @@ private class Cycle(val service: Service) {
             val addresses=connectivity.getLinkProperties(connectivity.activeNetwork)?.linkAddresses.orEmpty()
                 .map { it.address }.filterNot { it.isLinkLocalAddress }
             val stats=Stats(received*1000/elapsed,sent*1000/elapsed,
-                data.optJSONArray("connections")?.length() ?: 0,total,data.optLong("memory"),
+                data.optJSONArray("connections")?.length() ?: 0,total,core.memoryBytes,
                 addresses.filterIsInstance<Inet4Address>().firstOrNull()?.hostAddress ?: "—",
                 addresses.filterIsInstance<Inet6Address>().firstOrNull()?.hostAddress ?: "—")
             Store.stats=stats

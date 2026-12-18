@@ -7,6 +7,9 @@ import java.net.InetAddress
 import java.net.DatagramSocket
 import java.util.UUID
 
+internal const val TUN_RULE_PRIORITY = 8879
+internal const val TUN_ROUTE_TABLE = 28879
+
 internal enum class Mode(val title: String) {
     TPROXY("TPROXY ROOT"), TUN("TUN ROOT"), VPN("VPN Service")
 }
@@ -46,23 +49,24 @@ internal fun Profile.runtime(p: Ports, policy: Policy): Fields {
     val tun = policy.mode == Mode.TUN
     if (policy.mode == Mode.TPROXY) listeners.add(mapOf("name" to "RPTransparent","type" to "tproxy",
         "port" to p.transparent,"listen" to if (policy.ipv6) "::" else "0.0.0.0","udp" to true))
-    if (tun) listeners.add(buildMap {
-        put("name","RPTun")
-        put("type","tun")
+    // Only the primary tun listener is closed by Mihomo's shutdown path.
+    val tunnel = if (tun) buildMap<String,Any> {
+        put("enable",true)
+        put("iproute2-rule-index",TUN_RULE_PRIORITY)
+        put("iproute2-table-index",TUN_ROUTE_TABLE)
         put("device","rp0")
         put("stack","mixed")
         put("auto-route",true)
         put("auto-redirect",true)
         put("auto-detect-interface",true)
         put("mtu",1500)
-        put("inet4-address",listOf("172.19.0.1/30"))
-        if (policy.ipv6) put("inet6-address",listOf("fdfe:dcba:9876::1/126"))
+        put("inet6-address",if (policy.ipv6) listOf("fdfe:dcba:9876::1/126") else emptyList())
         put("dns-hijack",if (policy.ipv6) listOf("0.0.0.0:53","[::]:53") else listOf("0.0.0.0:53"))
         put("route-exclude-address",RootDefaultBypassPrivateCidrs.filter { policy.ipv6 || ':' !in it })
         put("include-interface",listOf("lo")+policy.sharing)
         put("exclude-uid",listOf(policy.self))
         if (policy.apps != null) put("include-uid",(policy.uids + listOf(0,1052)).distinct().sorted())
-    })
+    } else null
     val defaultDns = mapOf("enable" to true, "ipv6" to policy.ipv6, "enhanced-mode" to "redir-host",
         "nameserver" to listOf("https://1.1.1.1/dns-query#$SELECT","https://8.8.8.8/dns-query#$SELECT"),
         "proxy-server-nameserver" to listOf("https://1.1.1.1/dns-query"),"use-system-hosts" to false)
@@ -83,7 +87,7 @@ internal fun Profile.runtime(p: Ports, policy: Policy): Fields {
         }
         if (rules.none { it.startsWith("MATCH,",true) }) add("MATCH,$SELECT")
     }
-    return linkedMapOf(
+    return linkedMapOf<String,Any>(
         "mixed-port" to p.mixed, "allow-lan" to false, "bind-address" to "127.0.0.1",
         "authentication" to listOf("bridge:${p.bridge}"),
         "external-controller" to "127.0.0.1:${p.api}", "secret" to p.token,
@@ -98,5 +102,5 @@ internal fun Profile.runtime(p: Ports, policy: Policy): Fields {
             if (it.name in names && policy.prefer6 && policy.ipv6) it + ("ip-version" to "ipv6-prefer") else it
         } + listOf(mapOf("name" to DNS,"type" to "dns"))),
         "proxy-groups" to (groups + listOf(selector(PROBE),selector(SELECT)))
-    )
+    ).apply { if (tunnel!=null) put("tun",tunnel) }
 }

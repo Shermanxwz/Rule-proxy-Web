@@ -266,7 +266,7 @@ private fun Home(navigate: (Int)->Unit, toggle: ()->Unit) {
             }
             Traffic(s,compact)
             Row(horizontalArrangement=spacing) {
-                Tile(text("核心内存","Core memory"),if (running) size(s.memory) else "—",Modifier.weight(1f),compact)
+                Tile(text("核心内存","Core memory"),if (running && s.memory>0) size(s.memory) else "—",Modifier.weight(1f),compact)
                 Tile(text("活动连接","Connections"),if (running) s.connections.toString() else "—",Modifier.weight(1f),compact)
             }
             Row(horizontalArrangement=spacing) {
