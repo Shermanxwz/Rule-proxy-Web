@@ -59,7 +59,7 @@ class ProfileTest {
             val dns = config.getJSONObject("dns")
             assertTrue(dns.getBoolean("enable") && dns.getBoolean("ipv6"))
             assertTrue(dns.getJSONArray("nameserver").strings().all { it.startsWith("https://") && it.endsWith("#$SELECT") })
-            assertTrue(config.getJSONObject("sniffer").getJSONObject("sniff").keySet().containsAll(listOf("HTTP","TLS","QUIC")))
+            assertTrue(config.getJSONObject("sniffer").getJSONObject("sniff").keys().asSequence().toSet().containsAll(listOf("HTTP","TLS","QUIC")))
             System.getProperty("ruleproxy.ciInputs")?.let { output ->
                 val dir = java.io.File(output).apply { mkdirs() }
                 java.io.File(dir, "${mode.name}.json").writeText(config.toString())
