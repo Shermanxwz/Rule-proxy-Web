@@ -3,6 +3,7 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SYSTEM_EXEMPTED"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"/>
@@ -23,12 +24,14 @@
         </activity>
         <activity android:name=".RenewVpn" android:exported="false" android:excludeFromRecents="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar"/>
+        <provider android:name=".EngineInputs" android:authorities="${applicationId}.engine.inputs"
+            android:exported="false" android:grantUriPermissions="false"/>
         <service android:name=".Tunnel" android:exported="false" android:permission="android.permission.BIND_VPN_SERVICE"
-            android:foregroundServiceType="specialUse">
+            android:process=":vpn" android:stopWithTask="false" android:foregroundServiceType="systemExempted">
             <intent-filter><action android:name="android.net.VpnService"/></intent-filter>
-            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-controlled network proxy"/>
+            <meta-data android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON" android:value="true"/>
         </service>
-        <service android:name=".RootService" android:exported="false" android:foregroundServiceType="specialUse">
+        <service android:name=".RootService" android:process=":root" android:exported="false" android:foregroundServiceType="specialUse" android:stopWithTask="false">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-controlled root routing supervisor"/>
         </service>
         <receiver android:name=".Boot" android:exported="false">

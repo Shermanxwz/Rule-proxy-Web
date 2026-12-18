@@ -2,7 +2,11 @@
 package org.ruleproxy
 
 import android.app.Activity
+import android.app.ActivityManager
+import android.content.Context
 import android.net.VpnService
+import android.os.Build
+import android.os.PowerManager
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
@@ -245,6 +249,73 @@ private fun VpnAutoConnect() {
 }
 
 @Composable
+private fun BackgroundStatus() {
+    var protection by rememberSaveable { mutableStateOf(false) }
+    val restricted=Store.app.backgroundRestricted()
+    Line(text("后台运行","Background operation"),when {
+        Store.lockdown -> text("始终开启 · 阻止直连","Always-on · Block")
+        Store.alwaysOn -> text("始终开启 VPN","Always-on VPN")
+        restricted -> text("系统已限制","Restricted")
+        Store.recovering -> text("正在重连","Reconnecting")
+        Store.core!=null -> text("已连接 · 自动恢复","Auto-recovery on")
+        else -> text("自动恢复","Auto-recovery")
+    }) { protection=true }
+    if (protection) BackgroundOptions { protection=false }
+}
+
+private fun Context.backgroundRestricted()=Build.VERSION.SDK_INT>=28 &&
+    getSystemService(ActivityManager::class.java).isBackgroundRestricted
+
+private fun Context.openSettingsPage(intent: Intent) {
+    runCatching { startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.onFailure {
+        Store.message=text("请在系统设置中打开对应选项","Open this option in Android settings.")
+    }
+}
+
+internal fun Context.openVpnSettings() = openSettingsPage(Intent(Settings.ACTION_VPN_SETTINGS))
+
+@Composable
+private fun BackgroundOptions(dismiss: ()->Unit) {
+    val app=Store.app
+    val vpn=Store.mode==Mode.VPN
+    val unrestricted=app.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(app.packageName)
+    AlertDialog(onDismissRequest=dismiss,
+        title={ Text(text("后台运行","Background operation"),fontSize=21.sp) },
+        text={
+            Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                Text(if (vpn) text("划掉最近任务不会停止 VPN。核心意外退出时，服务会保留 VPN 接口并自动重连。",
+                    "Swiping away the app keeps the VPN running. If the core exits, the service keeps the VPN interface and reconnects.")
+                    else text("划掉最近任务不会停止代理。核心意外退出时，先确认旧路由已清理，再用已授权的 Root 会话恢复连接。请在 Root 管理器中保留授权。",
+                        "Swiping away the app keeps the proxy running. After a core failure, the service checks route cleanup before reconnecting. Keep permission in your root manager."),
+                    fontSize=14.sp,lineHeight=21.sp)
+                if (vpn) {
+                    HorizontalDivider(Modifier.padding(top=6.dp))
+                    Line(text("始终开启 VPN","Always-on VPN"),if (Store.alwaysOn) text("已开启","On") else text("系统设置","Settings")) {
+                        dismiss()
+                        app.openVpnSettings()
+                    }
+                    Text(text("在系统 VPN 列表点 RuleProxy 旁的齿轮，开启后由 Android 管理连接。停用时也请在系统中关闭。分应用模式下，阻止无 VPN 连接可能使其他应用断网。",
+                        "Tap the gear beside RuleProxy. Android manages always-on separately. Turn it off there to disconnect. Blocking non-VPN traffic may also block unselected apps."),
+                        color=muted,fontSize=13.sp,lineHeight=19.sp)
+                }
+                HorizontalDivider(Modifier.padding(top=6.dp))
+                Line(text("电池与自启动","Battery & startup"),when {
+                    app.backgroundRestricted() -> text("受限","Restricted")
+                    unrestricted -> text("不受电池优化限制","Exempt")
+                    else -> text("应用信息","App info")
+                }) {
+                    dismiss()
+                    app.openSettingsPage(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+app.packageName)))
+                }
+                Text(text("若锁屏后断开，请允许自启动，并把应用省电策略设为无限制。强行停止或撤销授权后，需要手动恢复。",
+                    "If the VPN drops on lock, allow autostart and unrestricted battery use. After force stop or revoked access, start it manually."),
+                    color=muted,fontSize=13.sp,lineHeight=19.sp)
+            }
+        },
+        confirmButton={ TextButton(onClick=dismiss) { Text(text("知道了","Done")) } })
+}
+
+@Composable
 internal fun Settings(navigate:(Int)->Unit) {
     var hotspot by remember { mutableStateOf(false) }
     val idle=Store.idle
@@ -265,6 +336,11 @@ internal fun Settings(navigate:(Int)->Unit) {
         Panel {
             if (Store.mode==Mode.VPN) VpnAutoConnect() else {
                 Toggle("boot",text("开机自启 · ROOT","Start on boot · ROOT"),!Store.starting)
+                if ("boot" in Store.options) Text(text("解锁后按当前模式连接，需要已授予 Root 权限。",
+                    "Connect after unlock using an existing root grant."),color=muted,fontSize=13.sp,lineHeight=19.sp)
+            }
+            BackgroundStatus()
+            if (Store.mode!=Mode.VPN) {
                 Line(text("热点共享","Tethering"),if (hotspot) "−" else "+") { hotspot=!hotspot }
                 if (hotspot) {
                     Toggle("wifi","Wi-Fi",idle)

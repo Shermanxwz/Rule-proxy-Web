@@ -1,10 +1,10 @@
-# RuleProxy Android 0.5.2 与 AsteriskMETA 1.3.5
+# RuleProxy Android 0.5.3 与 AsteriskMETA 1.3.5
 
 本文对照 [AsteriskMETA v1.3.5 的源代码](https://github.com/Asterisk4Magisk/AsteriskMETA/tree/158b2e22ea4fb60cd4f0f6b0ccc4ce21e4ba597b)。如果使用内联 YAML、单一当前节点和应用白名单，三种接管方式都可用。如果配置依赖外部 provider、多策略组分别选路或定时订阅更新，迁移后会失去相应能力。
 
 ## 三个容易混淆的设置
 
-| 设置 | AsteriskMETA 1.3.5 | RuleProxy 0.5.2 |
+| 设置 | AsteriskMETA 1.3.5 | RuleProxy 0.5.3 |
 | --- | --- | --- |
 | 代理引擎 | [默认 VPN Service](https://github.com/Asterisk4Magisk/AsteriskMETA/blob/v1.3.5/app/src/main/kotlin/app/AppState.kt)，另有多种 Root 模式 | [默认 TPROXY ROOT](app/src/main/kotlin/org/ruleproxy/Store.kt)，也可选 TUN ROOT 或 VPN Service。无 Root 时选择 VPN Service 即可 |
 | 接管范围 | 默认全局，也有白名单、黑名单 | [设置 → 接管范围](app/src/main/kotlin/org/ruleproxy/Screens.kt)默认选中应用。切到「全部应用 · 全局」会保留原名单。空名单会提示选择应用，避免意外接管所有应用 |
@@ -13,6 +13,19 @@
 选择 VPN Service，打开「开机自动连接」，首次允许系统 VPN 请求。准备好活动配置和接管范围后，系统重启并解锁时自动在后台连接，无需进入应用。Android 保留 VPN 状态标识和前台服务通知。固件对自启动、后台运行的限制和用户强行停止应用均可能影响开机广播。授权失效时，应用提示重新授权，禁止通知时可打开首页点「启动」。
 
 开启此选项后，覆盖升级只恢复因升级而中断的 VPN。手动停止后再升级会保持停止。下次重启仍会按开关的状态连接。上游参考 [BootAutoConnect](https://github.com/Asterisk4Magisk/AsteriskMETA/blob/v1.3.5/app/src/main/kotlin/features/boot/BootAutoConnect.kt) 和 [VpnSession](https://github.com/Asterisk4Magisk/AsteriskMETA/blob/v1.3.5/app/src/main/kotlin/engine/vpn/VpnSession.kt)。
+
+## 后台运行与恢复
+
+| 场景 | AsteriskMETA 1.3.5 | RuleProxy 0.5.3 |
+| --- | --- | --- |
+| 划掉最近任务 | [独立 :service 进程](https://github.com/Asterisk4Magisk/AsteriskMETA/blob/v1.3.5/app/src/main/AndroidManifest.xml)，连接后依靠系统 VPN 绑定 | VPN 使用 `:vpn` 进程、前台服务与系统 VPN 绑定。两种 Root 引擎使用 `:root` 进程。界面只在可见时接收状态，关闭界面不会发出停止命令 |
+| 系统回收进程 | [服务返回 START_NOT_STICKY](https://github.com/Asterisk4Magisk/AsteriskMETA/blob/v1.3.5/app/src/main/kotlin/engine/vpn/AsteriskVpnService.kt)，响应系统始终开启请求 | [三种引擎请求 START_STICKY](app/src/main/kotlin/org/ruleproxy/Services.kt)，只恢复尚未停止且仍获授权的会话。系统决定重建时机。Root 仅在第一次接管成功后允许系统重建，仍需 su 授权 |
+| 核心退出 | VPN 的 Mihomo 运行在服务进程内 | VPN 的 Mihomo 是独立子进程。核心或 HEV 退出、控制器连续失联时保留 VPN 描述符，重新加载已保存的节点，退避重试。重连期间流量可能暂停，已有连接可能需要重建 |
+| 开机连接 | 同时支持应用自启和系统始终开启 | 在应用内开启自动连接，解锁后使用现有配置。只开应用自启时，手动停止持续到下次启动或重启。需要彻底关闭时，关闭自启并停止 VPN。系统「始终开启 VPN」另由 Android 设置控制 |
+
+Root 使用相同的 [asteriskd](https://github.com/Asterisk4Magisk/asteriskd/tree/a4452547dbd166c9a988001f1543902ddcad1c91)。必需子进程退出后，守护进程会先撤销自己的规则。RuleProxy 在收到退出确认后再尝试恢复，授权失败、路由冲突或退出未确认会中止。Root 恢复期间可能出现直连窗口。普通 VPN 在核心单独崩溃时可保留接口。两者都无法保证旧的 TCP 连接不中断。
+
+进入「设置 → 后台运行」可打开 Android VPN 设置和应用信息。使用[始终开启 VPN](https://developer.android.com/develop/connectivity/vpn#always-on) 时，首页提供「管理 VPN」。若同时启用阻止无 VPN 连接，分应用模式下未选中的应用可能断网。系统强行停止、VPN 权限被撤销或厂商禁用自启动，都可能中断恢复。没有后台弹窗、强制解锁、定时唤醒或自动操作系统授权。
 
 ## 接管后怎样转发
 

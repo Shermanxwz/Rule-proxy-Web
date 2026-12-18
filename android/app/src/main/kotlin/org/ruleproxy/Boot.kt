@@ -31,10 +31,15 @@ internal fun bootEnabled(mode: Mode, options: Set<String>) =
 internal fun mayResume(mode: Mode, options: Set<String>, ready: Boolean, update: Boolean, interrupted: Boolean) =
     ready && bootEnabled(mode,options) && (!update || mode == Mode.VPN && interrupted)
 
-// All services share the app's process. A marker never contains a profile or credentials.
-// It is published after the bridge is live and removed before an intentional shutdown.
+// No profiles or credentials in either marker. Only the service owns the
+// request. Package replacement additionally requires a previously live bridge.
 internal fun Context.sessionMarker() = File(noBackupFilesDir,"vpn-session")
-internal fun Context.endSession() { sessionMarker().delete() }
+internal fun Context.resumeMarker(vpn: Boolean=true) =
+    File(noBackupFilesDir,if (vpn) "vpn-requested" else "root-requested")
+internal fun Context.endSession() {
+    resumeMarker().delete()
+    sessionMarker().delete()
+}
 
 internal fun Context.updateBootReceiver() {
     val component = ComponentName(this,Boot::class.java)
@@ -71,13 +76,13 @@ class Boot : BroadcastReceiver() {
                 withContext(Dispatchers.Main.immediate) {
                     if (!mayResume(Store.mode,Store.options,ready(),update,interrupted)) return@withContext
                     if (Store.mode == Mode.VPN) {
-                        app.endSession()
                         if (!app.prepared()) {
+                            app.endSession()
                             app.requestRenewal()
                             return@withContext
                         }
                     }
-                    app.command()
+                    app.command(boot=true)
                 }
             } finally {
                 pending.finish()

@@ -22,7 +22,11 @@ import kotlin.concurrent.withLock
 
 internal data class Measurement(val delay: Int?, val down: Double? = null, val up: Double? = null)
 
-internal class Core(val ports: Ports) {
+// The dashboard needs the controller and isolated probe, never the tunnel's SOCKS credentials.
+internal class Control(val api: Int, val token: String, val probe: Int, val password: String)
+
+internal class Core(val ports: Control) {
+    constructor(ports: Ports) : this(Control(ports.api,ports.token,ports.probe,ports.password))
     private val control = direct.newBuilder().callTimeout(6,TimeUnit.SECONDS).build()
     private val pending = ConcurrentHashMap.newKeySet<Call>()
     private val speedLock = ReentrantLock()

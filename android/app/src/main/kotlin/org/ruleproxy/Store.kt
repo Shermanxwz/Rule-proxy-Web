@@ -3,9 +3,11 @@ package org.ruleproxy
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Bundle
 import android.os.Process
 import android.util.AtomicFile
 import java.io.File
+import java.time.LocalDate
 import java.net.NetworkInterface
 import java.util.UUID
 import java.security.MessageDigest
@@ -49,6 +51,11 @@ internal object Store {
     var active by mutableStateOf("")
     var core by mutableStateOf<Core?>(null)
     var starting by mutableStateOf(false)
+    var recovering by mutableStateOf(false)
+    var stopping by mutableStateOf(false)
+    var attaching by mutableStateOf(false)
+    var alwaysOn by mutableStateOf(false)
+    var lockdown by mutableStateOf(false)
     var working by mutableStateOf(false)
     var message by mutableStateOf("")
     var status by mutableStateOf("")
@@ -64,7 +71,8 @@ internal object Store {
     var options by mutableStateOf(setOf<String>())
     var theme by mutableStateOf(0)
     var english by mutableStateOf(false)
-    val idle get() = !starting && core==null
+    val idle get() = !attaching && !starting && !recovering && !stopping && core==null
+    val canStop get() = !stopping && (core!=null || recovering || starting)
     fun text(zh: String, en: String) = if (english) en else zh
     fun pref(name: String) = prefs.getString(name,"").orEmpty()
     private fun file(id: String) = File(profiles,"$id.json")
@@ -81,13 +89,42 @@ internal object Store {
         options = initialOptions(prefs.getStringSet("options",setOf("ipv6","stats"))!!.toSet(),pref("url").isNotEmpty())
         theme = prefs.getInt("theme",0)
         english = prefs.getBoolean("english",false)
-        if (pref("day")==java.time.LocalDate.now().toString()) stats=Stats(today=prefs.getLong("today",0))
+        stats=Stats(today=readToday())
         active = pref("active")
         files = profiles.listFiles().orEmpty().filter { it.extension=="json" }.map { it.nameWithoutExtension }.sorted()
         if (active in files) profile = runCatching { read(active) }.getOrNull()
         app.updateBootReceiver()
         if (mode==Mode.VPN && VPN_BOOT in options && prefs.getBoolean("needs-vpn-consent",false))
             showConsentReminder()
+    }
+
+    // Only the main process owns SharedPreferences. Each service gets a
+    // one-time input snapshot and opens the existing profile in private storage.
+    fun initEngine(context: Context, input: Bundle) {
+        app=context.applicationContext
+        mode=Mode.valueOf(checkNotNull(input.getString("mode")))
+        all=input.getBoolean("all")
+        apps=input.getStringArray("apps").orEmpty().toSet()
+        options=input.getStringArray("options").orEmpty().toSet()
+        english=input.getBoolean("english")
+        active=checkNotNull(input.getString("id"))
+        profile=read(active)
+        stats=Stats(today=input.getLong("today"))
+    }
+
+    fun refreshEngineProfile() { profile=read(active) }
+
+    // The running engine alone checkpoints the daily total. Both processes
+    // can read it without cross-process SharedPreferences caches.
+    private val usage get()=File(app.noBackupFilesDir,"daily-usage")
+    fun readToday(): Long {
+        val day=LocalDate.now().toString()
+        val value=runCatching { AtomicFile(usage).readFully().decodeToString() }.getOrNull()
+        if (value!=null) return if (value.startsWith("$day ")) value.substringAfter(' ').toLongOrNull() ?: 0L else 0L
+        return if (pref("day")==day) prefs.getLong("today",0L) else 0L
+    }
+    fun saveUsage(day: String, total: Long) {
+        runCatching { usage.persist("$day $total".toByteArray()) }
     }
 
     fun showConsentReminder() {
@@ -98,9 +135,10 @@ internal object Store {
         prefs.edit().putInt("mode",mode.ordinal).putBoolean("all",all).putStringSet("apps",apps)
             .putStringSet("options",options).putInt("theme",theme).putBoolean("english",english).apply()
         app.updateBootReceiver()
+        EngineLink.preferences()
         if (mode!=Mode.VPN || VPN_BOOT !in options) {
             app.clearRenewal()
-            if (idle) app.endSession()
+            if (mode!=Mode.VPN && idle) app.endSession()
         }
     }
 
@@ -151,6 +189,7 @@ internal object Store {
         require(node in current.names && !starting)
         core?.switch(node)
         install(current.copy(selected=node),active,title(active),pref("usage.$active"))
+        EngineLink.preferences()
     }
     fun order(names: List<String>) = task {
         val data = checkNotNull(profile)

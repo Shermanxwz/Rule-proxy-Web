@@ -20,8 +20,8 @@ android {
         applicationId = "org.ruleproxy.android"
         minSdk = ProjectConfig.MIN_SDK
         targetSdk = ProjectConfig.TARGET_SDK
-        versionCode = 502
-        versionName = "0.5.2"
+        versionCode = 503
+        versionName = "0.5.3"
         ndk { abiFilters += ProjectConfig.SUPPORTED_ANDROID_ABIS }
     }
     buildFeatures {

@@ -273,16 +273,166 @@ def background_tunnel(name):
     print("PASS",name,"background VPN, no foreground activity, shell UID via selected node B")
 
 
+def process(name):
+    value=adb("shell",f"pidof {name} || true")
+    assert not value or value.isdecimal(),(name,value)
+    return int(value) if value else None
+
+
+def child_core():
+    procs=adb("shell","ps -A -o PID,PPID,NAME")
+    found=[(int(parts[0]),int(parts[1])) for line in procs.splitlines()
+           if len(parts:=line.split())==3 and parts[2].endswith("libmihomo.so")]
+    assert len(found)<=1,("duplicate or orphaned cores",found)
+    if found:
+        assert found[0][1]==process(PKG+":vpn"),found
+        return found[0][0]
+
+
+def kill_own_debug(pid):
+    # Only the instrumented app's own UID in the disposable hosted emulator.
+    assert PKG.endswith(".debug") and os.environ.get("GITHUB_ACTIONS")=="true"
+    assert adb("shell","getprop","ro.kernel.qemu")=="1"
+    assert isinstance(pid,int) and pid>1
+    adb("shell","run-as",PKG,"/system/bin/kill","-9",pid)
+
+
+def vpn_interface():
+    matches=re.findall(r"^(\d+): (tun\d+):",adb("shell","ip -o link show"),flags=re.MULTILINE)
+    assert len(matches)==1, matches
+    return matches[0]
+
+
+def wait_traffic(port,timeout=65):
+    until=time.monotonic()+timeout
+    while time.monotonic()<until:
+        before=len(traffic)
+        try:
+            value=adb("shell",r"""printf 'GET /live HTTP/1.1\r\nHost: check.example.net\r\nConnection: close\r\n\r\n' | toybox nc -w 3 192.0.2.10 8080""")
+        except subprocess.CalledProcessError:
+            value=""
+        if value:
+            assert ("online-A" if port==18880 else "wrong-node") in value,value[:80]
+            assert any(p==port and path.endswith("/live") for p,_,path in traffic[before:])
+            return
+        time.sleep(.6)
+    raise AssertionError("No selected-node traffic after recovery")
+
+
+def recent_task():
+    return [line for line in adb("shell","dumpsys","activity","recents").splitlines()
+            if "Recent #" in line and PKG in line]
+
+
+def swipe_away():
+    assert recent_task(),"No task to swipe"
+    adb("shell","input","keyevent","KEYCODE_APP_SWITCH")
+    time.sleep(2)
+    screenshot("14-recents")
+    for _ in range(2):
+        adb("shell","input","swipe",540,1450,540,75,230)
+        time.sleep(1.5)
+        if not recent_task():
+            break
+    assert not recent_task(),"RuleProxy still in recents"
+    adb("shell","input","keyevent","HOME")
+    assert not foreground()
+
+
+def test_resilience():
+    # Enter with a stopped VPN, shell UID selected and B saved. No automatic
+    # boot or always-on option is needed to protect a manually started VPN.
+    app=PKG+"/org.ruleproxy.MainActivity"
+    tap("后台运行")
+    find("始终开启 VPN")
+    screenshot("13-background")
+    tap("知道了")
+    tap("开机自动连接")
+    find("开机自动连接")
+    assert "重启解锁后在后台连接 VPN，无需打开应用。" not in snap["ui"]
+    assert adb("shell","settings","get","secure","always_on_vpn_app")=="null"
+    tap("首页")
+    tap("启动")
+    find("运行中")
+    wait_traffic(18881)
+    vpn=process(PKG+":vpn")
+    ui=process(PKG)
+    core=child_core()
+    tun=vpn_interface()
+    assert ui and vpn and core and len({ui,vpn,core})==3
+    swipe_away()
+    wait_traffic(18881,10)
+    assert process(PKG+":vpn")==vpn and child_core()==core and vpn_interface()==tun
+    print("PASS recents swipe removed task, stable VPN process, core, interface and selected-node traffic")
+    if process(PKG)!=ui:
+        adb("shell","am","start","-W","-n",app)
+        find("运行中")
+        adb("shell","input","keyevent","HOME")
+        time.sleep(1)
+        ui=process(PKG)
+    kill_own_debug(ui)
+    time.sleep(2)
+    assert process(PKG)!=ui
+    wait_traffic(18881,10)
+    assert process(PKG+":vpn")==vpn and child_core()==core and vpn_interface()==tun
+    print("PASS UI process death independent of VPN and native core")
+    kill_own_debug(core)
+    wait_traffic(18881)
+    assert process(PKG+":vpn")==vpn and child_core() not in (None,core) and vpn_interface()==tun
+    assert marker() and not foreground()
+    print("PASS core death, new process on original VPN interface, selected B, no activity")
+    old_core=child_core()
+    kill_own_debug(vpn)
+    wait_traffic(18881)
+    assert process(PKG+":vpn") not in (None,vpn) and child_core() not in (None,old_core)
+    assert marker() and not foreground() and "isForeground=true" in adb("shell","dumpsys","activity","services",PKG)
+    print("PASS sticky recovery without boot option, new VPN and core, app stays in background")
+    adb("shell","am","start","-W","-n",app)
+    find("运行中")
+    find("B")
+    find("选中应用 · 1")
+    screenshot("15-reattached")
+    tap("停止")
+    find("启动")
+    assert not marker()
+    adb("shell","input","keyevent","HOME")
+    time.sleep(5)
+    assert not marker() and not child_core()
+    assert "isForeground=true" not in adb("shell","dumpsys","activity","services",PKG)
+    print("PASS manual stop after sticky restart, no residual core")
+    adb("shell","am","start","-W","-n",app)
+    tap("启动")
+    find("运行中")
+    wait_traffic(18881)
+    adb("shell","am","force-stop",PKG)
+    time.sleep(7)
+    assert not process(PKG) and not process(PKG+":vpn") and not child_core()
+    print("PASS Android force stop honored")
+    adb("shell","am","start","-W","-n",app)
+    find("启动")
+    tap("设置")
+    tap("开机自动连接")
+    find("重启解锁后在后台连接 VPN，无需打开应用。")
+    # Explicit start and stop clear a marker left by an uncatchable force-stop.
+    tap("首页")
+    tap("启动")
+    find("运行中")
+    tap("停止")
+    find("启动")
+    assert not marker()
+
+
 def test_resume():
     apk="app/build/outputs/apk/debug/app-debug.apk"
     adb("shell","input","keyevent","HOME")
     reboot()
     background_tunnel("actual reboot")
     screenshot("10-boot-background")
-    prior=adb("shell","pidof",PKG)
+    prior=process(PKG+":vpn")
+    assert prior
     assert "Success" in adb("install","-r","-g",apk)
     background_tunnel("in-place update")
-    assert prior != adb("shell","pidof",PKG)
+    assert prior != process(PKG+":vpn")
     adb("shell","am","start","-W","-n",PKG+"/org.ruleproxy.MainActivity")
     find("停止")
     find("选中应用 · 1")
@@ -551,6 +701,7 @@ def accept(m):
     tap("选中应用")
     find("1 项")
     print("PASS all-app VPN data plane, selection restored")
+    test_resilience()
     test_resume()
     print("PASS desktop → Android → desktop, selected UID VPN, stable A during B probes, verified WebDAV",len(online),"live requests")
 

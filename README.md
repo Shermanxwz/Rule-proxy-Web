@@ -4,18 +4,19 @@
 
 在 Windows 或 Linux 桌面上，用本地网页管理 Mihomo。导入自己的 YAML 配置后，可以只让选中的应用使用代理，也可以切换当前用户的系统代理。两种模式都无需 TUN。安装包不提供节点或订阅。
 
-**[v0.5.2 发布说明](https://github.com/Shermanxwz/Rule-proxy-Web/releases/tag/v0.5.2)** · [最新版本](https://github.com/Shermanxwz/Rule-proxy-Web/releases/latest)
+**[v0.5.3 发布说明](https://github.com/Shermanxwz/Rule-proxy-Web/releases/tag/v0.5.3)** · [最新版本](https://github.com/Shermanxwz/Rule-proxy-Web/releases/latest)
 
 | 平台 | 下载 | 第一次启动 |
 | --- | --- | --- |
-| Windows x64 | [联网安装包](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.2/RuleProxy-Web-0.5.2-windows-x64-online-setup.zip) · [SHA-256](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.2/SHA256SUMS.txt) | 校验并完整解压，运行 `Setup-Windows.cmd`，再运行 `Start-Windows.cmd`。首次安装需要联网下载依赖。 |
-| Linux x86-64 桌面 | [本版源码 ZIP](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.2/RuleProxy-Web-0.5.2-linux-x64.zip) | 解压后在项目目录用当前桌面用户运行 `sh setup-linux.sh` 和 `sh start-linux.sh`。 |
-| Android 8+ · arm64-v8a / x86_64 | [正式签名 APK](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.2/RuleProxy-0.5.2-android.apk) · [SHA-256](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.2/RuleProxy-0.5.2-android.apk.sha256) | 安装后导入 YAML 或 HTTPS 订阅，选择应用。无 Root 设备请选择 VPN Service。 |
+| Windows x64 | [联网安装包](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.3/RuleProxy-Web-0.5.3-windows-x64-online-setup.zip) · [SHA-256](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.3/SHA256SUMS.txt) | 校验并完整解压，运行 `Setup-Windows.cmd`，再运行 `Start-Windows.cmd`。首次安装需要联网下载依赖。 |
+| Linux x86-64 桌面 | [本版源码 ZIP](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.3/RuleProxy-Web-0.5.3-linux-x64.zip) | 解压后在项目目录用当前桌面用户运行 `sh setup-linux.sh` 和 `sh start-linux.sh`。 |
+| Android 8+ · arm64-v8a / x86_64 | [正式签名 APK](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.3/RuleProxy-0.5.3-android.apk) · [SHA-256](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.3/RuleProxy-0.5.3-android.apk.sha256) | 安装后导入 YAML 或 HTTPS 订阅，选择应用。无 Root 设备请选择 VPN Service。 |
 
 ## Android 与私有同步
 
 - **Android** 默认使用 TPROXY ROOT 和「选中应用」。在「设置 → 接管范围」切换到「全部应用 · 全局」后，所有应用按配置分流，保留直连和拒绝规则。切回原模式保留已选名单。TUN ROOT 和 VPN Service 也支持两种范围。热点共享需要 Root。
 - **无 Root 开机连接**　在「设置」选 VPN Service，打开「开机自动连接」并允许系统 VPN 请求。选好配置和应用后，重启并解锁即可在后台连接，系统会保留 VPN 标识和服务通知。覆盖更新仅恢复中断的 VPN。授权失效请点「启动」重新授权。部分系统还需允许应用自启动。Root 自启和 VPN 自动连接分别保存，默认关闭。详见 [AsteriskMETA 功能对照](android/COMPARISON.md)。
+- **VPN 后台运行**　划掉最近任务后，独立的 VPN 服务继续工作。核心异常退出时保留原 VPN 接口并重试。服务进程被系统回收后由 Android 调度恢复。要使用系统管理的连接，请在「设置 → 后台运行 → 始终开启 VPN」进入系统设置，点 RuleProxy 旁的齿轮。系统强行停止和撤销授权需要手动恢复。
 - **测试** 使用 Mihomo 1.19.35，默认统一延迟，Google 204 最多并发 8 路，单次超时 5 秒。独立测速监听仅绑定本机并要求认证。可保存排序，桌面端也能拖动节点卡片自定义顺序。双端每个方向采用两路并发、4 秒采样和 500 毫秒峰值窗口，上传以服务器应答为准。单个节点最多请求 50 MiB 下载和 32 MiB 上传，另有协议开销。
 - **同步** 使用已有的私有 HTTPS WebDAV 目录。两端分别填写目录、用户名与应用密码。首次在源设备上传，另一端拉取，后续可智能合并独立改动。手动上传或拉取会替换目标端配置。拉取与合并前先停止核心。离线仍可正常启停。
 - [同步文件](sync/README.md)在云端**明文保存节点凭据**。首次配置时「同步当前节点」和「同步源 DNS」默认开启，升级保留原设置。开关立即在本机保存，手动同步时才传输。桌面运行时继续采用受保护的 DoH，Android 优先采用源 DNS，缺失时使用加密 DNS。Android 应用名单另行备份。运行模式、端口、测速结果和日志留在本机。

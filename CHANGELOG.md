@@ -1,5 +1,12 @@
 # 更新记录
 
+## 0.5.3
+
+- Android 的 VPN Service、TPROXY 和 TUN 改用独立于界面的前台服务进程。划掉最近任务不停止代理。系统回收服务后可按已授权的会话重建连接。
+- 核心中断时，VPN 保留接口并退避重试。Root 在旧会话清理确认后尝试恢复。设置增加后台运行说明、始终开启 VPN 与应用信息入口。
+- Android runs VPN and root engines outside the dashboard process. Swiping away the task keeps an active service. Android may restore a reclaimed service. A failed VPN core can reconnect on the same interface. Root retries require a confirmed cleanup. Background settings link to Android's always-on VPN and app controls.
+- 本次桌面端只同步版本号和文档。Desktop changes are limited to versioning and documentation.
+
 ## 0.5.2
 
 - Android 的 VPN Service 支持无 Root 开机自动连接。首次授权后，重启解锁可在后台连接。覆盖更新仅恢复中断的 VPN，授权失效时给出提示。

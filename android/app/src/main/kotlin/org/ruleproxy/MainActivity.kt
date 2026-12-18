@@ -13,6 +13,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.draw.clip
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -51,7 +53,18 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         Store.init(this)
         enableEdgeToEdge()
-        setContent { Dashboard() }
+        setContent {
+            DisposableEffect(Store.mode==Mode.VPN) {
+                var detach: (() -> Unit)?=null
+                val observer=LifecycleEventObserver { _,event ->
+                    if (event==Lifecycle.Event.ON_START) detach=EngineLink.attach()
+                    if (event==Lifecycle.Event.ON_STOP) { detach?.invoke(); detach=null }
+                }
+                lifecycle.addObserver(observer)
+                onDispose { lifecycle.removeObserver(observer); detach?.invoke() }
+            }
+            Dashboard()
+        }
     }
 }
 
@@ -163,7 +176,8 @@ private fun ComponentActivity.Dashboard() {
                     when (page) {
                         0 -> Home(::open) {
                             when {
-                                Store.core!=null -> command(true)
+                                Store.mode==Mode.VPN && Store.alwaysOn && Store.canStop -> openVpnSettings()
+                                Store.canStop -> command(true)
                                 Store.profile==null -> open(2)
                                 !Store.all && Store.apps.isEmpty() -> open(4)
                                 else -> {
@@ -233,7 +247,11 @@ private fun Home(navigate: (Int)->Unit, toggle: ()->Unit) {
                             else drawCircle(Color(0xFFB9DFD1),radius=size.width*.4f,style=Stroke(1.5.dp.toPx()))
                         }
                         Text(when {
+                            Store.stopping -> text("正在停止","Stopping")
+                            Store.recovering -> text("正在重连","Reconnecting")
+                            Store.attaching -> text("读取状态","Checking")
                             Store.starting -> text("切换中","Working")
+                            running && Store.mode==Mode.VPN && Store.alwaysOn -> text("始终开启","Always-on")
                             running -> text("运行中","Connected")
                             else -> text("已停止","Stopped")
                         },color=Color(0xFFD0EFE3),fontSize=13.sp,lineHeight=18.sp,
@@ -258,13 +276,17 @@ private fun Home(navigate: (Int)->Unit, toggle: ()->Unit) {
                         }
                     }
                     val action: @Composable () -> Unit = {
-                        Button(onClick=toggle,enabled=!Store.starting,
+                        Button(onClick=toggle,enabled=Store.idle || Store.canStop,
                             modifier=(if (tall) Modifier.fillMaxWidth() else Modifier.widthIn(min=102.dp))
                                 .heightIn(min=if(tall) 52.dp else 48.dp),shape=RoundedCornerShape(16.dp),
                             contentPadding=PaddingValues(horizontal=16.dp,vertical=9.dp),
                             colors=ButtonDefaults.buttonColors(containerColor=Color.White,contentColor=Color(0xFF0A6149),
                                 disabledContainerColor=Color.White.copy(alpha=.18f),disabledContentColor=Color.White)) {
-                            Text(when { Store.starting -> text("处理中…","Working…"); running -> text("停止","Stop")
+                            Text(when {
+                                Store.mode==Mode.VPN && Store.alwaysOn && Store.canStop -> text("管理 VPN","Manage VPN")
+                                Store.canStop && Store.starting && !Store.recovering -> text("取消连接","Cancel")
+                                Store.canStop -> text("停止","Stop")
+                                !Store.idle -> text("处理中…","Working…")
                                 profile==null -> text("导入配置","Import profile"); pick -> text("选择应用","Select apps")
                                 else -> text("启动","Start") },fontSize=15.sp,fontWeight=FontWeight.SemiBold)
                         }

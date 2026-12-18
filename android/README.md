@@ -15,7 +15,7 @@ bash ci/prepare.sh
 ./gradlew --no-daemon --no-configuration-cache test :app:assembleRelease
 ```
 
-Release signing takes place only on the main branch. The emulator verifies launch of the signed package before artifact upload. Download the signed APK from Releases. A normal Debug build uses the production endpoints. Only the emulator fixture variant uses the CI gateways, private certificate and synthetic profiles.
+Release signing takes place only on the main branch. The emulator verifies launch of the signed package before publication. Download the signed APK from Releases. A normal Debug build uses the production endpoints. Only the emulator fixture variant uses the CI gateways, private certificate and synthetic profiles.
 
 ## Runtime
 
@@ -23,3 +23,10 @@ Release signing takes place only on the main branch. The emulator verifies launc
 * VPN Service uses the system consent dialog. A selected-app list must include at least one installed app. The client excludes its own UID in all-app mode to avoid recapture. HEV bridges the VPN descriptor to the authenticated loopback proxy.
 * Both paths use a separate authenticated HTTP listener for throughput measurements. Only the user-facing selection action mutates RuleProxySelected.
 * HTTPS WebDAV credentials and profiles remain in app-private storage with Android backup disabled. Use a dedicated WebDAV directory and an app password. No automatic background sync runs.
+
+
+## Background operation
+
+The dashboard observes the foreground service over a same-UID Binder only while visible. VPN Service runs in `:vpn`, TPROXY and TUN in `:root`. A private provider returns the selected profile ID and app scope to the engine on startup. The engine opens the profile in credential-encrypted storage. No second copy is placed in direct-boot storage.
+
+Swiping away the dashboard leaves the service running. For an active session Android can recreate the sticky service. An interrupted native VPN core is retried with backoff on the existing VPN descriptor. Root recovery requires a confirmed cleanup of the previous session and a valid root grant. Force stop, permission revocation and intentional stops do not trigger a recovery loop. Startup after unlocking is a separate opt-in. Android-managed always-on VPN can be configured from Settings → Background operation.

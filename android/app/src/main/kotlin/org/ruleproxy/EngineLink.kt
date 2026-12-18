@@ -1,0 +1,205 @@
+// SPDX-License-Identifier: GPL-3.0
+package org.ruleproxy
+
+import android.content.*
+import android.app.Service
+import android.database.Cursor
+import android.net.Uri
+import android.os.*
+import android.os.Process
+import kotlinx.coroutines.launch
+
+// Only the main process reads preferences. The service requests one coherent
+// set of inputs on start, never a serialized profile or the WebDAV account.
+// No provider connection is held for the lifetime of the tunnel.
+class EngineInputs : ContentProvider() {
+    override fun onCreate() = true
+    override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
+        check(Binder.getCallingUid()==Process.myUid())
+        val app=checkNotNull(context).applicationContext
+        Store.init(app)
+        val vpn=Store.mode==Mode.VPN
+        if (method!=(if (vpn) "vpn" else "root") || Store.profile==null ||
+            (arg==EngineStart.BOOT.name && !bootEnabled(Store.mode,Store.options))) return null
+        if (vpn && app.prepared() && Store.prefs.getBoolean("needs-vpn-consent",false)) app.clearRenewal()
+        return Bundle().apply {
+            putString("mode",Store.mode.name)
+            putString("id",Store.active)
+            putBoolean("all",Store.all)
+            putStringArray("apps",Store.apps.toTypedArray())
+            putStringArray("options",Store.options.toTypedArray())
+            putBoolean("english",Store.english)
+            putLong("today",Store.readToday())
+        }
+    }
+
+    override fun getType(uri: Uri): String? = null
+    override fun query(uri: Uri, projection: Array<out String>?, selection: String?,
+        selectionArgs: Array<out String>?, sortOrder: String?): Cursor? = null
+    override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+    override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) = 0
+    override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0
+}
+
+internal fun Service.inputs(start: EngineStart): Bundle? =
+    contentResolver.call(Uri.parse("content://$packageName.engine.inputs"),
+        if (this is Tunnel) "vpn" else "root",start.name,null)
+
+internal const val WATCH_ENGINE="org.ruleproxy.WATCH_ENGINE"
+private const val WATCH=1
+private const val PREFERENCES=2
+private const val STATE=3
+private const val UNWATCH=4
+
+// Private, same-UID Binder. The dashboard observes state only while visible.
+// Android's own VPN binding still goes to VpnService.onBind.
+internal class EngineReporter(private val tunnel: Tunnel?=null) {
+    private var dashboard: Messenger?=null
+    private var revision=0
+    private var issue: String?=null
+    private val receiver=Messenger(Handler(Looper.getMainLooper()) { msg ->
+        if (msg.sendingUid==Process.myUid()) when (msg.what) {
+            WATCH -> {
+                dashboard=msg.replyTo
+                publish()
+            }
+            UNWATCH -> if (msg.replyTo==dashboard) dashboard=null
+            PREFERENCES -> if (msg.replyTo==dashboard) {
+                val show=msg.data.getBoolean("stats")
+                Store.options=if(show) Store.options+"stats" else Store.options-"stats"
+                Store.english=msg.data.getBoolean("english")
+                val selected=msg.data.getString("selected")
+                Store.profile?.let { if (selected!=null && selected in it.names && selected!=it.active)
+                    Store.profile=it.copy(selected=selected) }
+            }
+        }
+        true
+    })
+    val binder get()=receiver.binder
+    fun detach() { dashboard=null }
+    fun invalidate() { revision++ }
+    fun report(error: String?) { issue=error }
+
+    fun publish() {
+        val target=dashboard ?: return
+        val s=Store.stats
+        val packet=Bundle().apply {
+            putBoolean("starting",Store.starting)
+            putBoolean("stopping",Store.stopping)
+            putBoolean("recovering",Store.recovering)
+            putBoolean("always",tunnel?.managed()==true)
+            putBoolean("lockdown",tunnel?.locked()==true)
+            putString("error",issue)
+            putInt("revision",revision)
+            Store.core?.ports?.let {
+                putInt("api",it.api)
+                putInt("probe",it.probe)
+                putString("token",it.token)
+                putString("password",it.password)
+            }
+            putLong("down",s.down)
+            putLong("up",s.up)
+            putInt("connections",s.connections)
+            putLong("today",s.today)
+            putLong("memory",s.memory)
+            putString("v4",s.v4)
+            putString("v6",s.v6)
+            putLongArray("trend",Store.trend.flatMap { listOf(it.first,it.second) }.toLongArray())
+        }
+        try {
+            target.send(Message.obtain(null,STATE).apply { data=packet })
+            issue=null
+        } catch (_: RemoteException) { dashboard=null }
+    }
+}
+
+internal object EngineLink {
+    private var current: Watcher?=null
+    private var revision=-1
+
+    fun attach(): ()->Unit {
+        val vpn=Store.mode==Mode.VPN
+        val watcher=Watcher(vpn)
+        current=watcher
+        Store.attaching=true
+        val request=Intent(Store.app,if (vpn) Tunnel::class.java else RootService::class.java).setAction(WATCH_ENGINE)
+        val bound=runCatching { Store.app.bindService(request,watcher,Context.BIND_AUTO_CREATE) }.getOrDefault(false)
+        if (!bound) watcher.unavailable()
+        return {
+            if (current===watcher) {
+                current=null
+                Store.attaching=false
+            }
+            if (bound) {
+                watcher.send(UNWATCH)
+                Store.app.unbindService(watcher)
+            }
+        }
+    }
+
+    fun preferences() {
+        Store.scope.launch {
+            current?.send(PREFERENCES,Bundle().apply {
+                putBoolean("stats","stats" in Store.options)
+                putBoolean("english",Store.english)
+                putString("selected",Store.profile?.active)
+            })
+        }
+    }
+
+    private class Watcher(val vpn: Boolean) : ServiceConnection {
+        private var remote: Messenger?=null
+        private val replies=Messenger(Handler(Looper.getMainLooper()) { msg ->
+            if (this===current && (Store.mode==Mode.VPN)==vpn && msg.what==STATE && msg.sendingUid==Process.myUid())
+                receive(msg.data)
+            true
+        })
+
+        override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+            remote=Messenger(binder)
+            send(WATCH)
+        }
+        override fun onServiceDisconnected(name: ComponentName) {
+            remote=null
+            if (current!==this || (Store.mode==Mode.VPN)!=vpn) return
+            Store.clear()
+            Store.core=null
+            Store.starting=false
+            Store.stopping=false
+            Store.recovering=Store.app.resumeMarker(vpn).isFile
+            Store.attaching=true
+        }
+        override fun onNullBinding(name: ComponentName) = unavailable()
+        override fun onBindingDied(name: ComponentName) = unavailable()
+        fun unavailable() {
+            if (current!==this) return
+            Store.attaching=false
+            Store.message=Store.text("代理状态不可用，请重新打开应用","Reopen the app to read proxy status.")
+        }
+        fun send(code: Int, packet: Bundle=Bundle()) {
+            try {
+                remote?.send(Message.obtain(null,code).apply { replyTo=replies; data=packet })
+            } catch (_: RemoteException) { remote=null }
+        }
+
+        fun receive(b: Bundle) {
+            val token=b.getString("token")
+            val changed=Store.core?.ports?.token!=token
+            if (changed || revision!=b.getInt("revision")) Store.clear()
+            revision=b.getInt("revision")
+            if (changed) Store.core=if (token==null) null else Core(Control(
+                b.getInt("api"),token,b.getInt("probe"),checkNotNull(b.getString("password"))))
+            Store.starting=b.getBoolean("starting")
+            Store.stopping=b.getBoolean("stopping")
+            Store.recovering=b.getBoolean("recovering")
+            Store.alwaysOn=b.getBoolean("always")
+            Store.lockdown=b.getBoolean("lockdown")
+            Store.attaching=false
+            b.getString("error")?.let { Store.message=it }
+            Store.stats=Stats(b.getLong("down"),b.getLong("up"),b.getInt("connections"),
+                if (token==null && b.getLong("today")==0L) Store.stats.today else b.getLong("today"),
+                b.getLong("memory"),b.getString("v4","—"),b.getString("v6","—"))
+            Store.trend=b.getLongArray("trend")?.toList()?.chunked(2)?.map { it[0] to it[1] }.orEmpty()
+        }
+    }
+}
