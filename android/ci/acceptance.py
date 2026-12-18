@@ -135,6 +135,10 @@ def wait(predicate, label, timeout=32):
     end=time.time()+timeout
     while time.time()<end:
         nodes=tree()
+        if any(n.get("text") == "Pixel Launcher isn't responding" for n in nodes):
+            print("System launcher stalled during boot, dismissing its dialog")
+            press(next(n for n in nodes if n["text"] == "Wait"))
+            continue
         found=predicate(nodes)
         if found:
             return found
@@ -172,7 +176,7 @@ def enter(index,value):
 def live():
     while not stop.is_set():
         try:
-            value=adb("shell",r"""printf 'GET /live HTTP/1.1\r\nHost: check.example.org\r\nConnection: close\r\n\r\n' | toybox nc -w 4 192.0.2.10 8080""")
+            value=adb("shell",r"""printf 'GET /live HTTP/1.1\r\nHost: check.example.net\r\nConnection: close\r\n\r\n' | toybox nc -w 4 192.0.2.10 8080""")
             assert "online-A" in value, value[:120]
         except BaseException as exc:
             errors.append(str(exc))

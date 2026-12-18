@@ -15,7 +15,7 @@ bash ci/prepare.sh
 ./gradlew --no-daemon --no-configuration-cache test :app:assembleRelease
 ```
 
-Release signing takes place on the main branch after the emulator passes. Download the signed APK from Releases. A normal Debug build uses the production endpoints. Only the emulator fixture variant uses the CI gateways, private certificate and synthetic profiles.
+Release signing takes place only on the main branch. The emulator verifies launch of the signed package before artifact upload. Download the signed APK from Releases. A normal Debug build uses the production endpoints. Only the emulator fixture variant uses the CI gateways, private certificate and synthetic profiles.
 
 ## Runtime
 

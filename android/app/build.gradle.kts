@@ -64,3 +64,10 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20250517")
 }
+
+// Restore exactly the native test inputs that belong to the cached Debug unit test result.
+val inputsDir = layout.buildDirectory.dir("ci-inputs")
+tasks.withType<org.gradle.api.tasks.testing.Test>().matching { it.name == "testDebugUnitTest" }.configureEach {
+    outputs.dir(inputsDir)
+    systemProperty("ruleproxy.ciInputs", inputsDir.get().asFile.absolutePath)
+}

@@ -6,7 +6,7 @@ sudo chmod 666 /dev/kvm
 image='system-images;android-35;google_apis;x86_64'
 sdkmanager --install emulator platform-tools "$image" > "$RUNNER_TEMP/sdk.log"
 echo no | avdmanager create avd --force --name acceptance --package "$image" --device pixel_6
-emulator -avd acceptance -no-window -no-boot-anim -no-snapshot -noaudio -no-metrics -gpu swiftshader -accel on -cores 2 -memory 3072 -camera-back none -camera-front none > "$RUNNER_TEMP/emulator.log" 2>&1 &
+emulator -avd acceptance -no-window -no-boot-anim -no-snapshot -noaudio -no-metrics -gpu swiftshader -accel on -cores 4 -memory 3584 -camera-back none -camera-front none > "$RUNNER_TEMP/emulator.log" 2>&1 &
 pid=$!
 cleanup() {
   tail -20 "$RUNNER_TEMP/emulator.log"
@@ -15,6 +15,7 @@ cleanup() {
 }
 trap cleanup EXIT
 timeout 240 bash -c 'adb wait-for-device; until adb shell getprop sys.boot_completed | grep -q 1; do sleep 2; done' || exit 1
+adb shell cmd package wait-for-handler --timeout 30000 || true
 adb shell input keyevent 82
 adb shell wm size 1080x2400
 adb shell wm density 380
@@ -22,3 +23,28 @@ for scale in window_animation_scale transition_animation_scale animator_duration
 adb shell settings put system screen_off_timeout 1800000
 adb install -r -g app/build/outputs/apk/debug/app-debug.apk
 SSL_CERT_FILE="$RUNNER_TEMP/dav.crt" python3 -u ci/acceptance.py
+# Validate all three generated configurations with the actual shipped Android executable.
+work=/data/local/tmp/ruleproxy-ci
+adb shell mkdir -p "$work"
+unzip -p app/build/outputs/apk/release/app-release-unsigned.apk lib/x86_64/libmihomo.so > "$RUNNER_TEMP/mihomo"
+adb push "$RUNNER_TEMP/mihomo" "$work/mihomo"
+adb shell chmod 700 "$work/mihomo"
+for mode in TPROXY TUN VPN; do
+  adb push "app/build/ci-inputs/$mode.json" "$work/config.yaml"
+  adb shell "$work/mihomo" -t -d "$work" -f "$work/config.yaml"
+  echo "PASS native configuration $mode"
+done
+if [[ "$GITHUB_REF" == "refs/heads/main" && "$GITHUB_EVENT_NAME" != pull_request ]]; then
+  adb install -r RuleProxy-*.apk
+  adb shell am start -W -n org.ruleproxy.android/org.ruleproxy.MainActivity
+  for i in $(seq 1 12); do
+    adb exec-out uiautomator dump /dev/tty > "$RUNNER_TEMP/release.xml"
+    if grep -q 'package="org.ruleproxy.android"' "$RUNNER_TEMP/release.xml" && grep -q 'text="RuleProxy"' "$RUNNER_TEMP/release.xml"; then
+      adb exec-out screencap -p > ci/screens/07-signed-release.png
+      echo "PASS signed distribution APK installed and opened"
+      exit 0
+    fi
+    sleep 1
+  done
+  exit 1
+fi

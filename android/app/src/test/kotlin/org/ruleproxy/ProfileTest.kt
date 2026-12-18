@@ -50,6 +50,23 @@ class ProfileTest {
         }
     }
 
+    @Test fun managedDefaultsAndNativeInputs() {
+        val profile = base.options(null, false, false)
+        for (mode in Mode.entries) {
+            val ports = Ports()
+            val policy = Policy(mode, true, true, setOf("com.android.shell"), listOf(2000), 10321, emptyList())
+            val config = JSONObject(profile.runtime(ports, policy))
+            val dns = config.getJSONObject("dns")
+            assertTrue(dns.getBoolean("enable") && dns.getBoolean("ipv6"))
+            assertTrue(dns.getJSONArray("nameserver").strings().all { it.startsWith("https://") && it.endsWith("#$SELECT") })
+            assertTrue(config.getJSONObject("sniffer").getJSONObject("sniff").keySet().containsAll(listOf("HTTP","TLS","QUIC")))
+            System.getProperty("ruleproxy.ciInputs")?.let { output ->
+                val dir = java.io.File(output).apply { mkdirs() }
+                java.io.File(dir, "${mode.name}.json").writeText(config.toString())
+            }
+        }
+    }
+
     @Test fun rejectReservedAndUnsupported() {
         for (broken in listOf(fixture.replace("name: A","name: $PROBE"),fixture.replace("\"version\": 1","\"version\": 7"))) {
             assertThrows(Exception::class.java) { Profile.decode(broken) }
