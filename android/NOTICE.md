@@ -1,0 +1,18 @@
+# RuleProxy Android
+
+Copyright 2026, AsteriskMETA contributors. Changes copyright 2026 RuleProxy contributors. SPDX-License-Identifier: GPL-3.0.
+
+Derived from [AsteriskMETA v1.3.5](https://github.com/Asterisk4Magisk/AsteriskMETA/tree/158b2e22ea4fb60cd4f0f6b0ccc4ce21e4ba597b). Native Gradle tasks, JNI bridge and patches, VPN defaults, private network policy, and routing configuration were retained or adapted. The UI, WebDAV client, lifecycle and measurement code were rewritten. The original submodule revisions are pinned in Git. The application packages [Mihomo v1.19.35](https://github.com/MetaCubeX/mihomo/tree/v1.19.35), [asteriskd](https://github.com/Asterisk4Magisk/asteriskd/tree/a4452547dbd166c9a988001f1543902ddcad1c91), [HEV](https://github.com/heiher/hev-socks5-tunnel/tree/74a76b9eca60f34b72f333f8664d353a0c9adf20), [SnakeYAML Engine](https://bitbucket.org/snakeyaml/snakeyaml-engine), AndroidX, Kotlin and [Meta rules data](https://github.com/MetaCubeX/meta-rules-dat). The following credits are reproduced from upstream and include historical dependencies.
+
+
+
+- [@MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo)
+- [@meow-rs/meow-rs](https://github.com/meow-rs/meow-rs)
+- [@MetaCubeX/ClashMetaForAndroid](https://github.com/MetaCubeX/ClashMetaForAndroid)
+- [@Asterisk4Magisk/AndroidLibClashLite](https://github.com/Asterisk4Magisk/AndroidLibClashLite)
+- [@heiher/hev-socks5-tunnel](https://github.com/heiher/hev-socks5-tunnel)
+- [@topjohnwu/libsu](https://github.com/topjohnwu/libsu)
+- [@android/material3](https://developer.android.com/develop/ui/compose/designsystems/material3)
+- [@MetaCubeX/meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat)
+- [@mayaxcn/china-ip-list](https://github.com/mayaxcn/china-ip-list)
+- [@xchacha20-poly1305/husi](https://github.com/xchacha20-poly1305/husi)

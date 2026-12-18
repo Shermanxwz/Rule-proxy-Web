@@ -1,0 +1,68 @@
+name: Android
+on:
+  push:
+    paths: &mobile
+      - android/**
+      - sync/**
+      - .github/workflows/android.yml
+      - .gitmodules
+  pull_request:
+    paths: *mobile
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 36
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '26'
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: ${{ github.event_name == 'pull_request' }}
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: ''
+          accept-android-sdk-licenses: false
+      - name: Pin SDK, NDK and platform
+        run: |
+          set -euo pipefail
+          sdkmanager --install 'platforms;android-37' 'platforms;android-37.2' 'build-tools;37.0.0' 'ndk;30.0.16248370'
+      - name: Verify bundled runtime and GEO digests
+        run: bash ci/prepare.sh
+      - name: Kotlin tests and Release APK
+        run: ./gradlew --no-daemon --no-configuration-cache --max-workers=3 test :app:assembleRelease :app:assembleDebug
+      - name: Check native alignment
+        run: bash ci/verify.sh app/build/outputs/apk/release/app-release-unsigned.apk
+      - name: Sign and verify
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          SIGNING_IDENTITY: ${{ secrets.RULEPROXY_SIGNING_IDENTITY }}
+        run: bash ci/sign.sh
+      - uses: actions/upload-artifact@v7
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        with:
+          name: signed-android
+          path: android/RuleProxy-*.apk*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: android-results
+          path: |
+            android/app/build/test-results/
+            android/app/build/reports/
+            android/ci/screens/
