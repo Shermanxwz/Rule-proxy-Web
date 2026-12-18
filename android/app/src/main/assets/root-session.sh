@@ -97,9 +97,9 @@ done
 if [ -n "$listener" ]; then
     wait "$pid"
     result=$?
-    if [ "$(awk '/^PPid:/{print $2}' /proc/"$listener"/status 2>/dev/null)" = "$$" ]; then
-        kill -TERM "$listener" 2>/dev/null
-    fi
+    # Ask the console to close the pipe. Signalling a shell job can also
+    # interrupt mksh itself before it has acknowledged route cleanup.
+    echo RP_CHILD_EXIT
     wait "$listener" 2>/dev/null
 elif same_owner "$pid"; then
     "$daemon" shutdown >/dev/null 2>&1

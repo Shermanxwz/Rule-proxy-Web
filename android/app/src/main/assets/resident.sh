@@ -166,27 +166,26 @@ publish() {
     # before replacing the single pointer used on the next launch.
     mkdir "$slot" || fail RP_FILES
     (
-        set -e
-        cd "$slot"
-        cp "$src/manager.sh" manager.sh
-        printf '%s  manager.sh\n' "$6" | sha256sum -c - >/dev/null
+        # This subshell is the left side of ||, where errexit alone cannot
+        # reliably stop a partially staged publication.
+        cd "$slot" || exit 1
+        cp "$src/manager.sh" manager.sh || exit 1
+        printf '%s  manager.sh\n' "$6" | sha256sum -c - >/dev/null || exit 1
         for binary in asteriskd mihomo; do
-            cp "$libs/lib$binary.so" "$binary"
-            chmod 700 "$binary"
+            cp "$libs/lib$binary.so" "$binary" && chmod 700 "$binary" || exit 1
         done
         for item in uid apps mode daemon.json config.yaml control; do
             [ -f "$src/$item" ] && [ ! -L "$src/$item" ] || exit 1
-            cp "$src/$item" "$item"
-            chmod 600 "$item"
+            cp "$src/$item" "$item" && chmod 600 "$item" || exit 1
         done
         for item in geoip.dat geosite.dat country.mmdb GeoLite2-ASN.mmdb; do
             [ -f "$7/$item" ] && [ ! -L "$7/$item" ] || exit 1
-            cp "$7/$item" "$item"
+            cp "$7/$item" "$item" || exit 1
         done
-        grep -qxE 'TUN|TPROXY' mode
+        grep -qxE 'TUN|TPROXY' mode || exit 1
         sha256sum config.yaml daemon.json control uid apps mode asteriskd mihomo \
-            geoip.dat geosite.dat country.mmdb GeoLite2-ASN.mmdb > checksums
-        chmod 700 manager.sh
+            geoip.dat geosite.dat country.mmdb GeoLite2-ASN.mmdb > checksums || exit 1
+        chmod 700 manager.sh || exit 1
         mv -f manager.sh "$base/manager.sh"
     ) || { rm -rf "$slot"; fail RP_FILES; }
     if [ "$boot" = no ]; then

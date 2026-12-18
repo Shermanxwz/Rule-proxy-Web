@@ -39,7 +39,7 @@ def snapshot():
     return result
 
 
-def check_engine(mode, fixture=None):
+def check_engine(mode, fixture=None, crash=False):
     fixture = fixture or mode
     cfg = json.loads((FILES / (fixture + ".json")).read_text())
     for node in cfg["proxies"]:
@@ -84,8 +84,16 @@ def check_engine(mode, fixture=None):
         # Drop to the selected application's UID for the actual traffic probe.
         reply = shell(shlex.join(["su","2000,3003","sh","-c",request]))
         assert "online-A" in reply and traffic[-1][0]==18880,mode
+        if crash:
+            child=int(snap["corePid"])
+            assert child>1 and shell(f"readlink /proc/{child}/exe")==BASE+"/active/mihomo"
+            shell(f"kill -KILL {child}")
+            end=time.monotonic()+25
+            while "RP_CHILD_EXIT" not in status and time.monotonic()<end and process.poll() is None:
+                time.sleep(.2)
+            assert "RP_CHILD_EXIT" in status,status[:8]
     finally:
-        if process.poll() is None:
+        if process.poll() is None and not crash:
             process.stdin.write("stop\n")
             process.stdin.flush()
         process.stdin.close()
@@ -94,13 +102,14 @@ def check_engine(mode, fixture=None):
         for line in status:
             if '"level":"error"' in line or "level=error" in line or "failed" in line:
                 print(line[:500])
-    assert "RP_EXIT" in status and process.returncode==0,status[:5]
+    assert "RP_EXIT" in status and (process.returncode!=0 if crash else process.returncode==0),status[:8]
     assert not shell("pidof asteriskd mihomo || true")
     assert not shell(f"ls {BASE}/active/*.yaml {BASE}/active/daemon.json /sys/class/net/rp0 2>/dev/null || true")
     after = snapshot()
     for key, rules in before.items():
         assert rules==after[key],(key,set(after[key])^set(rules))
-    print("PASS", mode, fixture, "selected UID traffic, supervisor shutdown, private files, firewall and policy routes restored")
+    print("PASS", mode, fixture, "core crash" if crash else "explicit stop",
+          "selected UID traffic, supervisor shutdown, private files, firewall and policy routes restored")
 
 
 def main():
@@ -124,6 +133,7 @@ def main():
             for mode in ("TPROXY","TUN"):
                 check_engine(mode)
             check_engine("TPROXY","FAKE")
+            check_engine("TPROXY",crash=True)
             from resident import test_resident
             test_resident(adb,shell,snapshot,traffic)
         finally:

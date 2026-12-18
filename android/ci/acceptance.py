@@ -233,7 +233,7 @@ def marker():
     return adb("shell",f"run-as {PKG} sh -c 'if test -f no_backup/vpn-session; then echo yes; else echo no; fi'")=="yes"
 
 
-def reboot():
+def reboot(pin=None):
     assert os.environ.get("GITHUB_ACTIONS")=="true" and adb("shell","getprop","ro.kernel.qemu")=="1"
     count=int(adb("shell","settings","get","global","boot_count"))
     adb("reboot")
@@ -244,6 +244,21 @@ def reboot():
             if (adb("shell","getprop","sys.boot_completed")=="1"
                     and int(adb("shell","settings","get","global","boot_count"))>count):
                 adb("shell","input","keyevent","KEYCODE_WAKEUP")
+                if pin is not None:
+                    events_since(0,"Deferred until unlock",40)
+                    assert "RUNNING_LOCKED" in adb("shell","dumpsys","user")
+                    assert not child_core() and not process(PKG+":vpn")
+                    assert "isForeground=true" not in adb("shell","dumpsys","activity","services",PKG)
+                    print("PASS locked boot defers profile access and starts no tunnel until first unlock")
+                    adb("shell","input","swipe",540,1750,540,180,350)
+                    time.sleep(2)
+                    adb("shell","input","text",pin)
+                    adb("shell","input","keyevent","KEYCODE_ENTER")
+                    end_unlock=time.monotonic()+40
+                    while "RUNNING_UNLOCKED" not in adb("shell","dumpsys","user"):
+                        if time.monotonic()>=end_unlock:
+                            raise AssertionError("AOSP test profile did not unlock")
+                        time.sleep(1)
                 adb("shell","wm","dismiss-keyguard")
                 assert adb("shell","id","-u")=="2000"
                 return
@@ -545,8 +560,14 @@ def test_resume():
     assert [(x.tag,x.get("name"),x.get("value")) for x in flags]==[("boolean","enabled","true")]
     print("PASS device-protected startup manifest contains the opt-in flag only")
     adb("shell","input","keyevent","HOME")
-    reboot()
+    assert os.environ.get("GITHUB_ACTIONS")=="true" and adb("shell","getprop","ro.kernel.qemu")=="1"
+    # A synthetic lock on this disposable VM exercises the real locked boot
+    # broadcast. Never set a device credential outside the hosted emulator.
+    pin="5832"
+    adb("shell","locksettings","set-pin",pin)
+    reboot(pin)
     background_tunnel("actual reboot")
+    adb("shell","locksettings","clear","--old",pin)
     screenshot("10-boot-background")
     prior=process(PKG+":vpn")
     assert prior

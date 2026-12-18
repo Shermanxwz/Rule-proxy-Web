@@ -109,6 +109,7 @@ internal class RootSession(private val app: RootService) {
                 when (val line = input.readLine() ?: break) {
                     "RP_AUTH", "RP_FILES", "RP_BUSY", "RP_CONFLICT", "RP_READY" -> stage = line
                     "RP_SPAWN" -> { launched = true; stage = line }
+                    "RP_CHILD_EXIT" -> runCatching { p.outputStream.close() }
                     "RP_EXIT" -> exited = true
                     "RP_LOG" -> { log = input.readText().takeLast(16000); break }
                 }
