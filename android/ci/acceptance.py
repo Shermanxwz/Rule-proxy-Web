@@ -27,6 +27,7 @@ events = []
 traffic = []
 snap = {}
 errors = []
+fault = None
 stop = threading.Event()
 
 
@@ -54,12 +55,22 @@ class Handler(BaseHTTPRequestHandler):
         assert self.headers.get("Authorization") == "Basic " + base64.b64encode(b"ci:fixture").decode()
         events.append((self.command, self.path))
 
+    def do_PROPFIND(self):
+        assert self.path == "/" and self.headers["Depth"]=="0"
+        assert self.headers["Authorization"] == "Basic " + base64.b64encode(b"ci:fixture").decode()
+        events.append((self.command,self.path))
+        self.reply(207,b'<D:multistatus xmlns:D="DAV:"/>')
+
     def do_PUT(self):
         self.check()
         old = dav.get(self.path, b"")
         assert self.headers.get("If-Match" if old else "If-None-Match") == (tag(old) if old else "*")
         data = self.rfile.read(int(self.headers["Content-Length"]))
         json.loads(data)
+        if fault=="conflict":
+            return self.reply(412)
+        if fault=="corrupt":
+            data=data.rstrip()+b"!"
         # Deliberately reproduce a storage provider that leaves the old tail in place.
         dav[self.path] = data + old[len(data):]
         self.reply(204)
@@ -107,6 +118,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.server.server_port != 18443:
             return self.proxy()
         self.check()
+        if fault=="unauthorized":
+            return self.reply(401)
         if self.path not in dav:
             return self.reply(404)
         data=dav[self.path]
@@ -160,7 +173,7 @@ def wait(predicate, label, timeout=32):
 def find(label, index=0):
     def match(nodes):
         choices=[n for n in nodes if n["text"]==label or n["content-desc"]==label]
-        return choices[index] if len(choices)>index else None
+        return choices[index] if choices and -len(choices)<=index<len(choices) else None
     return wait(match,label)
 
 
@@ -211,17 +224,30 @@ def live():
 
 
 def accept(m):
+    global fault
     assert adb("shell","id","-u")=="2000"
     adb("shell","am","start","-W","-n",PKG+"/org.ruleproxy.MainActivity")
+    find("导入配置")
+    assert snap["ui"].count("导入配置")==1
+    screenshot("00-home")
     tap("设置")
     find("TPROXY ROOT")
+    find("全部应用 · 全局")
+    find("尚未选择")
     assert not any(any(s in value for s in ["Logcat","BPF","黑名单","覆写脚本","广播控制","UID:","强调色","搜索"]) for value in snap["ui"])
     screenshot("01-settings")
     tap("VPN Service")
-    tap("分应用代理")
+    tap("选择应用")
     enter(0,"com.android.shell")
     tap("Shell")
+    find("已选 1 项")
     screenshot("02-selected")
+    tap("全部应用 · 全局")
+    find("所有应用按配置规则分流，直连规则仍有效。")
+    assert "搜索名称或包名" not in snap["ui"]
+    screenshot("02-all")
+    tap("选中应用")
+    find("已选 1 项")
     tap("‹  返回")
     find("1 项")
     tap("配置")
@@ -232,10 +258,27 @@ def accept(m):
     tap("保存设置")
     find("已保存")
     find("清除")
-    for name in ("同步当前节点","同步 DNS"):
-        node=find(name)
-        y1,y2=list(map(int,re.findall(r'\d+',node["bounds"])))[1::2]
-        adb("shell","input","tap",930,(y1+y2)//2)
+    before=len(events)
+    original=dav.pop("/ruleproxy.json")
+    tap("测试连接")
+    find("连接成功 · 目录中暂无配置")
+    assert events[before:]==[("GET","/ruleproxy.json"),("PROPFIND","/")]
+    tap("拉取")
+    tap("确认")
+    find("目录中没有 ruleproxy.json，请先从另一端上传")
+    screenshot("03-missing")
+    dav["/ruleproxy.json"]=original
+    fault="unauthorized"
+    tap("测试连接")
+    find("WebDAV 401 · 请检查用户名和应用密码")
+    fault=None
+    tap("测试连接")
+    find("连接成功 · 云端配置有效")
+    assert all(method!="PUT" for method,path in events[before:])
+    print("PASS read-only DAV probe, empty directory, missing profile and HTTP 401")
+    enabled_switches=[n for n in tree() if n["checkable"]=="true" and n["checked"]=="true"]
+    assert len(enabled_switches)>=2,"new accounts must sync both optional fields"
+    print("PASS fresh WebDAV account enables selection and DNS")
     tap("拉取")
     tap("确认")
     find("已拉取并验证")
@@ -321,6 +364,35 @@ def accept(m):
     find("B")
     tap("配置")
     tap("WebDAV",-1)
+    original=dav["/ruleproxy.json"]
+    for fault,expected in [("conflict","WebDAV 412 · 云端已变更，请重新拉取或合并"),
+                           ("corrupt","云端回读不一致，请检查存储服务后重试")]:
+        tap("上传")
+        tap("确认")
+        find(expected)
+        if fault=="conflict":
+            assert dav["/ruleproxy.json"]==original
+        dav["/ruleproxy.json"]=original
+    fault=None
+    print("PASS WebDAV conflict and mismatched read-back")
+    # The two devices deliberately disagree on both fields. Switches take effect
+    # without saving the account again. Every combination uses the on-device UI.
+    alternate=json.loads(original)
+    alternate["yaml"]=alternate["yaml"].replace("1.1.1.1","8.8.8.8")
+    assert alternate["selected"]=="A" and "8.8.8.8" in alternate["yaml"]
+    for field,selection,dns in [("同步当前节点",False,True),("同步源 DNS",False,False),
+                                ("同步当前节点",True,False),("同步源 DNS",True,True)]:
+        dav["/ruleproxy.json"]=json.dumps(alternate).encode().ljust(len(original))
+        tap(field)
+        tap("上传")
+        tap("确认")
+        find("已上传并回读验证")
+        synced=json.loads(dav["/ruleproxy.json"])
+        assert synced["selected"]==("B" if selection else "A")
+        assert yaml.safe_load(synced["yaml"])["dns"]["nameserver"]==[
+            "https://1.1.1.1/dns-query" if dns else "https://8.8.8.8/dns-query"]
+        print("PASS Android DAV scope",selection,dns)
+    dav["/ruleproxy.json"]=original
     tap("上传")
     tap("确认")
     find("已上传并回读验证")
@@ -330,6 +402,22 @@ def accept(m):
     assert m.compiled.selected_node=="B" and m.node_order==["B","A"]
     assert yaml.safe_load(m.source)["rules"][0].endswith(",DIRECT")
     assert yaml.safe_load(m.source)["dns"]["nameserver"]==["https://1.1.1.1/dns-query"]
+    tap("‹  返回")
+    tap("设置")
+    tap("全部应用 · 全局")
+    tap("首页")
+    find("全局 · 全部应用")
+    tap("启动")
+    find("停止")
+    screenshot("08-all-vpn")
+    response=adb("shell",r"""printf 'GET /live HTTP/1.1\r\nHost: check.example.net\r\nConnection: close\r\n\r\n' | toybox nc -w 4 192.0.2.10 8080""")
+    assert "wrong-node" in response  # B is now the active node.
+    tap("停止")
+    find("启动")
+    tap("设置")
+    tap("选中应用")
+    find("1 项")
+    print("PASS all-app VPN data plane, selection restored")
     print("PASS desktop → Android → desktop, selected UID VPN, stable A during B probes, verified WebDAV",len(online),"live requests")
 
 

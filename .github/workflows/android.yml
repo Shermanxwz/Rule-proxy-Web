@@ -17,7 +17,7 @@ concurrency:
 jobs:
   android:
     runs-on: ubuntu-24.04
-    timeout-minutes: 36
+    timeout-minutes: 44
     defaults:
       run:
         working-directory: android
@@ -59,7 +59,7 @@ jobs:
           SIGNING_IDENTITY: ${{ secrets.RULEPROXY_SIGNING_IDENTITY }}
         run: bash ci/sign.sh
       - name: Android 35 VPN, UI, isolation and desktop WebDAV round trip
-        timeout-minutes: 14
+        timeout-minutes: 22
         run: bash ci/emulator.sh
       - name: Inspect packaged release and exclude all test trust material
         if: always() && hashFiles('android/app/build/outputs/apk/release/app-release-unsigned.apk') != ''

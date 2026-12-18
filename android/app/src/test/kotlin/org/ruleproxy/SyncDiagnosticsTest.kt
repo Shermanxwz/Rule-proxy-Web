@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: GPL-3.0
+package org.ruleproxy
+
+import java.net.UnknownHostException
+import java.net.SocketTimeoutException
+import javax.net.ssl.SSLHandshakeException
+import org.junit.Assert.*
+import org.junit.Test
+
+class SyncDiagnosticsTest {
+    @Test fun requireCollectionAndSeparateCredentials() {
+        val directory="https://example.org/private/"
+        Dav(directory,"fixture","secret")
+        for (url in listOf("invalid", "http://example.org", "https://user@example.org",
+            "${directory}ruleproxy.json", "${directory}?query", "${directory}#fragment", "https://example.org\\path")) {
+            assertThrows(UserError::class.java) { Dav(url,"fixture","secret") }
+        }
+        for ((name,pass) in listOf("u:s" to "secret", " " to "secret", "user" to "")) {
+            assertThrows(UserError::class.java) { Dav(directory,name,pass) }
+        }
+    }
+
+    @Test fun statusNeverReflectsCredentialsOrRawException() {
+        for (code in listOf(301,401,403,404,405,409,412,413,423,429,500,501,507)) {
+            assertTrue(davHttpError(code).zh.contains("$code"))
+            assertTrue(davHttpError(code).en.contains("$code"))
+        }
+        for (cause in listOf(UnknownHostException("private"),SocketTimeoutException("private"),
+            SSLHandshakeException("private"),IllegalArgumentException("private"),IllegalStateException(CONFLICT))) {
+            val error=assertThrows(UserError::class.java) { davOperation { throw cause } }
+            assertFalse(error.message!!.contains("private"))
+        }
+        assertTrue(davHttpError(401).zh.contains("密码"))
+        assertTrue(davHttpError(403).zh.contains("权限"))
+        assertTrue(davHttpError(412).zh.contains("变更"))
+    }
+
+    @Test fun newAccountDefaultsDoNotResetExistingChoices() {
+        val flags=setOf("ipv6","prefer")
+        assertEquals(flags+"dns"+"selection",initialOptions(flags,false))
+        assertEquals(flags,initialOptions(flags,true))
+        assertEquals(flags+"selection",initialOptions(flags+"selection",true))
+        assertEquals(flags+"dns",initialOptions(flags+"dns",true))
+    }
+
+    @Test fun optionalFieldsAreIndependentOnPullPushAndMerge() {
+        val raw=javaClass.getResourceAsStream("/profile.json")!!.bufferedReader().readText()
+        val cloud=Profile.decode(raw)
+        val local=Profile.decode(raw.replace("1.1.1.1","8.8.8.8")).copy(selected="B")
+        for (dns in listOf(false,true)) for (selection in listOf(false,true)) {
+            val upload=local.options(cloud,dns,selection)
+            val pull=cloud.options(local,dns,selection)
+            assertEquals(if (selection) "B" else "A",upload.selected)
+            assertEquals(if (selection) "A" else "B",pull.selected)
+            assertEquals((if (dns) local else cloud).source["dns"],upload.source["dns"])
+            assertEquals((if (dns) cloud else local).source["dns"],pull.source["dns"])
+            val merged=Profile.merge(cloud,upload,cloud)
+            assertEquals(upload,merged)
+            val fresh=local.options(null,dns,selection)
+            assertEquals(selection,fresh.json().has("selected"))
+            assertEquals(dns,"dns" in fresh.source)
+        }
+    }
+
+    @Test fun allAppsAndSelectedHaveDistinctRules() {
+        val data=Profile.decode(javaClass.getResourceAsStream("/profile.json")!!.bufferedReader().readText())
+        for (mode in listOf(Mode.TPROXY,Mode.TUN)) {
+            val ports=Ports()
+            val selected=Policy(mode,true,false,setOf("org.example"),listOf(10010),10011,emptyList())
+            val all=selected.copy(apps=null,uids=emptyList())
+            for (policy in listOf(selected,all)) {
+                val runtime=data.runtime(ports,policy)
+                assertEquals("rule",runtime["mode"])
+                val appPolicy=daemonConfig("/test",policy,ports,emptyMap<Any,Any>())
+                    .getJSONObject("network").getJSONObject("appPolicy")
+                if (mode==Mode.TPROXY) {
+                    assertEquals(if(policy.apps==null) "global" else "whitelist",appPolicy.getString("mode"))
+                    assertEquals(policy.uids.size,appPolicy.getJSONArray("uids").length())
+                    assertEquals(selected.self,appPolicy.getJSONArray("bypassUids").getInt(0))
+                } else {
+                    val tun=runtime.entriesFor("listeners").single { it["type"]=="tun" }
+                    assertEquals(policy.apps!=null,tun.containsKey("include-uid"))
+                    assertEquals(listOf(policy.self),tun["exclude-uid"])
+                }
+            }
+        }
+    }
+}

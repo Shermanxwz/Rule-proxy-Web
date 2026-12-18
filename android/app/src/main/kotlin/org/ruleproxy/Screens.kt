@@ -13,6 +13,13 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -20,6 +27,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
@@ -41,7 +51,7 @@ internal fun Profiles(navigate:(Int)->Unit) {
                     if (count<0) break
                     n+=count
                 }
-                require(n<buffer.size)
+                if(n>=buffer.size) throw UserError("配置文件超过 2 MiB","Profile exceeds 2 MiB")
                 buffer.decodeToString(endIndex=n,throwOnInvalidSequence=true)
             }
             Store.add(name,raw)
@@ -57,8 +67,8 @@ internal fun Profiles(navigate:(Int)->Unit) {
         Panel {
             Line(text("导入本地 YAML","Open local YAML"),enabled=Store.idle) { picker.launch(arrayOf("*/*")) }
             OutlinedTextField(url,{ url=it },label={ Text(text("订阅链接","Subscription URL")) },
-                modifier=Modifier.fillMaxWidth(),singleLine=true,visualTransformation=PasswordVisualTransformation())
-            Button({ Store.fetch(url.trim()); url="" },enabled=Store.idle && url.isNotBlank()) {
+                modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(12.dp),singleLine=true,visualTransformation=PasswordVisualTransformation())
+            Button({ Store.fetch(url.trim()) },enabled=Store.idle && !Store.working && url.isNotBlank()) {
                 Text(text("导入订阅","Import subscription"))
             }
         }
@@ -70,54 +80,127 @@ internal fun Profiles(navigate:(Int)->Unit) {
 @Composable
 private fun Toggle(key: String, label: String, enabled: Boolean=true) {
     val checked=key in Store.options
-    Row(Modifier.fillMaxWidth().heightIn(min=44.dp),verticalAlignment=Alignment.CenterVertically) {
-        Text(label,Modifier.weight(1f),fontSize=15.sp)
-        Switch(checked,{ Store.options=if (it) Store.options+key else Store.options-key; Store.savePrefs() },enabled=enabled)
+    Row(Modifier.fillMaxWidth().heightIn(min=48.dp).toggleable(checked,enabled,role=Role.Switch) {
+        Store.options=if(it) Store.options+key else Store.options-key
+        Store.savePrefs()
+    },verticalAlignment=Alignment.CenterVertically) {
+        Text(label,Modifier.weight(1f),fontSize=15.sp,color=if (enabled) MaterialTheme.colorScheme.onSurface else muted)
+        Switch(checked,null,enabled=enabled,colors=SwitchDefaults.colors(
+            uncheckedTrackColor=MaterialTheme.colorScheme.surfaceVariant,
+            uncheckedThumbColor=muted,uncheckedBorderColor=MaterialTheme.colorScheme.outlineVariant))
     }
 }
 
 @Composable
 internal fun DAV() {
-    var url by remember { mutableStateOf(Store.pref("url")) }
-    var user by remember { mutableStateOf(Store.pref("user")) }
-    var pass by remember { mutableStateOf(Store.pref("pass")) }
+    val revision=Store.accountRevision
+    val saved=remember(revision) { Store.pref("url").isNotEmpty() }
+    var editing by remember(revision) { mutableStateOf(!saved) }
     var confirm by remember { mutableStateOf("") }
-    val saved=remember(url,user,pass,Store.accountRevision) {
-        url.isNotEmpty() && url.trim()==Store.pref("url") && user==Store.pref("user") && pass==Store.pref("pass")
-    }
-    Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=gap) {
+    val ready=saved && !editing && !Store.working
+    val focus=LocalFocusManager.current
+    val scroll=rememberScrollState()
+    LaunchedEffect(revision) { scroll.scrollTo(0) }
+    Column(Modifier.verticalScroll(scroll),verticalArrangement=gap) {
         Panel {
-            Text(text("私有 HTTPS 目录 · 配置含明文节点凭据","Private HTTPS folder · includes plaintext proxy secrets"),
-                fontSize=12.sp,color=muted)
-            OutlinedTextField(url,{ url=it },label={ Text("HTTPS") },singleLine=true,modifier=Modifier.fillMaxWidth())
-            OutlinedTextField(user,{ user=it },label={ Text(text("用户名","Username")) },singleLine=true,modifier=Modifier.fillMaxWidth())
-            OutlinedTextField(pass,{ pass=it },label={ Text(text("应用密码","Password")) },singleLine=true,
-                visualTransformation=PasswordVisualTransformation(),modifier=Modifier.fillMaxWidth())
-            Row(verticalAlignment=Alignment.CenterVertically) {
-                Button({ Store.task { Store.saveDav(url.trim(),user,pass) } },enabled=!Store.working) { Text(text("保存设置","Save")) }
-                if (saved) TextButton({ Store.forget(); url=""; user=""; pass="" },enabled=!Store.working) { Text(text("清除","Forget")) }
+            if (editing) {
+                var url by remember { mutableStateOf(Store.pref("url")) }
+                var user by remember { mutableStateOf(Store.pref("user")) }
+                var pass by remember { mutableStateOf(Store.pref("pass")) }
+                Section(text("连接设置","Connection"))
+                Text(text("填写已有的私有 HTTPS 目录。配置含明文节点凭据。","Use a private HTTPS folder. Profiles contain plaintext proxy credentials."),
+                    lineHeight=18.sp,fontSize=12.sp,color=muted)
+                val shape=RoundedCornerShape(12.dp)
+                OutlinedTextField(url,{ url=it },label={ Text(text("HTTPS 目录","HTTPS folder")) },singleLine=true,
+                    enabled=!Store.working,modifier=Modifier.fillMaxWidth(),shape=shape,
+                    keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Uri))
+                OutlinedTextField(user,{ user=it },label={ Text(text("用户名","Username")) },singleLine=true,
+                    enabled=!Store.working,modifier=Modifier.fillMaxWidth(),shape=shape)
+                OutlinedTextField(pass,{ pass=it },label={ Text(text("应用密码","App password")) },singleLine=true,
+                    enabled=!Store.working,visualTransformation=PasswordVisualTransformation(),modifier=Modifier.fillMaxWidth(),shape=shape,
+                    keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password))
+                Row(verticalAlignment=Alignment.CenterVertically) {
+                    Button({
+                        focus.clearFocus()
+                        Store.task { Store.saveDav(url.trim(),user.trim(),pass) }
+                    },enabled=!Store.working) { Text(text("保存设置","Save")) }
+                    if (saved) TextButton({ editing=false; Store.message="" },enabled=!Store.working) { Text(text("取消","Cancel")) }
+                }
+            } else {
+                Row(verticalAlignment=Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Section(text("私有目录","Private folder"))
+                        Text(Store.status.ifBlank { text("已保存","Saved") },fontSize=15.sp,lineHeight=22.sp,fontWeight=FontWeight.SemiBold)
+                    }
+                    TextButton({ editing=true; Store.message="" },enabled=ready) { Text(text("编辑","Edit")) }
+                }
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween) {
+                    OutlinedButton({ Store.sync("check") },enabled=ready) { Text(text("测试连接","Test connection")) }
+                    TextButton({ confirm="forget" },enabled=ready) { Text(text("清除","Forget"),color=MaterialTheme.colorScheme.error) }
+                }
             }
         }
-        Panel {
-            Text(Store.status.ifBlank { text("同步范围","Sync options") },color=accent,fontSize=13.sp)
-            Toggle("selection",text("同步当前节点","Sync current node"),!Store.working)
-            Toggle("dns",text("同步 DNS","Sync DNS"),!Store.working)
-            Row(horizontalArrangement=Arrangement.spacedBy(4.dp)) {
-                Button({ Store.sync("merge") },enabled=saved && Store.idle && !Store.working) { Text(text("智能合并","Merge")) }
-                TextButton({ confirm="pull" },enabled=saved && Store.idle && !Store.working) { Text(text("拉取","Pull")) }
-                TextButton({ confirm="push" },enabled=saved && Store.profile!=null && !Store.working) { Text(text("上传","Push")) }
+        if (!editing) {
+            Panel {
+                Section(text("配置同步","Profile sync"))
+                Text(text("始终同步节点、代理组、规则和排序。关闭下方选项可保留各设备自己的设置。","Nodes, groups, rules and order always sync. Turn off either option to keep its local value."),color=muted,fontSize=13.sp,lineHeight=19.sp)
+                Toggle("selection",text("同步当前节点","Sync current node"),ready)
+                Toggle("dns",text("同步源 DNS","Sync profile DNS"),ready)
+                if (!Store.idle || Store.profile==null) Text(
+                    if (!Store.idle) text("停止代理后可拉取或合并。","Stop before pulling or merging.")
+                    else text("本机还没有配置，可先拉取。导入配置后才能上传。","Pull a profile or import one before uploading."),
+                    fontSize=13.sp,lineHeight=19.sp,color=muted)
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                    Button({ Store.sync("merge") },modifier=Modifier.weight(1.35f),contentPadding=PaddingValues(horizontal=4.dp),
+                        enabled=ready && Store.idle) { Text(text("智能合并","Merge")) }
+                    OutlinedButton({ confirm="pull" },modifier=Modifier.weight(1f),contentPadding=PaddingValues(horizontal=4.dp),
+                        enabled=ready && Store.idle) { Text(text("拉取","Pull")) }
+                    OutlinedButton({ confirm="push" },modifier=Modifier.weight(1f),contentPadding=PaddingValues(horizontal=4.dp),
+                        enabled=ready && Store.profile!=null) { Text(text("上传","Push")) }
+                }
             }
-            HorizontalDivider()
-            Line(text("备份选中应用","Back up apps"),enabled=saved && !Store.working) { confirm="backup" }
-            Line(text("恢复选中应用","Restore apps"),enabled=saved && Store.idle && !Store.working) { confirm="restore" }
+            Panel {
+                Section(text("应用名单 · 仅 Android","App list · Android only"))
+                Line(text("备份选中应用","Back up apps"),enabled=ready) { confirm="backup" }
+                Line(text("恢复选中应用","Restore apps"),enabled=ready && Store.idle) { confirm="restore" }
+            }
+        } else if (!saved) {
+            Text(text("保存后可测试连接、同步配置和备份应用名单。","Save to test, sync profiles or back up app selections."),
+                color=muted,fontSize=13.sp,lineHeight=19.sp,modifier=Modifier.padding(horizontal=8.dp))
         }
         Spacer(Modifier.height(12.dp))
     }
     if (confirm!="") AlertDialog(onDismissRequest={confirm=""},title={
-        val cloud=confirm=="push" || confirm=="backup"
-        Text(if (cloud) text("覆盖云端数据？","Replace remote data?") else text("替换本机数据？","Replace local data?"))
-    },confirmButton={ TextButton({ Store.sync(confirm); confirm="" }) { Text(text("确认","Confirm")) } },
-        dismissButton={ TextButton({confirm=""}) {Text(text("取消","Cancel"))} })
+        Text(when (confirm) {
+            "forget" -> text("清除本机 WebDAV 设置？","Forget WebDAV on this device?")
+            "push" -> text("用本机配置覆盖云端？","Replace the cloud profile?")
+            "pull" -> if (Store.profile==null) text("拉取云端配置？","Pull the cloud profile?") else text("用云端配置替换当前配置？","Replace the active profile?")
+            "backup" -> text("覆盖云端应用名单？","Replace the saved app list?")
+            else -> text("替换本机已选应用？","Replace selected apps on this device?")
+        })
+    },confirmButton={ TextButton({
+        if (confirm=="forget") Store.forget() else Store.sync(confirm)
+        confirm=""
+    }) { Text(text("确认","Confirm")) } },dismissButton={ TextButton({confirm=""}) {Text(text("取消","Cancel"))} })
+}
+
+@Composable
+private fun Section(title: String) {
+    Text(title,color=accent,fontSize=13.sp,lineHeight=20.sp,fontWeight=FontWeight.SemiBold)
+}
+
+@Composable
+private fun ScopeChoice() {
+    Segment(listOf(text("选中应用","Selected apps"),text("全部应用 · 全局","All apps")),
+        if (Store.all) 1 else 0, Store.idle && !Store.working) {
+        Store.all=it==1
+        Store.savePrefs()
+        Store.message=""
+    }
+    if (Store.all || !Store.idle) Text(when {
+        !Store.idle -> text("停止代理后可更改引擎和接管范围。","Stop the proxy to change engine or app scope.")
+        else -> text("所有应用按配置规则分流，直连规则仍有效。","Profile rules apply to all apps, including direct routes.")
+    },color=muted,fontSize=13.sp,lineHeight=19.sp,modifier=Modifier.padding(vertical=3.dp))
 }
 
 @Composable
@@ -126,9 +209,19 @@ internal fun Settings(navigate:(Int)->Unit) {
     val idle=Store.idle
     Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=gap) {
         Panel {
-            Text(text("代理引擎","Proxy engine"),color=accent,fontSize=13.sp)
-            Segment(Mode.entries.map { it.title },Store.mode.ordinal,idle) { Store.mode=Mode.entries[it]; Store.savePrefs() }
-            Line(text("分应用代理","Apps"),if (Store.all) text("全部应用","All apps") else "${Store.apps.size} "+text("项","selected")) { navigate(4) }
+            Section(text("代理引擎","Proxy engine"))
+            Segment(Mode.entries.map { it.title },Store.mode.ordinal,idle && !Store.working) {
+                Store.mode=Mode.entries[it]
+                Store.savePrefs()
+                Store.message=""
+            }
+            Spacer(Modifier.height(2.dp))
+            Section(text("接管范围","App scope"))
+            ScopeChoice()
+            if (!Store.all) Line(text("选择应用","Choose apps"),if(Store.apps.isEmpty()) text("尚未选择","None selected")
+                else "${Store.apps.size} "+text("项","selected")) { navigate(4) }
+        }
+        Panel {
             if (Store.mode!=Mode.VPN) {
                 Toggle("boot",text("开机自启 · ROOT","Start on boot · ROOT"),idle)
                 Line(text("热点共享","Tethering"),if (hotspot) "−" else "+") { hotspot=!hotspot }
@@ -143,7 +236,7 @@ internal fun Settings(navigate:(Int)->Unit) {
             Toggle("prefer",text("IPv6 优先","Prefer IPv6"),idle && "ipv6" in Store.options)
         }
         Panel {
-            Text(text("同步与体验","Sync and appearance"),color=accent,fontSize=13.sp)
+            Section(text("同步与体验","Sync and appearance"))
             Line("WebDAV",Store.status) { navigate(5) }
             Toggle("stats",text("通知栏速度与流量统计","Notification speed and traffic"))
             Line(text("外观","Appearance"),listOf(text("跟随系统","System"),text("浅色","Light"),text("深色","Dark"))[Store.theme]) {
@@ -161,6 +254,12 @@ private data class AppItem(val info: ApplicationInfo,val label: String)
 
 @Composable
 internal fun Apps() {
+    Panel {
+        ScopeChoice()
+        if (Store.all) Text(text("保留了 ${Store.apps.size} 个已选应用，切回后可以继续使用。",
+            "Your ${Store.apps.size} selected apps are kept when switching back."),color=muted,fontSize=13.sp,lineHeight=19.sp)
+    }
+    if (Store.all) return
     val app=Store.app
     var search by remember { mutableStateOf("") }
     var items by remember { mutableStateOf(listOf<AppItem>()) }
@@ -186,23 +285,25 @@ internal fun Apps() {
         }
         loading=false
     }
-    Panel {
-        Segment(listOf(text("选中应用","Selected apps"),text("全部应用","All apps")),if (Store.all) 1 else 0,Store.idle) {
-            Store.all=it==1
-            Store.savePrefs()
-        }
-        OutlinedTextField(search,{ search=it },singleLine=true,modifier=Modifier.fillMaxWidth(),
-            label={ Text(text("搜索名称或包名","Filter by app or package")) })
+    Spacer(Modifier.height(10.dp))
+    OutlinedTextField(search,{ search=it },singleLine=true,modifier=Modifier.fillMaxWidth(),
+        shape=RoundedCornerShape(16.dp),label={ Text(text("搜索名称或包名","Search apps or packages")) },
+        trailingIcon={
+            if (search.isNotBlank()) TextButton({ search="" }) { Text(text("清空","Clear")) }
+        })
+    Row(Modifier.fillMaxWidth().padding(vertical=10.dp,horizontal=6.dp),horizontalArrangement=Arrangement.SpaceBetween) {
+        Text(text("已选 ${Store.apps.size} 项","${Store.apps.size} selected"),color=accent,fontWeight=FontWeight.Medium,fontSize=13.sp,lineHeight=18.sp)
+        Text(text("未选应用直连","Other apps bypass"),color=muted,fontSize=13.sp,lineHeight=18.sp)
     }
     if (loading) {
         Spacer(Modifier.height(10.dp))
         LinearProgressIndicator(Modifier.fillMaxWidth())
         Text(text("正在加载应用列表…","Loading installed apps…"),color=muted,fontSize=13.sp,modifier=Modifier.padding(top=8.dp))
-    } else if (items.isEmpty()) {
+    } else if (items.size<4) {
         Spacer(Modifier.height(10.dp))
         Panel {
-            Text(text("未获取到已安装应用，请在系统应用权限中开启「读取应用列表」后重试。",
-                "No installed apps returned. Enable Get installed apps permission in system settings and reload."),
+            Text(text("应用列表可能受限，请允许系统「读取应用列表」权限。",
+                "List may be restricted. Allow installed apps in system settings."),
                 color=muted,fontSize=13.sp)
             Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 Button({
@@ -211,14 +312,19 @@ internal fun Apps() {
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         app.startActivity(intent)
                     }
-                }) { Text(text("打开系统设置","App settings")) }
+                }) { Text(text("打开应用权限","App settings")) }
                 TextButton({ reload++ }) { Text(text("重新加载","Reload")) }
             }
         }
     }
     val visible=items.filter { it.label.contains(search,true) || it.info.packageName.contains(search,true) }
         .sortedByDescending { it.info.packageName in Store.apps }
-    LazyColumn(contentPadding=PaddingValues(vertical=10.dp)) {
+    val scroll=rememberLazyListState()
+    LaunchedEffect(search) { scroll.scrollToItem(0) }
+    if (visible.isEmpty() && items.isNotEmpty())
+        Text(text("没有匹配的应用","No matching apps"),color=muted,fontSize=14.sp)
+    LazyColumn(state=scroll,modifier=Modifier.fillMaxWidth().clip(radius).background(MaterialTheme.colorScheme.surface),
+        contentPadding=PaddingValues(vertical=4.dp)) {
         items(visible,key={it.info.packageName}) { item ->
             val pkg=item.info.packageName
             val selected=pkg in Store.apps
@@ -235,17 +341,18 @@ internal fun Apps() {
                     if (loaded!=null) { icons[pkg]=loaded; value=loaded }
                 }
             }
-            Row(Modifier.fillMaxWidth().clickable(enabled) {
-                Store.apps=if (selected) Store.apps-pkg else Store.apps+pkg
+            Row(Modifier.fillMaxWidth().background(if(selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+                .toggleable(selected,enabled,role=Role.Checkbox) {
+                Store.apps=if (it) Store.apps+pkg else Store.apps-pkg
                 Store.savePrefs()
-            }.padding(10.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=gap) {
+            }.padding(horizontal=14.dp,vertical=11.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=gap) {
                 if (icon!=null) Image(icon!!,null,Modifier.size(38.dp))
                 else Spacer(Modifier.size(38.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(item.label,fontSize=15.sp)
-                    Text(pkg,color=muted,fontSize=12.sp)
+                    Text(item.label,fontSize=15.sp,lineHeight=21.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                    Text(pkg,color=muted,fontSize=12.sp,lineHeight=18.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
                 }
-                Checkbox(selected || Store.all,null,enabled=enabled)
+                Checkbox(selected,null,enabled=enabled)
             }
         }
     }

@@ -33,6 +33,9 @@ internal fun File.persist(bytes: ByteArray) {
 internal data class Stats(val down: Long=0, val up: Long=0, val connections: Int=0, val today: Long=0,
                           val memory: Long=0, val v4: String="—", val v6: String="—")
 
+internal fun initialOptions(saved: Set<String>, configured: Boolean): Set<String> =
+    if (configured) saved else saved + setOf("dns","selection")
+
 internal object Store {
     lateinit var app: Context
     lateinit var prefs: SharedPreferences
@@ -75,9 +78,10 @@ internal object Store {
         mode = Mode.entries.getOrNull(prefs.getInt("mode",0)) ?: Mode.TPROXY
         all = prefs.getBoolean("all",false)
         apps = prefs.getStringSet("apps",emptySet())!!.toSet()
-        options = prefs.getStringSet("options",setOf("ipv6","stats"))!!.toSet()
+        options = initialOptions(prefs.getStringSet("options",setOf("ipv6","stats"))!!.toSet(),pref("url").isNotEmpty())
         theme = prefs.getInt("theme",0)
         english = prefs.getBoolean("english",false)
+        if (pref("day")==java.time.LocalDate.now().toString()) stats=Stats(today=prefs.getLong("today",0))
         active = pref("active")
         files = profiles.listFiles().orEmpty().filter { it.extension=="json" }.map { it.nameWithoutExtension }.sorted()
         if (active in files) profile = runCatching { read(active) }.getOrNull()
@@ -151,7 +155,6 @@ internal object Store {
             catch (e: Exception) {
                 message = when {
                     e is UserError -> text(e.zh, e.en)
-                    e.message == CONFLICT || e.message == "回读校验失败 / Verification failed" -> e.message!!
                     e is java.io.IOException -> text("网络或文件读取失败，请检查链接、网络或存储权限","Network or file read failed")
                     else -> text("操作失败，请检查配置、网络或权限","Check your profile, network and permissions")
                 }
@@ -164,6 +167,7 @@ internal object Store {
         private set
 
     fun saveDav(url: String, user: String, pass: String) {
+        status=""
         Dav(url,user,pass)
         if (url!=pref("url") || user!=pref("user")) baseline.delete()
         prefs.edit().putString("url",url).putString("user",user).putString("pass",pass).apply()
@@ -171,29 +175,38 @@ internal object Store {
         status=text("已保存","Saved")
     }
     fun forget() {
-        prefs.edit().remove("url").remove("user").remove("pass").apply()
+        options=initialOptions(options,false)
+        prefs.edit().remove("url").remove("user").remove("pass").putStringSet("options",options).apply()
         baseline.delete()
+        message=""
         accountRevision++
         status=text("已清除","Cleared")
     }
     fun sync(action: String) = task {
         status=""
         val dav = Dav(pref("url"),pref("user"),pref("pass"))
+        if (action=="check") {
+            status=if (davOperation { dav.checkConnection() }) text("连接成功 · 云端配置有效","Connected · profile verified")
+                else text("连接成功 · 目录中暂无配置","Connected · no profile yet")
+            return@task
+        }
         if (action=="backup" || action=="restore") {
             if (action=="restore") {
                 check(idle)
-                val saved = dav.apps(null)
+                val saved = davOperation { dav.apps(null) }
                 check(idle)
                 apps = saved
                 savePrefs()
-            } else dav.apps(apps)
+            } else davOperation { dav.apps(apps) }
         } else {
             check(idle || action=="push")
-            val old = if (baseline.exists()) Profile.decode(baseline.readText()) else null
-            val (next,remote) = dav.sync(action,old,profile,"dns" in options,"selection" in options)
+            val old = if (action=="merge" && baseline.exists()) try { Profile.decode(baseline.readText()) }
+                catch (_: Exception) { throw UserError("合并基线无效，请先拉取或上传","Invalid baseline. Pull or push first.") }
+                else null
+            val (next,remote) = davOperation { dav.sync(action,old,profile,"dns" in options,"selection" in options) }
             if (action!="push") {
                 check(idle)
-                install(next,active.ifEmpty { UUID.randomUUID().toString() },title(active).ifBlank { text("来自 WebDAV 的配置","WebDAV profile") })
+                install(next,active.ifEmpty { UUID.randomUUID().toString() },title(active).ifBlank { text("来自 WebDAV 的配置","WebDAV profile") },pref("usage.$active"))
                 clear()
             }
             baseline.persist(remote.json().toString().toByteArray())
