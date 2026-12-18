@@ -31,6 +31,7 @@ class ResidentTest {
         }
         val denied=assertThrows(UserError::class.java) { parseRootReport(listOf("Permission denied")) }
         assertEquals(rootFailure("denied").zh,denied.zh)
+        assertEquals("denied",denied.rootStage)
     }
 
     @Test fun onlyTheVerifiedSupervisorPublishesCompleteLoopbackCredentials() {

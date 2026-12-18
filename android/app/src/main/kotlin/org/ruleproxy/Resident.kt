@@ -30,6 +30,24 @@ internal object Resident {
         private set
     var manuallyStopped by mutableStateOf(false)
         private set
+    var uncertain by mutableStateOf(false)
+        private set
+
+    // A denied status read is not evidence of a stopped session. Avoid
+    // repeatedly asking for su whenever SystemUI opens the shade.
+    fun restore() {
+        uncertain=Store.independent && Store.prefs.getBoolean("root-check-required",false)
+    }
+    private fun requireCheck(value: Boolean) {
+        uncertain=value
+        Store.prefs.edit().putBoolean("root-check-required",value).apply()
+    }
+    fun checkStatus() {
+        if (!Store.independent || Store.attaching || publishing) return
+        Store.message=""
+        detach()
+        attach(explicit=true)
+    }
     private fun issue(e: Exception)=when(e) {
         is UserError -> text(e.zh,e.en)
         else -> text("独立守护操作失败，请检查配置和 Root 权限","Check the profile and root permission.")
@@ -65,6 +83,7 @@ internal object Resident {
         }
         needsSync=false
         manuallyStopped=false
+        requireCheck(false)
         Store.savePrefs(syncRoot=false)
     }
 
@@ -143,7 +162,11 @@ internal object Resident {
                 if (result!=null) applyReport(result)
             } catch (e: Exception) {
                 Store.message=issue(e)
-                if (stop) { needsSync=true; Store.recovering=true }
+                if (stop || e is UserError && e.rootStage in setOf("denied","missing","timeout","RP_UNCONFIRMED")) {
+                    clear()
+                    requireCheck(true)
+                    needsSync=!ResidentFiles.configured
+                }
             } finally {
                 if (stop) Store.stopping=false else Store.starting=false
                 if (result!=null && !Store.stopping && EngineLink.observing) attach(result)
@@ -166,6 +189,7 @@ internal object Resident {
         Store.trend=emptyList()
     }
     private fun applyReport(report: RootReport) {
+        if (uncertain) requireCheck(false)
         manuallyStopped=report.state==RootState.STOPPED
         when (report.state) {
             RootState.RUNNING -> {
@@ -184,7 +208,8 @@ internal object Resident {
         Store.lockdown=false
     }
 
-    fun attach(initial: RootReport?=null) {
+    fun attach(initial: RootReport?=null, explicit: Boolean=false) {
+        if (uncertain && !explicit) return
         if (observer?.isActive==true || Store.stopping || Store.starting) return
         Store.attaching=initial==null
         observer=Store.scope.launch {
@@ -207,7 +232,8 @@ internal object Resident {
             catch (e: Exception) {
                 Store.attaching=false
                 Store.message=issue(e)
-                if (e is UserError && e.rootStage in setOf("RP_BUSY","RP_CONFLICT","RP_SPAWN","RP_FILES")) clear()
+                clear()
+                requireCheck(e !is UserError || e.rootStage !in setOf("RP_BUSY","RP_CONFLICT","RP_SPAWN"))
             }
         }
     }

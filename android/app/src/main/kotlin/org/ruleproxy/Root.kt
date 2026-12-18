@@ -86,9 +86,9 @@ internal fun rootFailure(stage: String, log: String = ""): UserError = when {
             UserError("系统限制了 Root 网络操作，请检查授权或使用 VPN Service", "Root networking blocked. Check permissions or use VPN Service.")
         else -> UserError("Root 路由未就绪，请查看核心诊断日志或使用 VPN Service", "Root routing unavailable. Check diagnostics or use VPN Service.")
     }
-    stage == "timeout" -> UserError("Root 授权超时，请在管理器中允许 RuleProxy", "Root request timed out. Allow RuleProxy in your root manager.")
-    stage == "denied" -> UserError("未获 Root 授权，请允许 RuleProxy 或使用 VPN Service", "Grant RuleProxy root access or use VPN Service.")
-    else -> UserError("未找到可用的 su，请检查 Root 环境或使用 VPN Service", "No usable su. Check root setup or choose VPN Service.")
+    stage == "timeout" -> UserError("Root 授权超时，请在管理器中允许 RuleProxy", "Root request timed out. Allow RuleProxy in your root manager.",stage)
+    stage == "denied" -> UserError("未获 Root 授权，请在管理器中允许 RuleProxy", "Grant RuleProxy root access in your root manager.",stage)
+    else -> UserError("未找到可用的 su，请检查 Root 环境或使用 VPN Service", "No usable su. Check root setup or choose VPN Service.",stage)
 }
 
 // No second su request on rejection, shutdown or failure. Only a fixed start/stop

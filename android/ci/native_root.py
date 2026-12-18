@@ -39,6 +39,27 @@ def snapshot():
     return result
 
 
+def settle_network():
+    # At early boot netd may still remove the emulator's temporary eth0
+    # registration after Wi-Fi has become the default. Take no baseline
+    # until the physical route tables have settled. No rule is ignored.
+    shell("svc wifi enable")
+    deadline=time.monotonic()+100
+    previous=None
+    since=time.monotonic()
+    while time.monotonic()<deadline:
+        now=time.monotonic()
+        current=shell("ip -4 rule show; ip -6 rule show")
+        if current!=previous:
+            since=now
+            previous=current
+        if now-since>=15 and float(shell("cut -d' ' -f1 /proc/uptime"))>=75:
+            print("Stable network baseline",shell("ip -o link show | cut -d: -f2").splitlines())
+            return
+        time.sleep(1)
+    raise AssertionError("Android physical policy routes never settled")
+
+
 def check_engine(mode, fixture=None, crash=False):
     fixture = fixture or mode
     cfg = json.loads((FILES / (fixture + ".json")).read_text())
@@ -127,6 +148,7 @@ def main():
             adb("push", path, f"{BASE}/{dest}{path.name}")
     for name in ("geoip.dat","geosite.dat","country.mmdb","GeoLite2-ASN.mmdb"):
         adb("push", Path("app/build/generated/runtime/assets")/name, BASE+"/source/"+name)
+    settle_network()
     with ThreadingHTTPServer(("127.0.0.1",18880),Handler) as server:
         threading.Thread(target=server.serve_forever,daemon=True).start()
         try:

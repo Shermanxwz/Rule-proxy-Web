@@ -176,12 +176,13 @@ private fun ComponentActivity.Dashboard() {
                     when (page) {
                         0 -> Home(::open) {
                             when {
+                                Store.checkRoot -> Resident.checkStatus()
                                 Store.mode==Mode.VPN && Store.alwaysOn && Store.canStop -> openVpnSettings()
                                 Store.canStop -> command(true)
                                 Store.profile==null -> open(2)
                                 !Store.all && Store.apps.isEmpty() -> open(4)
                                 else -> {
-                                    if (Build.VERSION.SDK_INT>=33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=0)
+                                    if (!Store.independent && Build.VERSION.SDK_INT>=33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=0)
                                         notify.launch(android.Manifest.permission.POST_NOTIFICATIONS)
                                     else requestStart()
                                 }
@@ -251,6 +252,7 @@ private fun Home(navigate: (Int)->Unit, toggle: ()->Unit) {
                             Store.waiting -> text("等待网络","Waiting for network")
                             Store.recovering -> text("正在重连","Reconnecting")
                             Store.attaching -> text("读取状态","Checking")
+                            Store.checkRoot -> text("状态待确认","Unknown")
                             Store.starting -> text("切换中","Working")
                             Store.independent && running -> text("独立守护中","Independent")
                             running && Store.mode==Mode.VPN && Store.alwaysOn -> text("始终开启","Always-on")
@@ -278,13 +280,16 @@ private fun Home(navigate: (Int)->Unit, toggle: ()->Unit) {
                         }
                     }
                     val action: @Composable () -> Unit = {
-                        Button(onClick=toggle,enabled=Store.idle || Store.canStop,
+                        Button(onClick=toggle,enabled=(Store.idle && !Resident.publishing) || Store.canStop ||
+                            (Store.checkRoot && !Store.attaching && !Resident.publishing),
                             modifier=(if (tall) Modifier.fillMaxWidth() else Modifier.widthIn(min=102.dp))
                                 .heightIn(min=if(tall) 52.dp else 48.dp),shape=RoundedCornerShape(16.dp),
                             contentPadding=PaddingValues(horizontal=16.dp,vertical=9.dp),
                             colors=ButtonDefaults.buttonColors(containerColor=Color.White,contentColor=Color(0xFF0A6149),
                                 disabledContainerColor=Color.White.copy(alpha=.18f),disabledContentColor=Color.White)) {
                             Text(when {
+                                Store.checkRoot -> text("检查状态","Check status")
+                                Store.independent && Resident.publishing && !Store.canStop -> text("正在同步","Syncing")
                                 Store.mode==Mode.VPN && Store.alwaysOn && Store.canStop -> text("管理 VPN","Manage VPN")
                                 Store.canStop && Store.starting && !Store.recovering && !Store.waiting -> text("取消连接","Cancel")
                                 Store.canStop -> text("停止","Stop")

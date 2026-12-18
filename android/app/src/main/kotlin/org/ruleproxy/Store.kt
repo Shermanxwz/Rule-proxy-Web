@@ -73,7 +73,8 @@ internal object Store {
     val independent get() = independentEnabled(mode,options)
     var theme by mutableStateOf(0)
     var english by mutableStateOf(false)
-    val idle get() = !attaching && !starting && !recovering && !waiting && !stopping && core==null
+    val checkRoot get() = independent && Resident.uncertain
+    val idle get() = !attaching && !starting && !recovering && !waiting && !stopping && core==null && !checkRoot
     val canStop get() = !stopping && (core!=null || recovering || waiting || starting)
     fun text(zh: String, en: String) = if (english) en else zh
     fun pref(name: String) = prefs.getString(name,"").orEmpty()
@@ -95,6 +96,7 @@ internal object Store {
         active = pref("active")
         files = profiles.listFiles().orEmpty().filter { it.extension=="json" }.map { it.nameWithoutExtension }.sorted()
         if (active in files) profile = runCatching { read(active) }.getOrNull()
+        Resident.restore()
         app.updateBootReceiver()
         if (mode==Mode.VPN && VPN_BOOT in options && prefs.getBoolean("needs-vpn-consent",false))
             showConsentReminder()

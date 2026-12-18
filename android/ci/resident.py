@@ -133,6 +133,7 @@ def test_resident(adb,shell,snapshot,traffic):
         stopped()
         print("PASS explicit stop marker survives service.d invocation, all route and firewall rules restored")
         publish("TUN","enable")
+        before=snapshot()
         # A foreign policy rule must remain intact. No retry on conflict.
         shell("ip rule add priority 8884 lookup 28887")
         try:

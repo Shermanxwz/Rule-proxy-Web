@@ -185,7 +185,7 @@ internal fun DAV() {
         }
         Spacer(Modifier.height(12.dp))
     }
-    if (confirm!="") AlertDialog(onDismissRequest={confirm=""},title={
+    if (confirm!="") AlertDialog(containerColor=MaterialTheme.colorScheme.surface,onDismissRequest={confirm=""},title={
         Text(when (confirm) {
             "forget" -> text("清除本机 WebDAV 设置？","Forget WebDAV on this device?")
             "push" -> text("用本机配置覆盖云端？","Replace the cloud profile?")
@@ -281,14 +281,14 @@ private fun BackgroundOptions(dismiss: ()->Unit) {
     val app=Store.app
     val vpn=Store.mode==Mode.VPN
     val unrestricted=app.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(app.packageName)
-    AlertDialog(onDismissRequest=dismiss,
+    AlertDialog(containerColor=MaterialTheme.colorScheme.surface,onDismissRequest=dismiss,
         title={ Text(text("后台运行","Background operation"),fontSize=21.sp) },
         text={
             Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                 Text(if (Store.independent) text("独立守护由 Root 管理器启动。应用仅作控制台，离开后不再轮询。停止会暂停后续自启，重新点启动或再次开启自启可恢复。",
                     "The root manager runs the supervisor. Closing the dashboard ends polling. Stop also pauses boot until you tap Start or re-enable startup.")
-                    else if (vpn) text("划掉最近任务不会停止 VPN。核心意外退出时，服务会保留 VPN 接口并自动重连。",
-                    "Swiping away the app keeps the VPN running. If the core exits, the service keeps the VPN interface and reconnects.")
+                    else if (vpn) text("划掉最近任务不影响 VPN。核心异常退出会自动重连，重启后需先解锁。",
+                    "Swiping away the app keeps the VPN active. It retries a failed core and reads the profile after first unlock.")
                     else text("划掉最近任务不会停止代理。核心意外退出时，先确认旧路由已清理，再用已授权的 Root 会话恢复连接。请在 Root 管理器中保留授权。",
                         "Swiping away the app keeps the proxy running. After a core failure, the service checks route cleanup before reconnecting. Keep permission in your root manager."),
                     fontSize=14.sp,lineHeight=21.sp)
@@ -298,8 +298,8 @@ private fun BackgroundOptions(dismiss: ()->Unit) {
                         dismiss()
                         app.openVpnSettings()
                     }
-                    Text(text("在系统 VPN 列表点 RuleProxy 旁的齿轮，开启后由 Android 管理连接。停用时也请在系统中关闭。分应用模式下，阻止无 VPN 连接可能使其他应用断网。",
-                        "Tap the gear beside RuleProxy. Android manages always-on separately. Turn it off there to disconnect. Blocking non-VPN traffic may also block unselected apps."),
+                    Text(text("点 RuleProxy 旁的齿轮开启或关闭。屏蔽无 VPN 连接时，未选中的应用可能断网。",
+                        "Tap the gear beside RuleProxy to enable or disable always-on. Blocking non-VPN traffic can block unselected apps."),
                         color=muted,fontSize=13.sp,lineHeight=19.sp)
                 }
                 HorizontalDivider(Modifier.padding(top=6.dp))
@@ -319,11 +319,11 @@ private fun BackgroundOptions(dismiss: ()->Unit) {
                     dismiss()
                     app.openSettingsPage(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+app.packageName)))
                 }
-                Text(text("HyperOS 请允许自启动并选择省电策略「无限制」。ColorOS 或 OriginOS 请允许自启动、后台运行，并关闭应用省电限制。",
+                Text(text("HyperOS 请允许自启动，省电策略选「无限制」。ColorOS 或 OriginOS 请允许自启动与后台运行，关闭应用省电限制。",
                     "On HyperOS allow autostart and select No restrictions. On ColorOS or OriginOS allow autostart and background use without battery restrictions."),
                     color=muted,fontSize=13.sp,lineHeight=19.sp)
-                if (!Store.independent) Text(text("配置受设备锁保护，首次解锁后才能读取。强行停止或撤销授权后，需要手动恢复。",
-                    "Profiles remain encrypted until first unlock. After force stop or revoked access, start manually."),
+                if (!Store.independent) Text(text("强行停止或撤销授权后，请手动连接。",
+                    "After force stop or revoked access, start manually."),
                     color=muted,fontSize=13.sp,lineHeight=19.sp)
             }
         },
@@ -335,7 +335,7 @@ private fun RootStartup() {
     var consent by rememberSaveable { mutableStateOf(false) }
     val active=Store.independent
     val editable=!Store.working && !Resident.publishing && !Store.starting && !Store.stopping && !Store.attaching
-    Toggle(INDEPENDENT,text("独立 Root 守护","Independent root"),editable && Store.idle) { enable ->
+    Toggle(INDEPENDENT,text("独立 Root 守护","Independent root"),editable && (Store.idle || Store.checkRoot)) { enable ->
         if (enable) consent=true else Resident.enable(false)
     }
     if (active) {
@@ -343,11 +343,13 @@ private fun RootStartup() {
             "The session runs separately. Stop it and turn this off before switching engines or uninstalling."),
             color=muted,fontSize=13.sp,lineHeight=19.sp)
         if (Resident.publishing) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (Resident.needsSync && !Resident.publishing) {
+        if (Store.checkRoot) Line(text("确认守护状态","Verify supervisor"),text("重新检查","Retry"),editable) {
+            Resident.checkStatus()
+        } else if (Resident.needsSync && !Resident.publishing) {
             Line(text("独立配置待同步","Root profile pending"),text("重试","Retry"),editable) { Resident.changed() }
         }
     }
-    Toggle("boot",text("开机自启 · ROOT","Start on boot · ROOT"),editable) {
+    Toggle("boot",text("开机自启 · ROOT","Start on boot · ROOT"),editable && !Store.checkRoot) {
         if (active) Resident.boot(it) else changeOption("boot",it)
     }
     if ("boot" in Store.options) Text(when {
@@ -358,10 +360,11 @@ private fun RootStartup() {
         Resident.needsSync -> text("请先同步当前配置，避免按旧设置启动。","Sync the latest settings before boot.")
         else -> text("由 Root 管理器在开机后启动，无需打开应用。","The root manager starts the proxy at boot.")
     },color=muted,fontSize=13.sp,lineHeight=19.sp)
-    if (consent) AlertDialog(onDismissRequest={ consent=false },
+    if (consent) AlertDialog(containerColor=MaterialTheme.colorScheme.surface,onDismissRequest={ consent=false },
         title={ Text(text("启用独立 Root 守护？","Enable independent root?")) },
-        text={ Text(text("代理将独立于应用运行。即使强行停止应用，代理也可继续工作。请用首页或快捷磁贴停止。\n\n会将配置和节点凭据复制到 /data/adb 下仅 Root 可读的目录。开启自启后，service.d 可在首次解锁前启动代理。\n\n卸载前请关闭此选项，删除脚本和配置副本。",
-            "The proxy can run even when the app is force-stopped. Stop it from Home or the tile.\n\nThe profile and credentials are copied to a root-only directory under /data/adb. With startup enabled, service.d can run before unlock.\n\nTurn this off before uninstalling to delete scripts and copies.")) },
+        text={ Text(text("强行停止应用后，代理仍可运行。请用首页或快捷磁贴停止代理。\n\n配置和节点凭据会复制到 /data/adb 下仅 Root 可读的目录。开启自启后，service.d 可在首次解锁前启动代理。\n\n卸载前请关闭此选项，删除脚本和配置副本。",
+            "The proxy can run even when the app is force-stopped. Stop it from Home or the tile.\n\nThe profile and credentials are copied to a root-only directory under /data/adb. With startup enabled, service.d can run before unlock.\n\nTurn this off before uninstalling to delete scripts and copies."),
+            modifier=Modifier.verticalScroll(rememberScrollState())) },
         confirmButton={ TextButton({ consent=false; Resident.enable(true) }) { Text(text("授权并启用","Allow and enable")) } },
         dismissButton={ TextButton({ consent=false }) { Text(text("取消","Cancel")) } })
 }
@@ -402,6 +405,8 @@ internal fun Settings(navigate:(Int)->Unit) {
         Panel {
             Section(text("同步与体验","Sync and appearance"))
             Line("WebDAV",Store.status) { navigate(5) }
+            Line(text("快捷磁贴","Quick Settings tile"),if (Build.VERSION.SDK_INT>=33)
+                text("添加","Add") else text("查看步骤","How to add")) { Store.app.addProxyTile() }
             if (!Store.independent) Toggle("stats",text("通知栏速度与流量统计","Notification speed and traffic"))
             else Text(text("独立守护仅在打开控制台时刷新流量。","Traffic updates when the console is open."),
                 color=muted,fontSize=13.sp,lineHeight=19.sp)
