@@ -73,7 +73,8 @@ class ProfileTest {
         for (mode in Mode.entries) {
             val ports = Ports()
             val policy = Policy(mode, true, true, setOf("com.android.shell"), listOf(2000), 10321, emptyList())
-            val config = JSONObject(profile.runtime(ports, policy))
+            val runtime = profile.runtime(ports, policy)
+            val config = JSONObject(runtime)
             val dns = config.getJSONObject("dns")
             assertTrue(dns.getBoolean("enable") && dns.getBoolean("ipv6"))
             assertTrue(dns.getJSONArray("nameserver").strings().all { it.startsWith("https://") && it.endsWith("#$SELECT") })
@@ -82,7 +83,7 @@ class ProfileTest {
                 val dir = java.io.File(output).apply { mkdirs() }
                 java.io.File(dir, "${mode.name}.json").writeText(config.toString().yamlText())
                 if (mode!=Mode.VPN) {
-                    val root=daemonConfig("/data/local/tmp/rp-accept/active",policy,ports,dns)
+                    val root=daemonConfig("/data/local/tmp/rp-accept/active",policy,ports,runtime.getValue("dns") as Map<*,*>)
                     java.io.File(dir, "${mode.name}.root.json").writeText(root.toString())
                 }
             }
