@@ -489,6 +489,15 @@ class Element {{
   assert.equal(document.getElementById('node-progress-wrap').hidden, true);
   assert.equal(finalCards[0].querySelector('.node-card-test').classList.contains('is-fast'), true);
 
+  const sort = document.getElementById('node-sort');
+  for (const [key, first] of [['download', 'NodeB'], ['delay','NodeA'], ['upload','NodeA']]) {{
+    sort.value = key;
+    sort.dispatch('change');
+    const list = document.getElementById('node-cards').querySelectorAll('.node-card');
+    assert.equal(list[0].querySelector('.node-card-test').dataset.node, first);
+  }}
+  assert.equal(calls.some(c => c.url === '/api/node'), false);
+
   // Theme switcher cycles auto -> light -> dark -> auto safely
   const themeBtn = document.getElementById('theme-toggle');
   assert.equal(themeBtn.textContent, '外观：自动');
@@ -503,7 +512,7 @@ class Element {{
         cp = subprocess.run([NODE], input=script, capture_output=True, text=True, encoding="utf-8", timeout=20)
         self.assertEqual(cp.returncode, 0, cp.stderr)
         html = (ROOT / "web/index.html").read_text(encoding="utf-8")
-        self.assertNotIn('id="node-sort"', html)
+        self.assertIn('id="node-sort"', html)
         self.assertIn('id="speedtest-nodes-button"', html)
 
 

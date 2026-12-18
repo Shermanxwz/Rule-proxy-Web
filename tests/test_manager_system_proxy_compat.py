@@ -21,7 +21,7 @@ def fixture(actual_import=False):
     tree = ast.parse(SOURCE.read_text(encoding='utf-8'))
     cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'Manager')
     wanted = {'capture_mode', 'uses_system_proxy', '_bind_store_app',
-              '_restore_settings', '_save', 'state', 'start', 'stop', '_watch',
+              '_restore_settings', '_save', 'state', 'node_order', 'start', 'stop', '_watch',
               '_sync_windows_policy', 'launch', '_proxy_watchdog_healthy', '_require_proxy_ready',
               '_start_antigravity_recovery', '_antigravity_recovery_check'}
     cls.body = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in wanted]
@@ -60,6 +60,9 @@ def fixture(actual_import=False):
         ns = module.__dict__
     m = ns['Manager'].__new__(ns['Manager'])
     m.lock = threading.RLock()
+    m.measurement_epoch = Mock(return_value='offline')
+    m.sync = Mock()
+    m.sync.public.return_value = {"configured": False}
     m.closed = threading.Event()
     m.quitting = False
     m.core = m.core_log = m._core_job = m._proxy_watchdog = None
