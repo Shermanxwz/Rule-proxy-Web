@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0
 package org.ruleproxy
 
+import android.app.Activity
+import android.net.VpnService
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
@@ -77,13 +79,16 @@ internal fun Profiles(navigate:(Int)->Unit) {
     }
 }
 
+private fun changeOption(key: String, enabled: Boolean) {
+    Store.options=if (enabled) Store.options+key else Store.options-key
+    Store.savePrefs()
+}
+
 @Composable
-private fun Toggle(key: String, label: String, enabled: Boolean=true) {
+private fun Toggle(key: String, label: String, enabled: Boolean=true, change: (Boolean)->Unit={ changeOption(key,it) }) {
     val checked=key in Store.options
-    Row(Modifier.fillMaxWidth().heightIn(min=48.dp).toggleable(checked,enabled,role=Role.Switch) {
-        Store.options=if(it) Store.options+key else Store.options-key
-        Store.savePrefs()
-    },verticalAlignment=Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().heightIn(min=48.dp).toggleable(checked,enabled,role=Role.Switch,onValueChange=change),
+        verticalAlignment=Alignment.CenterVertically) {
         Text(label,Modifier.weight(1f),fontSize=15.sp,color=if (enabled) MaterialTheme.colorScheme.onSurface else muted)
         Switch(checked,null,enabled=enabled,colors=SwitchDefaults.colors(
             uncheckedTrackColor=MaterialTheme.colorScheme.surfaceVariant,
@@ -204,6 +209,37 @@ private fun ScopeChoice() {
 }
 
 @Composable
+private fun VpnAutoConnect() {
+    val app=Store.app
+    fun allow() {
+        Store.message=""
+        app.clearRenewal()
+        changeOption(VPN_BOOT,true)
+    }
+    val consent=rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        if (Store.mode==Mode.VPN) {
+            if (it.resultCode==Activity.RESULT_OK && app.prepared()) allow()
+            else Store.message=text("未授权 VPN，开机自动连接保持关闭","VPN access declined. Auto connect is off.")
+        }
+    }
+    Toggle(VPN_BOOT,text("开机自动连接","Connect on startup"),!Store.starting) { enable ->
+        Store.message=""
+        if (!enable) changeOption(VPN_BOOT,false) else runCatching {
+            val request=VpnService.prepare(app)
+            if (request==null) allow() else consent.launch(request)
+        }.onFailure { Store.message=text("无法请求 VPN 授权，请检查系统设置","Cannot request VPN access. Check system settings.") }
+    }
+    if (VPN_BOOT in Store.options) {
+        val help=when {
+            Store.profile==null -> text("导入配置后，重启解锁时自动连接。","Import a profile to connect after reboot and unlock.")
+            !Store.all && Store.apps.isEmpty() -> text("请选择应用或切换到全部应用。","Choose apps or switch to All apps.")
+            else -> text("重启解锁后在后台连接 VPN，无需打开应用。","VPN connects in the background after reboot and unlock.")
+        }
+        Text(help, fontSize=13.sp, lineHeight=19.sp, color=muted)
+    }
+}
+
+@Composable
 internal fun Settings(navigate:(Int)->Unit) {
     var hotspot by remember { mutableStateOf(false) }
     val idle=Store.idle
@@ -222,8 +258,8 @@ internal fun Settings(navigate:(Int)->Unit) {
                 else "${Store.apps.size} "+text("项","selected")) { navigate(4) }
         }
         Panel {
-            if (Store.mode!=Mode.VPN) {
-                Toggle("boot",text("开机自启 · ROOT","Start on boot · ROOT"),idle)
+            if (Store.mode==Mode.VPN) VpnAutoConnect() else {
+                Toggle("boot",text("开机自启 · ROOT","Start on boot · ROOT"),!Store.starting)
                 Line(text("热点共享","Tethering"),if (hotspot) "−" else "+") { hotspot=!hotspot }
                 if (hotspot) {
                     Toggle("wifi","Wi-Fi",idle)

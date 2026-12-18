@@ -223,6 +223,91 @@ def live():
         stop.wait(.55)
 
 
+def vpn_consent(positive):
+    button = "android:id/button1" if positive else "android:id/button2"
+    labels = ("OK","Allow","允许","确定") if positive else ("Cancel","取消")
+    press(wait(lambda ns: next((n for n in ns if n["resource-id"]==button or n["text"] in labels),None),"VPN permission"))
+
+
+def marker():
+    return adb("shell",f"run-as {PKG} sh -c 'if test -f no_backup/vpn-session; then echo yes; else echo no; fi'")=="yes"
+
+
+def reboot():
+    assert os.environ.get("GITHUB_ACTIONS")=="true" and adb("shell","getprop","ro.kernel.qemu")=="1"
+    count=int(adb("shell","settings","get","global","boot_count"))
+    adb("reboot")
+    subprocess.run(["adb","wait-for-device"],timeout=180,check=True)
+    end=time.monotonic()+180
+    while time.monotonic()<end:
+        try:
+            if (adb("shell","getprop","sys.boot_completed")=="1"
+                    and int(adb("shell","settings","get","global","boot_count"))>count):
+                adb("shell","input","keyevent","82")
+                assert adb("shell","id","-u")=="2000"
+                return
+        except (subprocess.CalledProcessError,ValueError):
+            pass
+        time.sleep(2)
+    raise AssertionError("AOSP did not reboot")
+
+
+def foreground():
+    state=adb("shell","dumpsys","activity","activities")
+    return [line for line in state.splitlines() if "ResumedActivity" in line and PKG in line]
+
+
+def background_tunnel(name):
+    end=time.monotonic()+80
+    while time.monotonic()<end:
+        if marker() and "isForeground=true" in adb("shell","dumpsys","activity","services",PKG):
+            break
+        time.sleep(1)
+    else:
+        raise AssertionError(name+" did not restore the VPN")
+    assert not foreground(), "auto connect must not open the app"
+    assert "isForeground=true" in adb("shell","dumpsys","activity","services",PKG)
+    response=adb("shell",r"""printf 'GET /live HTTP/1.1\r\nHost: check.example.net\r\nConnection: close\r\n\r\n' | toybox nc -w 5 192.0.2.10 8080""")
+    assert "wrong-node" in response and traffic[-1][0]==18881
+    print("PASS",name,"background VPN, no foreground activity, shell UID via selected node B")
+
+
+def test_resume():
+    apk="app/build/outputs/apk/debug/app-debug.apk"
+    adb("shell","input","keyevent","HOME")
+    reboot()
+    background_tunnel("actual reboot")
+    screenshot("10-boot-background")
+    prior=adb("shell","pidof",PKG)
+    assert "Success" in adb("install","-r","-g",apk)
+    background_tunnel("in-place update")
+    assert prior != adb("shell","pidof",PKG)
+    adb("shell","am","start","-W","-n",PKG+"/org.ruleproxy.MainActivity")
+    find("停止")
+    find("选中应用 · 1")
+    screenshot("11-resumed")
+    tap("停止")
+    find("启动")
+    assert not marker()
+    adb("shell","input","keyevent","HOME")
+    assert "Success" in adb("install","-r","-g",apk)
+    time.sleep(6)
+    assert not marker() and not foreground()
+    print("PASS stopped VPN stays stopped across upgrade")
+    adb("shell","am","start","-W","-n",PKG+"/org.ruleproxy.MainActivity")
+    tap("设置")
+    find("重启解锁后在后台连接 VPN，无需打开应用。")
+    tap("开机自动连接")
+    find("开机自动连接")
+    assert "重启解锁后在后台连接 VPN，无需打开应用。" not in snap["ui"]
+    adb("shell","input","keyevent","HOME")
+    reboot()
+    time.sleep(12)
+    assert not marker() and not foreground()
+    assert "isForeground=true" not in adb("shell","dumpsys","activity","services",PKG)
+    print("PASS startup switch disabled, no tunnel or UI after reboot")
+
+
 def accept(m):
     global fault
     assert adb("shell","id","-u")=="2000"
@@ -296,9 +381,19 @@ def accept(m):
     tap("首页")
     find("A")
     assert "订阅用量" not in snap["ui"]
+    tap("设置")
+    tap("开机自动连接")
+    vpn_consent(False)
+    find("未授权 VPN，开机自动连接保持关闭")
+    assert not marker()
+    tap("开机自动连接")
+    vpn_consent(True)
+    find("重启解锁后在后台连接 VPN，无需打开应用。")
+    screenshot("09-boot-setting")
+    assert not marker()
+    print("PASS opt-in asks VPN permission, handles rejection and does not start early")
+    tap("首页")
     tap("启动")
-    consent=wait(lambda ns: next((x for x in ns if x["resource-id"]=="android:id/button1" or x["text"] in ("OK","Allow","允许","确定")),None),"VPN consent")
-    press(consent)
     find("停止")
     screenshot("04-tunnel")
     net=adb("shell","dumpsys","connectivity")
@@ -418,6 +513,7 @@ def accept(m):
     tap("选中应用")
     find("1 项")
     print("PASS all-app VPN data plane, selection restored")
+    test_resume()
     print("PASS desktop → Android → desktop, selected UID VPN, stable A during B probes, verified WebDAV",len(online),"live requests")
 
 

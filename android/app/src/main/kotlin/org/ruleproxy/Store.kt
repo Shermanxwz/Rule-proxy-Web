@@ -85,11 +85,19 @@ internal object Store {
         active = pref("active")
         files = profiles.listFiles().orEmpty().filter { it.extension=="json" }.map { it.nameWithoutExtension }.sorted()
         if (active in files) profile = runCatching { read(active) }.getOrNull()
+        app.updateBootReceiver()
+        if (mode==Mode.VPN && VPN_BOOT in options && prefs.getBoolean("needs-vpn-consent",false))
+            message=text("开机未连接，请点启动重新授权 VPN","Auto connect paused. Tap Start to approve VPN access.")
     }
 
     fun savePrefs() {
         prefs.edit().putInt("mode",mode.ordinal).putBoolean("all",all).putStringSet("apps",apps)
             .putStringSet("options",options).putInt("theme",theme).putBoolean("english",english).apply()
+        app.updateBootReceiver()
+        if (mode!=Mode.VPN || VPN_BOOT !in options) {
+            app.clearRenewal()
+            if (idle) app.endSession()
+        }
     }
 
     fun policy(): Policy {

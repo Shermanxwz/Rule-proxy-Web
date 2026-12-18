@@ -20,7 +20,7 @@ import kotlinx.coroutines.*
 import org.json.JSONObject
 
 internal fun Context.command(stop: Boolean=false) {
-    if (Store.starting) return
+    if (Store.starting || !stop && Store.core!=null) return
     val service = if (Store.mode==Mode.VPN) Tunnel::class.java else RootService::class.java
     val request = Intent(this,service).setAction(if (stop) "stop" else "start")
     Store.starting=true
@@ -28,14 +28,6 @@ internal fun Context.command(stop: Boolean=false) {
     catch (e: Exception) {
         Store.starting=false
         Store.message=Store.text("服务启动受限","Service start unavailable")
-    }
-}
-
-class Boot : BroadcastReceiver() {
-    override fun onReceive(context: Context,intent: Intent) {
-        if (intent.action!=Intent.ACTION_BOOT_COMPLETED) return
-        Store.init(context)
-        if (Store.mode!=Mode.VPN && Store.profile!=null && "boot" in Store.options) context.command()
     }
 }
 
@@ -105,6 +97,10 @@ private class Cycle(val service: Service) {
         Store.init(service)
         if (intent?.action=="stop") { stop(); return Service.START_NOT_STICKY }
         if (job!=null) return Service.START_NOT_STICKY
+        if ((service is Tunnel) != (Store.mode==Mode.VPN)) {
+            service.stopSelf()
+            return Service.START_NOT_STICKY
+        }
         Store.message=""
         Store.starting=true
         notification()
@@ -147,6 +143,8 @@ private class Cycle(val service: Service) {
                     check(HevTunNative.startService(bridge.path,descriptor!!.fd))
                     delay(250)
                     check(HevTunNative.isRunning())
+                    service.sessionMarker().createNewFile()
+                    service.clearRenewal()
                 }
                 connectivity.registerDefaultNetworkCallback(changes)
                 withContext(Dispatchers.Main) {
@@ -167,6 +165,7 @@ private class Cycle(val service: Service) {
                     Store.starting=true
                     runCatching { connectivity.unregisterNetworkCallback(changes) }
                     withContext(Dispatchers.Main) { Store.clear(); Store.core=null; Store.trend=emptyList() }
+                    if (service is Tunnel) service.endSession()
                     descriptor?.let {
                         runCatching { HevTunNative.stopService() }
                         runCatching { it.close() }
@@ -198,6 +197,7 @@ private class Cycle(val service: Service) {
     }
 
     fun stop() {
+        if (service is Tunnel) service.endSession()
         if (job==null) { Store.starting=false; service.stopSelf() }
         else job?.cancel()
     }

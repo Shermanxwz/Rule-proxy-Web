@@ -34,6 +34,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.util.Locale
@@ -212,7 +213,10 @@ private fun Home(navigate: (Int)->Unit, toggle: ()->Unit) {
     val pick=profile!=null && !Store.all && Store.apps.isEmpty()
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val compact=maxHeight<520.dp
-        val spacing=Arrangement.spacedBy(if (compact) 8.dp else 12.dp)
+        val tall=maxHeight>=640.dp
+        val spacing=Arrangement.spacedBy(when { compact -> 8.dp; tall -> 14.dp; else -> 12.dp })
+        val tileHeight=if(compact) 72.dp else (maxHeight*.145f).coerceIn(86.dp,116.dp)
+        val chartHeight=if(compact) 42.dp else (maxHeight*.176f).coerceIn(64.dp,144.dp)
         Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=spacing) {
             val backdrop=if (running) listOf(Color(0xFF0B513E),Jade) else listOf(Color(0xFF102F29),Color(0xFF1B5949))
             Box(Modifier.fillMaxWidth().clip(radius).background(Brush.linearGradient(backdrop))) {
@@ -241,8 +245,8 @@ private fun Home(navigate: (Int)->Unit, toggle: ()->Unit) {
                     Text(profile?.active ?: text("未导入配置","No profile"),maxLines=2,overflow=TextOverflow.Ellipsis,
                         fontSize=if(compact) 22.sp else 25.sp,lineHeight=30.sp,fontWeight=FontWeight.SemiBold,color=Color.White,
                         modifier=if (profile!=null) Modifier.clickable { navigate(1) } else Modifier)
-                    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=gap) {
-                        Column(Modifier.weight(1f).clickable { navigate(4) }.heightIn(min=48.dp),verticalArrangement=Arrangement.Center) {
+                    val scopeInfo: @Composable (Modifier) -> Unit = { modifier ->
+                        Column(modifier.clickable { navigate(4) }.heightIn(min=48.dp),verticalArrangement=Arrangement.Center) {
                             Text(if(Store.all) text("全局 · 全部应用","All apps") else
                                 text("选中应用 · ${Store.apps.size}","Selected apps · ${Store.apps.size}"),
                                 color=Color.White,fontWeight=FontWeight.Medium,fontSize=14.sp,lineHeight=21.sp)
@@ -252,8 +256,11 @@ private fun Home(navigate: (Int)->Unit, toggle: ()->Unit) {
                                 else -> text("按配置规则分流  ›","Profile rules  ›")
                             },color=Color(0xFFBBDFD0),fontSize=12.sp,lineHeight=18.sp)
                         }
+                    }
+                    val action: @Composable () -> Unit = {
                         Button(onClick=toggle,enabled=!Store.starting,
-                            modifier=Modifier.widthIn(min=102.dp).heightIn(min=48.dp),shape=RoundedCornerShape(16.dp),
+                            modifier=(if (tall) Modifier.fillMaxWidth() else Modifier.widthIn(min=102.dp))
+                                .heightIn(min=if(tall) 52.dp else 48.dp),shape=RoundedCornerShape(16.dp),
                             contentPadding=PaddingValues(horizontal=16.dp,vertical=9.dp),
                             colors=ButtonDefaults.buttonColors(containerColor=Color.White,contentColor=Color(0xFF0A6149),
                                 disabledContainerColor=Color.White.copy(alpha=.18f),disabledContentColor=Color.White)) {
@@ -262,16 +269,23 @@ private fun Home(navigate: (Int)->Unit, toggle: ()->Unit) {
                                 else -> text("启动","Start") },fontSize=15.sp,fontWeight=FontWeight.SemiBold)
                         }
                     }
+                    if (tall) {
+                        scopeInfo(Modifier.fillMaxWidth())
+                        action()
+                    } else Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=gap) {
+                        scopeInfo(Modifier.weight(1f))
+                        action()
+                    }
                 }
             }
-            Traffic(s,compact)
+            Traffic(s,chartHeight,tall)
             Row(horizontalArrangement=spacing) {
-                Tile(text("核心内存","Core memory"),if (running && s.memory>0) size(s.memory) else "—",Modifier.weight(1f),compact)
-                Tile(text("活动连接","Connections"),if (running) s.connections.toString() else "—",Modifier.weight(1f),compact)
+                Tile(text("核心内存","Core memory"),if (running && s.memory>0) size(s.memory) else "—",Modifier.weight(1f),tileHeight)
+                Tile(text("活动连接","Connections"),if (running) s.connections.toString() else "—",Modifier.weight(1f),tileHeight)
             }
             Row(horizontalArrangement=spacing) {
-                Tile(text("今日流量","Today"),size(s.today),Modifier.weight(1f),compact)
-                Tile("IPv4  /  IPv6",if (s.v4=="—" && s.v6=="—") "—" else "${s.v4}\n${s.v6}",Modifier.weight(1f),compact,true)
+                Tile(text("今日流量","Today"),size(s.today),Modifier.weight(1f),tileHeight)
+                Tile("IPv4  /  IPv6",if (s.v4=="—" && s.v6=="—") "—" else "${s.v4}\n${s.v6}",Modifier.weight(1f),tileHeight,true)
             }
             Store.pref("usage.${Store.active}").takeIf { it.isNotBlank() }?.let {
                 Panel { Text(text("订阅用量","Subscription usage"),color=accent); Text(it,fontSize=12.sp) }
@@ -282,7 +296,7 @@ private fun Home(navigate: (Int)->Unit, toggle: ()->Unit) {
 }
 
 @Composable
-private fun Traffic(stats: Stats,compact: Boolean) {
+private fun Traffic(stats: Stats,chartHeight: Dp,showTime: Boolean) {
     val downColor=accent
     val upColor=amber
     val samples=Store.trend
@@ -291,7 +305,7 @@ private fun Traffic(stats: Stats,compact: Boolean) {
             Text("↓  ${size(stats.down)}/s",color=downColor,fontSize=14.sp,lineHeight=20.sp,fontWeight=FontWeight.Medium)
             Text("↑  ${size(stats.up)}/s",color=upColor,fontSize=14.sp,lineHeight=20.sp,fontWeight=FontWeight.Medium)
         }
-        Canvas(Modifier.fillMaxWidth().height(if(compact) 42.dp else 78.dp)) {
+        Canvas(Modifier.fillMaxWidth().height(chartHeight)) {
             val base=size.height-1.dp.toPx()
             for(i in 1..3) drawLine(downColor.copy(alpha=.11f),Offset(0f,base*i/3),Offset(size.width,base*i/3))
             val peak=samples.maxOfOrNull { maxOf(it.first,it.second) }?.coerceAtLeast(1024) ?: 1024
@@ -315,18 +329,25 @@ private fun Traffic(stats: Stats,compact: Boolean) {
                 }
             }
         }
+        if (showTime) Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
+            Text(text("60 秒前","60s ago"),fontSize=11.sp,lineHeight=16.sp,color=muted)
+            Text(text("现在","Now"),fontSize=11.sp,lineHeight=16.sp,color=muted)
+        }
     }
 }
 
 @Composable
-private fun Tile(label: String,value: String,modifier: Modifier,compact: Boolean,address: Boolean=false) {
+private fun Tile(label: String,value: String,modifier: Modifier,minHeight: Dp,address: Boolean=false) {
     var expanded by remember { mutableStateOf(false) }
     val clickable=if (address && value!="—") Modifier.clickable { expanded=true } else Modifier
-    Surface(modifier.then(clickable).heightIn(min=if(compact) 72.dp else 86.dp),shape=radius,color=MaterialTheme.colorScheme.surface) {
-        Column(Modifier.padding(horizontal=14.dp,vertical=if(compact) 9.dp else 14.dp),verticalArrangement=Arrangement.Center) {
-            Text(label,color=muted,fontSize=12.sp,lineHeight=17.sp)
-            Spacer(Modifier.height(3.dp))
+    Surface(modifier.then(clickable).heightIn(min=minHeight),shape=radius,color=MaterialTheme.colorScheme.surface) {
+        Column(Modifier.padding(horizontal=14.dp,vertical=if(minHeight<80.dp) 9.dp else 14.dp),verticalArrangement=Arrangement.Center) {
             val small=address && value!="—"
+            Row(verticalAlignment=Alignment.CenterVertically) {
+                Text(label,color=muted,fontSize=12.sp,lineHeight=17.sp,modifier=Modifier.weight(1f))
+                if (small) Text("›",color=accent,fontSize=15.sp,lineHeight=17.sp)
+            }
+            Spacer(Modifier.height(if(minHeight>=100.dp) 7.dp else 3.dp))
             Text(value,fontWeight=if(small) FontWeight.Normal else FontWeight.SemiBold,fontSize=if(small) 11.sp else 20.sp,
                 fontFamily=if(small) FontFamily.Monospace else FontFamily.Default,
                 maxLines=2,overflow=TextOverflow.Ellipsis,lineHeight=if(small) 15.sp else 26.sp)
