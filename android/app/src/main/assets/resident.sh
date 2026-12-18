@@ -238,7 +238,7 @@ if [ ! -d "$base" ]; then
 fi
 [ "$(stat -c %u "$base")" = 0 ] && [ "$(cat "$base/owner")" = "$owner" ] || fail RP_FILES
 case "$action" in
-    D*|M*)
+    *D*|*M*|x)
         # inotifyd receives the event and path. Only a withdrawal of this
         # exact permission can request a graceful stop, never a start.
         [ "${2:-}" = "$permit" ] && [ ! -e "$permit" ] || exit 0

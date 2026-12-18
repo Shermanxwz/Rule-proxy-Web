@@ -81,7 +81,9 @@ def test_resident(adb,shell,snapshot,traffic):
                     raw=shell(f"{HOME}/{gen}/asteriskd status 2>/dev/null || true")
                     if raw:
                         state=json.loads(raw)["result"]["snapshot"]
-                        if (state["supervisorPid"]!=previous and state["phase"]=="running"
+                        # The control socket can report a null snapshot in
+                        # between the old supervisor exiting and the new bind.
+                        if (isinstance(state,dict) and state["supervisorPid"]!=previous and state["phase"]=="running"
                                 and state["mode"]==mode.lower()):
                             call("status",expected="RP_RUNNING")
                             check_traffic(mode)
@@ -145,7 +147,9 @@ def test_resident(adb,shell,snapshot,traffic):
         up("TUN")
         shell(f"rm -f {PERMIT}")
         end=time.monotonic()+25
-        while shell("pidof asteriskd mihomo || true") and time.monotonic()<end:
+        while time.monotonic()<end:
+            if shell(f"test -e {HOME}/stopped && test ! -e {HOME}/pid && flock -n 1 >{HOME}/watch.lock && echo released || true")=="released":
+                break
             time.sleep(.3)
         call("status",expected="RP_STOPPED")
         stopped()
