@@ -49,8 +49,8 @@ _SYSTEM_ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"}
 # Preserve our fixed TUN IPv6 address even on an IPv4-only underlay. The pinned
 # core otherwise removes it before creating the interface. Only the global
 # core's validation/launch use this override; network tools retain _SYSTEM_ENV.
-# https://github.com/MetaCubeX/mihomo/blob/v1.19.32/config/utils.go#L191-L209
-# https://github.com/MetaCubeX/mihomo/blob/v1.19.32/config/config.go#L1587-L1591
+# https://github.com/MetaCubeX/mihomo/blob/v1.19.35/config/utils.go#L188-L206
+# https://github.com/MetaCubeX/mihomo/blob/v1.19.35/config/config.go#L1684-L1688
 _GLOBAL_CORE_ENV = {**_SYSTEM_ENV, "SKIP_SYSTEM_IPV6_CHECK": "true"}
 LIMITATIONS = [
     "整机全局接管包括 IPv4、IPv6、TCP、UDP 与进入 TUN 的 DNS；节点自身承载和初始解析需要直接出站。",

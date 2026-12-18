@@ -36,6 +36,38 @@ class Contract(unittest.TestCase):
         self.assertNotIn("RuleProxySpeedtest", str(data))
         self.assertEqual(decode(json.dumps(data).encode())["dns"]["enable"], True)
 
+    def test_portable_group_bindings_and_special_nodes(self):
+        raw = yaml.safe_load(SOURCE)
+        raw["proxy-groups"][0].update({"routing-mark": 2345, "interface-name": "local-device"})
+        raw["dns"]["listen"] = "127.0.0.1:5555"
+        raw["proxies"].append({"type": "direct", "name": "local", "interface-name": "local-device"})
+        portable = source_map(yaml.safe_dump(raw))
+        doc = encode(portable)
+        self.assertNotIn("local-device", doc["yaml"])
+        self.assertNotIn("routing-mark", doc["yaml"])
+        self.assertNotIn("listen", doc["yaml"])
+        self.assertEqual(doc["order"], ["A", "B"])
+        for invalid in ({"selected": "local"}, {"order": ["local"]}):
+            with self.assertRaises(ValueError):
+                decode(json.dumps({**doc, **invalid}).encode())
+
+    def test_optional_values_do_not_overwrite_remote_selection_or_dns(self):
+        with tempfile.TemporaryDirectory() as folder:
+            m = Manager(Path(folder), 18879)
+            try:
+                m.import_yaml(SOURCE.replace("1.1.1.1", "8.8.8.8"), selected="B")
+                m.sync.run(dict(action="save", url="https://example.org", user="ci", password="fixture"))
+                with patch.object(Dav, "request", return_value=(FIXTURE, None)), patch.object(Dav, "write") as write:
+                    m.sync.run({"action": "push"})
+                    doc = write.call_args.args[0]
+                    self.assertEqual(doc["selected"], "A")
+                    self.assertIn("1.1.1.1", doc["yaml"])
+                    m.sync.run({"action": "pull"})
+                    self.assertEqual(m.compiled.selected_node, "B")
+                    self.assertIn("8.8.8.8", m.source)
+            finally:
+                m.close()
+
     def test_three_way_merge(self):
         base = decode(FIXTURE)
         left = {**base, "rules": ["MATCH,B"]}

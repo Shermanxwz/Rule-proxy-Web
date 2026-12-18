@@ -9,7 +9,7 @@ from urllib.parse import quote, urlsplit
 
 import yaml
 
-from .config import MAX_SOURCE_BYTES, compile_config
+from .config import MAX_SOURCE_BYTES, _compile_groups, _compile_proxy, compile_config
 
 LIMIT = 4 * 1024 * 1024
 KEYS = ("proxies", "proxy-groups", "rules", "dns")
@@ -70,6 +70,14 @@ def source_map(source):
     compile_config(source, secret="validation")
     raw = yaml.safe_load(source)
     data = {k: raw[k] for k in KEYS if k in raw}
+    # Reuse the source filters, including special policy placeholders. This strips
+    # device bindings on groups without rewriting rule destinations or DNS.
+    data["proxies"] = [_compile_proxy(node, i)[0] for i, node in enumerate(raw["proxies"])]
+    proxy_names = {node["name"] for node in data["proxies"]}
+    if "proxy-groups" in data:
+        data["proxy-groups"], _ = _compile_groups(raw["proxy-groups"], proxy_names)
+    if "RuleProxyDNS" in proxy_names or any(g["name"] == "RuleProxyDNS" for g in data.get("proxy-groups", [])):
+        raise ValueError("RuleProxyDNS 是 Android 保留名称。")
     if "dns" in data:
         if not isinstance(data["dns"], dict):
             raise ValueError("DNS 必须为映射。")
@@ -86,12 +94,14 @@ def dump(mapping):
 
 def decode(raw):
     try:
+        if len(raw) > LIMIT:
+            raise ValueError()
         doc = json.loads(raw.decode("utf-8"))
         if (type(doc.get("version")) is not int or doc["version"] != 1
                 or set(doc) - {"version", "yaml", "order", "selected"}):
             raise ValueError()
         data = source_map(doc["yaml"])
-        names = {p["name"] for p in data["proxies"]}
+        names = {p["name"] for p in data["proxies"] if "server" in p}
         if (not isinstance(doc["order"], list) or len(set(doc["order"])) != len(doc["order"])
                 or not set(doc["order"]) <= names or ("selected" in doc and doc["selected"] not in names)):
             raise ValueError()

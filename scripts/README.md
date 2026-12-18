@@ -1,6 +1,6 @@
 # 安装与验证脚本
 
-Windows 0.3.0 使用 ProxiFyre 2.6.4 + Mihomo 1.19.32，不启用 TUN。正式用户入口是仓库或完整个人离线包中的 `Setup-Windows.cmd`，随后以原用户普通权限运行 `Start-Windows.cmd`。
+Windows 0.5.0 使用 ProxiFyre 2.6.4 + Mihomo 1.19.35，不启用 TUN。正式用户入口是仓库或联网安装包中的 `Setup-Windows.cmd`，随后以原用户普通权限运行 `Start-Windows.cmd`。
 
 - `windows-setup.ps1`：安装入口的实现。先记录未提升用户 SID；源码入口下载固定资产并暂存，完整离线包直接使用本地资产。UAC 后部署受保护的 Program Files 程序、归属记录与控制服务，校验依赖及驱动签名。返回 `3010` 时重启后重复同一安装入口续装。
 - `windows-uninstall.ps1`：从已安装位置运行，必要时请求 UAC。只处理归属已确认的安装及指向它的用户快捷方式/启动项；保留用户数据、共享 NDIS 驱动和 VC 运行库。调用示例见 [README](../README.md#windows-更新与卸载)。

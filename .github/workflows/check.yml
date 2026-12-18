@@ -37,6 +37,21 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Chrome desktop console and real TLS WebDAV
+        run: |
+          python -m pip install playwright -r requirements.txt
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+          python -B .github/desktop-ui.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: desktop-screens
+          path: desktop-*.png
+          if-no-files-found: error
+
   live:
     name: Live selectors · ${{ matrix.os }}
     runs-on: ${{ matrix.os }}

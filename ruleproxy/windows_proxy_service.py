@@ -40,8 +40,8 @@ _LOG_LIMIT = 256 * 1024
 # The pinned core otherwise removes our configured TUN IPv6 address when the
 # host has no pre-existing global/ULA IPv6 interface. Apply only to the two
 # service-owned global-core children; never change the service/desktop env.
-# https://github.com/MetaCubeX/mihomo/blob/v1.19.32/config/utils.go#L191-L209
-# https://github.com/MetaCubeX/mihomo/blob/v1.19.32/config/config.go#L1587-L1591
+# https://github.com/MetaCubeX/mihomo/blob/v1.19.35/config/utils.go#L188-L206
+# https://github.com/MetaCubeX/mihomo/blob/v1.19.35/config/config.go#L1684-L1688
 _GLOBAL_CORE_ENV = {"SKIP_SYSTEM_IPV6_CHECK": "true"}
 
 
@@ -1044,7 +1044,7 @@ class GlobalCore:
                         ready = self.guard.apply(self.executable, tun)
                         # The controller can answer before mihomo creates the TUN
                         # (hub.ApplyConfig starts it before executor.ApplyConfig does;
-                        # https://github.com/MetaCubeX/mihomo/blob/v1.19.32/hub/hub.go).
+                        # https://github.com/MetaCubeX/mihomo/blob/v1.19.35/hub/hub.go#L54-L66).
                         # Before tun_ready only the qualified persistent pre-guard is
                         # required; _confirmed_running checks strict isolation once it is.
                         if not self._preguard_ready(ready, strict=strict):

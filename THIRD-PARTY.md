@@ -8,7 +8,7 @@ Desktop source (`ruleproxy/` and `web/`) is [MIT](LICENSE). [Android](android/) 
 
 ## Desktop components
 
-The Windows 0.5.0 personal offline package uses the following fixed components. Source checkouts do not commit these runtime binaries or user configuration. Asset URLs and SHA-256 values are recorded in [windows_proxy_pins.py](ruleproxy/windows_proxy_pins.py); the built package records each shipped file in `package-manifest.json`.
+The public Windows 0.5.0 ZIP is an online installer. It downloads and stages the following fixed components during installation. The public archive contains no third-party driver installer. Source checkouts do not commit these runtime binaries or user configuration. Asset URLs and SHA-256 values are recorded in [windows_proxy_pins.py](ruleproxy/windows_proxy_pins.py); the built package records each shipped file in `package-manifest.json`.
 
 | Component | Version | License and source |
 |---|---|---|
