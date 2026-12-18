@@ -5,6 +5,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ResidentTest {
+    @Test fun onlyAnUncertainRootGrantOrStopNeedsExplicitReconciliation() {
+        for (stage in listOf("denied","missing","timeout"))
+            assertTrue(needsRootReview(rootFailure(stage)))
+        for (stage in listOf("RP_CONFLICT","RP_BUSY","RP_CHANGED","RP_UNCONFIRMED")) {
+            val problem=assertThrows(UserError::class.java) { parseRootReport(listOf(stage)) }
+            assertEquals(stage=="RP_UNCONFIRMED",needsRootReview(problem))
+        }
+        assertFalse(needsRootReview(UserError("配置无效","Invalid configuration")))
+    }
+
     @Test fun independentStartupNeverRacesTheAndroidBootReceiver() {
         for (mode in listOf(Mode.TUN,Mode.TPROXY)) {
             assertTrue(bootEnabled(mode,setOf("boot")))

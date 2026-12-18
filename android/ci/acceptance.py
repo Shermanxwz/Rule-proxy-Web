@@ -419,13 +419,34 @@ def test_network():
 
 
 def test_tile():
+    assert os.environ.get("GITHUB_ACTIONS")=="true" and adb("shell","getprop","ro.kernel.qemu")=="1"
     component=PKG+"/org.ruleproxy.ProxyTile"
-    original=adb("shell","settings get secure sysui_qs_tiles")
+    spec=f"custom({component})"
+    def tiles():
+        return adb("shell","settings get secure sysui_qs_tiles").split(",")
+    def verify_added(expected):
+        end=time.monotonic()+10
+        while time.monotonic()<end:
+            current=tiles()
+            if (spec in current)==expected:
+                return current
+            time.sleep(.3)
+        raise AssertionError(("SystemUI tile registration",expected,current))
+    original=tiles()
+    assert spec not in original
     adb("shell","input keyevent HOME")
+    time.sleep(1)
     try:
+        # SystemUI on Android 15 reverts direct writes to sysui_qs_tiles.
+        # Register through StatusBarManagerService and check the user-visible
+        # tile list before interacting with the actual Quick Settings panel.
         start=len(logs())
-        adb("shell",f"settings put secure sysui_qs_tiles 'custom({component}),internet,bt'")
+        adb("shell","cmd statusbar add-tile",component)
+        current=verify_added(True)
+        print("SystemUI tile position",current.index(spec))
         adb("shell","cmd statusbar expand-settings")
+        time.sleep(1)
+        screenshot("17-inactive-tile")
         events_since(start,"Tile state=1")
         start=len(logs())
         adb("shell","cmd statusbar click-tile",component)
@@ -440,8 +461,8 @@ def test_tile():
         print("PASS SystemUI listens to the real tile, starts and stops a working VPN without opening the app")
     finally:
         adb("shell","cmd statusbar collapse")
-        adb("shell","settings delete secure sysui_qs_tiles" if original=="null"
-            else f"settings put secure sysui_qs_tiles '{original}'")
+        adb("shell","cmd statusbar remove-tile",component)
+        verify_added(False)
     adb("shell","am","start","-W","-n",PKG+"/org.ruleproxy.MainActivity")
     find("启动")
 

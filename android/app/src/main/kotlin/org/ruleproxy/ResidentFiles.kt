@@ -48,6 +48,7 @@ internal object ResidentFiles {
     private val flags get()=app.createDeviceProtectedStorageContext().noBackupFilesDir
     private val marker get()=File(flags,"root-generation")
     private val permit get()=File(flags,"root-enabled")
+    val enabled get()=permit.isFile
     fun authorize() {
         if (!permit.exists()) permit.persist("enabled".toByteArray())
     }

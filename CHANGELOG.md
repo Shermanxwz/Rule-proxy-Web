@@ -4,6 +4,10 @@
 
 - Android 的 VPN Service、TPROXY 和 TUN 改用独立于界面的前台服务进程。划掉最近任务不停止代理。系统回收服务后可按已授权的会话重建连接。
 - 核心中断时，VPN 保留接口并退避重试。Root 在旧会话清理确认后尝试恢复。设置增加后台运行说明、始终开启 VPN 与应用信息入口。
+- VPN 冷启动等待网络可用，切网后更新底层网络并清理失效连接与 DNS 缓存。锁屏启动只记录待解锁状态。恢复系统快捷磁贴，增加忽略电池优化申请入口。无界面且无实时通知时降低采样频率。
+- 可选择独立 Root 守护并启用 service.d 自启。配置按版本原子发布，启动前校验应用与 UID。手动停止会暂停后续自动启动。
+- The VPN waits for connectivity and refreshes its underlying network, connections and DNS cache on change. Device-protected startup flags defer profile access until unlock. Quick Settings, a battery exemption request and demand-based monitoring are included.
+- Optional independent Root supervision includes service.d startup, atomic generations and UID verification. Stop also disarms subsequent automatic starts.
 - Android runs VPN and root engines outside the dashboard process. Swiping away the task keeps an active service. Android may restore a reclaimed service. A failed VPN core can reconnect on the same interface. Root retries require a confirmed cleanup. Background settings link to Android's always-on VPN and app controls.
 - 本次桌面端只同步版本号和文档。Desktop changes are limited to versioning and documentation.
 

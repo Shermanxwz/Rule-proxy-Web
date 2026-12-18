@@ -281,7 +281,7 @@ private fun Home(navigate: (Int)->Unit, toggle: ()->Unit) {
                     }
                     val action: @Composable () -> Unit = {
                         Button(onClick=toggle,enabled=(Store.idle && !Resident.publishing) || Store.canStop ||
-                            (Store.checkRoot && !Store.attaching && !Resident.publishing),
+                            (Store.checkRoot && !Store.attaching && !Store.stopping && !Resident.publishing),
                             modifier=(if (tall) Modifier.fillMaxWidth() else Modifier.widthIn(min=102.dp))
                                 .heightIn(min=if(tall) 52.dp else 48.dp),shape=RoundedCornerShape(16.dp),
                             contentPadding=PaddingValues(horizontal=16.dp,vertical=9.dp),
@@ -305,6 +305,19 @@ private fun Home(navigate: (Int)->Unit, toggle: ()->Unit) {
                         scopeInfo(Modifier.weight(1f))
                         action()
                     }
+                }
+            }
+            if (Store.checkRoot) Panel {
+                if (Resident.stopSent) Text(text(
+                    "已请求停止。请恢复 Root 授权后检查状态，关闭独立守护可删除配置副本。",
+                    "Stop requested. Restore root access to check status. Disable independent mode to remove the files."),
+                    color=muted,fontSize=14.sp)
+                else {
+                    Text(text("独立代理可能仍在运行。即使 Root 授权失效，也能请求停止并暂停自启。",
+                        "The proxy may still be running. You can request a stop and pause startup without root access."),
+                        color=muted,fontSize=14.sp)
+                    Line(text("停止独立代理","Stop independent proxy"),text("请求停止","Request stop"),
+                        !Store.stopping && !Store.attaching) { Store.app.command(true) }
                 }
             }
             Traffic(s,chartHeight,tall)

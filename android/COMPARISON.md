@@ -29,6 +29,8 @@ Root 使用相同的 [asteriskd](https://github.com/Asterisk4Magisk/asteriskd/tr
 
 「独立 Root 守护」和「开机自启 · ROOT」各自可选。启用独立守护后，强行停止应用仍可能保留代理。配置及节点凭据会存入仅 Root 可读的私有目录。自启通过 [Magisk](https://topjohnwu.github.io/Magisk/guides.html)、[KernelSU](https://kernelsu.org/guide/module.html) 或 [APatch](https://apatch.dev/apm-guide.html) 的 `service.d` 执行，可在首次解锁前运行。应用数据清除或授权标记删除会请求停机。手动停止会暂停后续自启，点启动或重新开启自启可恢复。卸载前请先停止再关闭独立守护，删除脚本和配置副本。
 
+Root 管理器拒绝查询时，独立守护显示「状态待确认」并暂停下次自动启动。仍可从首页请求停止。恢复授权后点「检查状态」，需要继续自启时重新同步配置，需要卸载时关闭独立守护并清理副本。
+
 进入「设置 → 后台运行」可请求忽略电池优化、打开 Android VPN 设置和应用信息。使用[始终开启 VPN](https://developer.android.com/develop/connectivity/vpn#always-on) 时，首页提供「管理 VPN」。若同时启用阻止无 VPN 连接，分应用模式下未选中的应用可能断网。系统强行停止、VPN 权限被撤销或厂商禁用自启动，都可能中断恢复。没有后台弹窗、强制解锁、定时唤醒或自动操作系统授权。
 
 ## 接管后怎样转发

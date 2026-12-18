@@ -16,6 +16,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.ruleproxy.Store.text
 
+internal fun needsRootReview(error: Exception) = error is UserError &&
+    error.rootStage in setOf("denied","missing","timeout","RP_UNCONFIRMED")
+
 // The dashboard and tile are clients. Closing either never owns the lifetime
 // of the root supervisor. No Android service is started in independent mode.
 internal object Resident {
@@ -32,14 +35,29 @@ internal object Resident {
         private set
     var uncertain by mutableStateOf(false)
         private set
+    var stopSent by mutableStateOf(false)
+        private set
+
+    private fun withdrawalMessage()=text("已请求停止并暂停自启。恢复 Root 授权后，点检查状态，再关闭独立守护以删除副本。",
+        "Stop requested and startup paused. Restore root access, check status and turn off independent mode to remove the files.")
 
     // A denied status read is not evidence of a stopped session. Avoid
     // repeatedly asking for su whenever SystemUI opens the shade.
     fun restore() {
         uncertain=Store.independent && Store.prefs.getBoolean("root-check-required",false)
+        stopSent=uncertain && !ResidentFiles.enabled
     }
     private fun requireCheck(value: Boolean) {
+        // A failed privileged read must not authorize another launch. Leave
+        // an existing session alone until the user explicitly requests Stop.
+        if (value) {
+            needsSync=true
+            runCatching { ResidentFiles.invalidate() }.onFailure {
+                Store.message=text("无法暂停自动启动，请检查存储并手动停止。","Cannot pause startup. Check storage and stop manually.")
+            }
+        }
         uncertain=value
+        stopSent=value && !ResidentFiles.enabled
         Store.prefs.edit().putBoolean("root-check-required",value).apply()
     }
     fun checkStatus() {
@@ -62,7 +80,15 @@ internal object Resident {
         Store.message=""
         Store.scope.launch {
             try { operation(block) }
-            catch (e: Exception) { Store.message=issue(e) }
+            catch (e: Exception) {
+                if (Store.independent && !ResidentFiles.enabled) {
+                    requireCheck(true)
+                    Store.message=withdrawalMessage()
+                } else {
+                    if (Store.independent && needsRootReview(e)) requireCheck(true)
+                    Store.message=issue(e)
+                }
+            }
             finally { publishing=false }
         }
     }
@@ -114,29 +140,33 @@ internal object Resident {
         runCatching { ResidentFiles.invalidate() }.onFailure {
             Store.message=text("无法撤销旧配置，请先停止并检查存储","Cannot disarm the old configuration. Stop and check storage.")
         }
+        if (uncertain) return
         Store.scope.launch {
             if (id!=version.get()) return@launch
             pending?.cancel()
             pending=Store.scope.launch publishChange@{
                 delay(450)
-                if (!Store.independent || id!=version.get()) return@publishChange
+                if (!Store.independent || uncertain || id!=version.get()) return@publishChange
                 publishing=true
                 try {
                     operation {
-                        if (Store.independent && id==version.get()) {
-                            ResidentFiles.publish("boot" in Store.options) { version.get()==id && Store.independent }
+                        if (Store.independent && !uncertain && id==version.get()) {
+                            ResidentFiles.publish("boot" in Store.options) { version.get()==id && Store.independent && !uncertain }
                             if (version.get()==id) needsSync=false
                         }
                     }
                 } catch (e: CancellationException) { throw e }
-                catch (e: Exception) { Store.message=issue(e) }
+                catch (e: Exception) {
+                    if (needsRootReview(e)) requireCheck(true)
+                    Store.message=issue(e)
+                }
                 finally { publishing=false }
             }
         }
     }
 
     fun command(stop: Boolean) {
-        if (Store.stopping || !stop && (Store.working || publishing)) return
+        if (Store.stopping || !stop && (Store.working || publishing || uncertain)) return
         detach()
         Store.message=""
         if (stop) Store.stopping=true else Store.starting=true
@@ -148,6 +178,9 @@ internal object Resident {
                         // Even if su is refused, disable future launches. Do
                         // not mark the live engine stopped until confirmed.
                         ResidentFiles.revoke()
+                        // An explicit status retry is the only operation that
+                        // should request access again after a denial.
+                        if (uncertain) return@operation null
                         val reply=ResidentFiles.request("stop")
                         check(reply.state in setOf(RootState.STOPPED,RootState.IDLE))
                         reply
@@ -160,12 +193,17 @@ internal object Resident {
                     }
                 }
                 if (result!=null) applyReport(result)
+                else if (stop) {
+                    requireCheck(true)
+                    Store.message=withdrawalMessage()
+                }
             } catch (e: Exception) {
                 Store.message=issue(e)
-                if (stop || e is UserError && e.rootStage in setOf("denied","missing","timeout","RP_UNCONFIRMED")) {
+                if (stop || needsRootReview(e)) {
                     clear()
                     requireCheck(true)
                     needsSync=!ResidentFiles.configured
+                    if (stop && stopSent) Store.message=withdrawalMessage()
                 }
             } finally {
                 if (stop) Store.stopping=false else Store.starting=false
