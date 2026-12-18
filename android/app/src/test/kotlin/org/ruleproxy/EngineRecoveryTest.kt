@@ -57,7 +57,7 @@ class EngineRecoveryTest {
 
     @Test fun coldStartDoesNotSpinOrAbandonTheConnection() {
         val failures=Recovery()
-        assertEquals(listOf(1000L,2000L,4000L,8000L,16000L),List(5) { failures.retryAfter(it*10000L) })
+        assertEquals(listOf(1000L,2000L,4000L,8000L,16000L,32000L),List(6) { failures.retryAfter(it*10000L) })
         repeat(100) { assertEquals(60_000L,failures.retryAfter(it*10000L)) }
     }
 
