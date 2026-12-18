@@ -300,7 +300,9 @@ def test_resume():
     assert adb("shell","getprop","ro.kernel.qemu")=="1" and PKG.endswith(".debug")
     adb("shell","pm","revoke",PKG,"android.permission.POST_NOTIFICATIONS")
     adb("shell","cmd","appops","set","--user","0",PKG,"ACTIVATE_VPN","ignore")
-    # AppOps batches writes. An immediate reboot can restore the previous grant.
+    # Android 15's AccessPersistence queues writes on IoThread. AppOpService
+    # implements writeState() as a no-op, so write-settings alone isn't a
+    # persistence barrier. Keep adb unprivileged through this whole scenario.
     adb("shell","cmd","appops","write-settings")
     def verify_revoked():
         vpn=adb("shell","cmd","appops","get","--user","0",PKG,"ACTIVATE_VPN")
@@ -309,9 +311,12 @@ def test_resume():
         assert "android.permission.POST_NOTIFICATIONS: granted=false" in state
         assert "stopped=false" in state and "enabledComponents:" in state
     verify_revoked()
+    time.sleep(8)
+    verify_revoked()
     adb("shell","sync")
     reboot()
     verify_revoked()
+    print("PASS VPN and notification revocation persisted across a real reboot")
     end=time.monotonic()+60
     while time.monotonic()<end:
         if "needs-vpn-consent" in adb("shell",f"run-as {PKG} grep -o needs-vpn-consent shared_prefs/private.xml || true"):

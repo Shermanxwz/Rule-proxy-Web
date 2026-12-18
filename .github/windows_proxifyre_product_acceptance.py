@@ -544,6 +544,55 @@ def listener_pid(port):
     raise RuntimeError("Windows TCP owner table kept changing")
 
 
+def focus_edge_content(user, window, pid):
+    """Click exposed page content only in the disposable VM's verified Edge window."""
+    # A new Windows 11 account can open Start over the first browser. A
+    # background process calling SetForegroundWindow need not gain focus.
+    class MouseInput(ctypes.Structure):
+        _fields_ = [("dx", wintypes.LONG), ("dy", wintypes.LONG), ("data", wintypes.DWORD),
+                    ("flags", wintypes.DWORD), ("time", wintypes.DWORD), ("extra", ctypes.c_size_t)]
+
+    class Input(ctypes.Structure):
+        _fields_ = [("kind", wintypes.DWORD), ("mouse", MouseInput)]
+
+    user.WindowFromPoint.argtypes = [wintypes.POINT]
+    user.WindowFromPoint.restype = wintypes.HWND
+    user.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+    user.GetAncestor.restype = wintypes.HWND
+    user.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
+    user.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+    user.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(Input), ctypes.c_int]
+    user.SendInput.restype = wintypes.UINT
+    rect = wintypes.RECT()
+    if not user.GetWindowRect(window, ctypes.byref(rect)):
+        return
+    width, height = rect.right - rect.left, rect.bottom - rect.top
+    if width < 480 or height < 320:
+        return
+
+    def owned(point):
+        owner = wintypes.DWORD()
+        hit = user.WindowFromPoint(point)
+        if not hit or user.GetAncestor(hit, 2) != window:  # GA_ROOT
+            return False
+        user.GetWindowThreadProcessId(window, ctypes.byref(owner))
+        return owner.value == pid
+
+    for x in (rect.left + 70, rect.right - 70, rect.left + width // 2):
+        point = wintypes.POINT(x, rect.top + height * 2 // 3)
+        if not owned(point) or not user.SetCursorPos(point.x, point.y):
+            continue
+        actual = wintypes.POINT()
+        if not user.GetCursorPos(ctypes.byref(actual)) or not owned(actual):
+            continue
+        clicks = (Input * 2)()
+        clicks[0].mouse.flags, clicks[1].mouse.flags = 2, 4  # left down, up
+        if user.SendInput(2, clicks, ctypes.sizeof(Input)) != 2:
+            raise RuntimeError("Could not focus the disposable Edge window")
+        time.sleep(.25)
+        return
+
+
 def visible_window(pid):
     """Find and foreground only a visible top-level window of the owned actor."""
     user = ctypes.WinDLL("user32", use_last_error=True)
@@ -571,6 +620,8 @@ def visible_window(pid):
     for window, title in found:
         user.ShowWindow(window, 9)
         user.SetForegroundWindow(window)
+        if user.GetForegroundWindow() != window:
+            focus_edge_content(user, window, pid)
         if user.GetForegroundWindow() == window:
             return {"hwnd": int(window), "pid": pid, "title": title, "visible": True, "foreground": True}
     return None
@@ -741,6 +792,8 @@ def ordinary_suite(spec_path, result_path):
             check("visible_browser_window", window["visible"] and window["foreground"])
             check("visible_browser_response", action("wait_visible_receiver", token=ident)["ok"])
             time.sleep(1)
+            # The shell may take focus again while the receiver is checked.
+            result["browser_visible"]["window"] = wait_for(lambda: visible_window(process.pid), timeout=15)
             screenshot = LAB / "actors/visible-edge.png"
             result["browser_visible"].update(capture_visible_desktop(screenshot))
             check("visible_browser_png_created", result["browser_visible"]["screenshot_bytes"] > 33)
