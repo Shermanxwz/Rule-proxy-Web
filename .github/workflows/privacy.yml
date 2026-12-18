@@ -1,0 +1,16 @@
+name: Privacy
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  source:
+    if: startsWith(github.ref, 'refs/heads/') || github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python3 .github/privacy.py
+        env:
+          PRIVATE_MARKERS: ${{ secrets.PRIVATE_MARKERS }}

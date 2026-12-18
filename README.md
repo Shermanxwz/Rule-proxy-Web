@@ -4,12 +4,21 @@
 
 在 Windows 或 Linux 桌面上，用本地网页管理 Mihomo。导入自己的 YAML 配置后，可以只让选中的应用使用代理，也可以切换当前用户的系统代理。两种模式都无需 TUN。安装包不提供节点或订阅。
 
-**[v0.4.11 发布说明](https://github.com/Shermanxwz/Rule-proxy-Web/releases/tag/v0.4.11)** · [最新版本](https://github.com/Shermanxwz/Rule-proxy-Web/releases/latest)
+**[v0.5.0 发布说明](https://github.com/Shermanxwz/Rule-proxy-Web/releases/tag/v0.5.0)** · [最新版本](https://github.com/Shermanxwz/Rule-proxy-Web/releases/latest)
 
 | 平台 | 下载 | 第一次启动 |
 | --- | --- | --- |
-| Windows x64 | [联网安装包](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.4.11/RuleProxy-Web-0.4.11-windows-x64-online-setup.zip) · [SHA-256](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.4.11/SHA256SUMS.txt) | 校验并完整解压，运行 `Setup-Windows.cmd`，再运行 `Start-Windows.cmd`。首次安装需要联网下载依赖。 |
-| Linux x86-64 桌面 | [本版源码 ZIP](https://github.com/Shermanxwz/Rule-proxy-Web/archive/refs/tags/v0.4.11.zip) | 解压后在项目目录用当前桌面用户运行 `sh setup-linux.sh` 和 `sh start-linux.sh`。 |
+| Windows x64 | [联网安装包](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.0/RuleProxy-Web-0.5.0-windows-x64-online-setup.zip) · [SHA-256](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.0/SHA256SUMS.txt) | 校验并完整解压，运行 `Setup-Windows.cmd`，再运行 `Start-Windows.cmd`。首次安装需要联网下载依赖。 |
+| Linux x86-64 桌面 | [本版源码 ZIP](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.0/RuleProxy-Web-0.5.0-linux-x64.zip) | 解压后在项目目录用当前桌面用户运行 `sh setup-linux.sh` 和 `sh start-linux.sh`。 |
+| Android 8+ · arm64-v8a / x86_64 | [正式签名 APK](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.0/RuleProxy-0.5.0-android.apk) · [SHA-256](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.0/RuleProxy-0.5.0-android.apk.sha256) | 安装后导入 YAML 或 HTTPS 订阅，选择应用。无 Root 设备请选择 VPN Service。 |
+
+## Android 与私有同步
+
+- **Android** 支持默认的 TPROXY ROOT、TUN ROOT 和 VPN Service。可接管选中应用或全部应用。热点共享与开机自启需要 Root。使用 VPN Service 时请允许系统 VPN 请求。
+- **测试** 使用 Mihomo 1.19.35，默认统一延迟，Google 204 最多并发 8 路，单次超时 5 秒。独立测速监听仅绑定本机并要求认证。可保存排序，桌面端也能拖动节点卡片自定义顺序。测速会消耗流量。
+- **同步** 使用已有的私有 HTTPS WebDAV 目录。两端分别填写目录、用户名与应用密码。首次在源设备上传，另一端拉取，后续可智能合并独立改动。手动上传或拉取会替换目标端配置。拉取与合并前先停止核心。离线仍可正常启停。
+- [同步文件](sync/README.md)在云端**明文保存节点凭据**。当前节点与 DNS 默认不同步。桌面运行时继续采用受保护的 DoH，Android 优先采用源 DNS，缺失时使用加密 DNS。Android 应用名单另行备份。运行模式、端口、测速结果和日志留在本机。
+- 桌面源码采用 [MIT](LICENSE)。[Android](android/NOTICE.md) 基于 AsteriskMETA v1.3.5，独立采用 [GPL-3.0](android/LICENSE)。双端仅通过 WebDAV 数据文件互通。
 
 ## 在同一页选节点、测速和启动应用
 
@@ -18,7 +27,7 @@
 3. **选择范围**　按应用模式下，扫描已安装的程序或手动添加应用，再从面板启动。若需要遵循系统代理的程序一起切换，选择全局模式。
 4. **打开更多窗口**　对支持的 Chromium Web 应用，两端都可以从面板或桌面快捷方式打开新窗口。沿用已有浏览器资料时，同一资料中的登录状态也会沿用。
 
-v0.4.11 把当前节点、启停按钮、本机代理地址和分流范围放在页面顶部。支持浅色、深色或跟随系统外观。Windows 还改进了休眠恢复、后台轮询，以及快捷方式启动的临时面板与常驻面板之间的交接。
+控制台把当前节点、启停按钮、本机代理地址和分流范围放在页面顶部。支持浅色、深色或跟随系统外观。Windows 还改进了休眠恢复、后台轮询，以及快捷方式启动的临时面板与常驻面板之间的交接。
 
 ## 分流方式与边界
 
@@ -32,7 +41,7 @@ Windows 的实验性 WFP 出站守卫默认关闭。它和 ProxiFyre 透明转�
 
 ## 实现与验证
 
-- **安装依赖**　Mihomo `1.19.32`，Windows 使用 ProxiFyre `2.6.4` 与嵌入式 Python `3.14.8`。Linux 使用系统 Python 3.10 或更高版本。参阅 [Windows 依赖清单](ruleproxy/windows_proxy_pins.py) 和 [Linux 安装脚本](setup-linux.sh)。
+- **安装依赖**　Mihomo `1.19.35`，Windows 使用 ProxiFyre `2.6.4` 与嵌入式 Python `3.14.8`。Linux 使用系统 Python 3.10 或更高版本。参阅 [Windows 依赖清单](ruleproxy/windows_proxy_pins.py) 和 [Linux 安装脚本](setup-linux.sh)。
 - **控制台**　[Python 后端](ruleproxy/server.py) 提供本机 HTTP 接口。[前端](web/index.html) 使用本地 HTML、CSS 和 JavaScript。配置文件可能含有登录信息，提交故障报告前请隐去节点地址、密码和浏览器资料。
 - **测速**　[测速实现](ruleproxy/speedtest.py) 使用 `RuleProxySpeedtest`，与主策略组 `RuleProxySelected` 分开。服务端通过 `POST /api/node-speedtest` 启动测速，用 0.5 秒滑动窗口计算峰值。
 - **记录**　[更新日志](CHANGELOG.md) · [Windows 验收记录](verification/windows-2026-10-16/proxifyre-product) · [历史验证资料](verification/) · [许可](LICENSE) · [第三方组件](THIRD-PARTY.md)

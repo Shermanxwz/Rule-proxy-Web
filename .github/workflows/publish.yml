@@ -1,0 +1,92 @@
+name: Publish verified release
+on:
+  workflow_dispatch:
+    inputs:
+      check:
+        description: Successful main Check run ID for this SHA
+        required: true
+      android:
+        description: Successful main Android run ID for this SHA
+        required: true
+      privacy:
+        description: Successful main Privacy run ID for this SHA
+        required: true
+
+concurrency:
+  group: publish-ruleproxy
+  cancel-in-progress: false
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    if: github.ref == 'refs/heads/main'
+    timeout-minutes: 15
+    env:
+      DESKTOP: ${{ inputs.check }}
+      MOBILE: ${{ inputs.android }}
+      PRIVACY: ${{ inputs.privacy }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Require successful checks and exact commit identities
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          check() {
+            [[ "$1" =~ ^[0-9]+$ ]]
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1" | jq -e --arg sha "$GITHUB_SHA" --arg path ".github/workflows/$2.yml" '
+              .head_sha == $sha and .head_branch=="main" and .path==$path and .conclusion=="success"
+              and (.event=="push" or .event=="workflow_dispatch")'
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1/jobs" | jq -e '.total_count>0 and all(.jobs[]; .conclusion=="success")'
+          }
+          check "$DESKTOP" check
+          check "$MOBILE" android
+          check "$PRIVACY" privacy
+          gh run download "$DESKTOP" -n desktop-packages -D dist
+          gh run download "$MOBILE" -n signed-android -D dist
+      - name: Verify artifacts, certificate and release checksums
+        env:
+          PRIVATE_MARKERS: ${{ secrets.PRIVATE_MARKERS }}
+        run: |
+          set -euo pipefail
+          version="$(python3 -c 'from ruleproxy import __version__;print(__version__)')"
+          echo "TAG=v$version" >> "$GITHUB_ENV"
+          cp .github/release-notes.md dist/RELEASE.md
+          echo >> dist/RELEASE.md
+          echo "[Desktop CI]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$DESKTOP) · [Android CI]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$MOBILE) · [Privacy]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$PRIVACY)" >> dist/RELEASE.md
+          cd dist
+          test -s "RuleProxy-$version-android.apk"
+          test -s "RuleProxy-Web-$version-windows-x64-online-setup.zip"
+          test -s "RuleProxy-Web-$version-linux-x64.zip"
+          for f in *.zip *.apk; do sha256sum -c "$f.sha256"; done
+          tools="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
+          "$tools/apksigner" verify --print-certs *.apk | grep -F '758f738da6517c2fb29906802c9fd86c4a0634bce8a46fee2e42767d5d5ef9de'
+          sha256sum *.apk *.zip *.md > SHA256SUMS.txt
+          python3 ../.github/privacy.py *
+      - name: Publish the immutable candidate as Latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" -q .sha)" = "$GITHUB_SHA"
+          if gh release view "$TAG" --json tagName; then exit 1; fi
+          gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "RuleProxy $TAG · 桌面与 Android / Desktop and Android" --notes-file dist/RELEASE.md dist/*
+          gh release edit "$TAG" --draft=false --latest
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" -q .sha)" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" -q .tag_name)" = "$TAG"
+      - name: Anonymous public download and byte comparison
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/public"
+          for file in dist/*; do
+            name="$(basename "$file")"
+            curl -q -fsSL --retry 6 --retry-all-errors "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$name" -o "$RUNNER_TEMP/public/$name"
+            cmp "$file" "$RUNNER_TEMP/public/$name"
+            echo "Verified $name"
+          done
+          cd "$RUNNER_TEMP/public"
+          sha256sum -c SHA256SUMS.txt

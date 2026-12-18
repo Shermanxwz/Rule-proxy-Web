@@ -1,5 +1,14 @@
 # 更新记录
 
+## 0.5.0
+
+- 桌面和 Android 统一使用 Mihomo 1.19.35，默认启用 unified-delay，延迟测试最多 8 路并发，单次 5 秒。测速走独立认证通道，可按延迟或双向速率排序。
+- 新增私有 HTTPS WebDAV 上传、拉取与三方合并。按旧字节数补空格，重新下载校验后才更新合并基线。
+- Android 首版支持 TPROXY ROOT、TUN ROOT 和 VPN Service。分应用白名单单独备份。桌面端继续采用 MIT，Android 基于 AsteriskMETA 1.3.5，采用 GPL-3.0。
+- Both clients use Mihomo 1.19.35, unified delay, eight concurrent five-second probes, isolated throughput tests and saved node ordering.
+- Private HTTPS WebDAV supports pull, push and conflict-aware three-way merge with byte-for-byte verification and safe short writes.
+- The first Android release includes two root modes, per-app VPN and separate app-list backup. Desktop code remains MIT. Android derives from AsteriskMETA 1.3.5 under GPL-3.0.
+
 ## 0.4.11
 
 - 精简面板节点栏：移除节点排序切换控件，保持三列平铺节点的极简直观视图。

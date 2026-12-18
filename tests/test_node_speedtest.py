@@ -42,6 +42,7 @@ class _TargetServer:
     """Local HTTP target mimicking Cloudflare /__down and /__up endpoints."""
 
     def __init__(self) -> None:
+        self.head_count = 0
         self.uploaded_bytes = 0
         owner = self
 
@@ -50,6 +51,13 @@ class _TargetServer:
 
             def log_message(self, *_):
                 pass
+
+            def do_HEAD(self):
+                owner.head_count += 1
+                time.sleep(.03)
+                self.send_response(204 if self.path == "/generate_204" else 404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
 
             def do_GET(self):
                 if self.path.startswith("/__down"):

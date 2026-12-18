@@ -4,12 +4,21 @@
 
 Manage Mihomo from a local dashboard on Windows or Linux. Import your own YAML configuration and choose which apps use the proxy, or switch the current user’s system proxy. Both modes work without TUN. Bring your own nodes or subscription.
 
-**[v0.4.11 release notes](https://github.com/Shermanxwz/Rule-proxy-Web/releases/tag/v0.4.11)** · [Latest release](https://github.com/Shermanxwz/Rule-proxy-Web/releases/latest)
+**[v0.5.0 release notes](https://github.com/Shermanxwz/Rule-proxy-Web/releases/tag/v0.5.0)** · [Latest release](https://github.com/Shermanxwz/Rule-proxy-Web/releases/latest)
 
 | Platform | Download | First run |
 | --- | --- | --- |
-| Windows x64 | [Online installer](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.4.11/RuleProxy-Web-0.4.11-windows-x64-online-setup.zip) · [SHA-256](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.4.11/SHA256SUMS.txt) | Verify and extract the ZIP. Run `Setup-Windows.cmd`, then `Start-Windows.cmd`. Setup downloads dependencies on first use. |
-| Linux x86-64 desktop | [Source ZIP for this release](https://github.com/Shermanxwz/Rule-proxy-Web/archive/refs/tags/v0.4.11.zip) | Extract the archive. From the project directory, run `sh setup-linux.sh` and then `sh start-linux.sh` as your desktop user. |
+| Windows x64 | [Online installer](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.0/RuleProxy-Web-0.5.0-windows-x64-online-setup.zip) · [SHA-256](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.0/SHA256SUMS.txt) | Verify and extract the ZIP. Run `Setup-Windows.cmd`, then `Start-Windows.cmd`. Setup downloads dependencies on first use. |
+| Linux x86-64 desktop | [Source ZIP for this release](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.0/RuleProxy-Web-0.5.0-linux-x64.zip) | Extract the archive. From the project directory, run `sh setup-linux.sh` and then `sh start-linux.sh` as your desktop user. |
+| Android 8+ · arm64-v8a / x86_64 | [Signed APK](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.0/RuleProxy-0.5.0-android.apk) · [SHA-256](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.0/RuleProxy-0.5.0-android.apk.sha256) | Install, import YAML or an HTTPS subscription, then select apps. Choose VPN Service on non-root devices. |
+
+## Android and private sync
+
+- **Android** supports TPROXY ROOT by default, TUN ROOT, and VPN Service. Choose selected apps or all apps. Hotspot and boot options require root. Allow the VPN permission for VPN Service.
+- **Measurements** use Mihomo 1.19.35, unified delay to Google 204 (8 concurrent, 5 seconds) and a separate authenticated loopback listener for speed tests. Save the sorted order, or drag desktop cards to reorder them. Speeds use mobile data and differ with network conditions.
+- **Sync** uses an existing private HTTPS WebDAV folder. Set the folder, username and app password on each device. Push once, pull on the other device, then merge independent changes. An explicit push or pull replaces the destination. Stop the core before pull or merge. No server is required to start or stop.
+- The [v1 format](sync/README.md) stores node credentials **in plaintext** on your WebDAV server. DNS and selection are opt-in. The desktop runtime keeps its protected DoH policy. Android honors profile DNS and uses encrypted DNS defaults when absent. Android app selection has a separate backup. Modes, local ports, measurements and logs stay local.
+- Desktop source is [MIT](LICENSE). [Android](android/NOTICE.md) derives from AsteriskMETA v1.3.5 and uses [GPL-3.0](android/LICENSE). Clients share data through WebDAV only.
 
 ## Choose a node, test speeds and launch apps
 
@@ -18,7 +27,7 @@ Manage Mihomo from a local dashboard on Windows or Linux. Import your own YAML c
 3. **Choose a scope**　In per-app mode, scan installed programs or add an app manually, then launch it from the dashboard. Choose global mode to switch apps that honor the system proxy together.
 4. **Open another window**　On both platforms, supported Chromium web apps can open additional windows from the dashboard or desktop shortcuts. Reusing a browser profile also reuses its signed-in sessions.
 
-Version 0.4.11 groups the active node, start and stop controls, local proxy address and routing scope at the top of the page. Choose a light, dark or system theme. Windows also improves wake recovery, reduces background polling and lets the resident dashboard take over from a temporary instance started by a shortcut.
+The dashboard groups the active node, start and stop controls, local proxy address and routing scope at the top of the page. Choose a light, dark or system theme. Windows also improves wake recovery, reduces background polling and lets the resident dashboard take over from a temporary instance started by a shortcut.
 
 ## How routing works
 
@@ -32,7 +41,7 @@ The experimental Windows WFP outbound guard is off by default. It conflicts with
 
 ## Implementation and verification
 
-- **Dependencies**　Mihomo `1.19.32`, with ProxiFyre `2.6.4` and embedded Python `3.14.8` on Windows. Linux uses system Python 3.10 or later. See the [Windows pins](ruleproxy/windows_proxy_pins.py) and [Linux setup script](setup-linux.sh).
+- **Dependencies**　Mihomo `1.19.35`, with ProxiFyre `2.6.4` and embedded Python `3.14.8` on Windows. Linux uses system Python 3.10 or later. See the [Windows pins](ruleproxy/windows_proxy_pins.py) and [Linux setup script](setup-linux.sh).
 - **Dashboard**　The [Python backend](ruleproxy/server.py) provides local HTTP endpoints. The [frontend](web/index.html) uses local HTML, CSS and JavaScript. Configurations may contain credentials. Remove node addresses, passwords and browser profile details before sharing diagnostics.
 - **Speed tests**　The [speed test implementation](ruleproxy/speedtest.py) uses `RuleProxySpeedtest` separately from the main `RuleProxySelected` selector. `POST /api/node-speedtest` starts a test. A 0.5-second sliding window measures peaks.
 - **Project records**　[Changelog](CHANGELOG.md) · [Windows acceptance reports](verification/windows-2026-10-16/proxifyre-product) · [Verification archive](verification/) · [License](LICENSE) · [Third-party components](THIRD-PARTY.md)

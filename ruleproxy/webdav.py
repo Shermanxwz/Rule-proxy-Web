@@ -59,7 +59,7 @@ class Dav:
             headers["If-Match"] = etag
         elif self.request("GET")[0] != old:
             raise ValueError(CONFLICT)
-        body = body.ljust(len(old or b" "))
+        body = body.ljust(len(old or b""))
         self.request("PUT", body, headers)
         if self.request("GET")[0] != body:
             raise ValueError("云端回读校验失败，本机配置未替换。")
@@ -151,7 +151,7 @@ class Sync:
             self.options = json.loads(self.path.read_text(encoding="utf-8"))
             if not isinstance(self.options, dict):
                 raise ValueError()
-        except (ValueError, OSError):
+        except (ValueError, OSError, RecursionError):
             self.options = {}
 
     def public(self):

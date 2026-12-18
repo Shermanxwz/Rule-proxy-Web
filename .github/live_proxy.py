@@ -1,0 +1,79 @@
+"""Hosted Windows/Linux. Exercise the two actual Mihomo selectors against loopback-only fixtures."""
+from contextlib import ExitStack
+import http.client
+import json
+from pathlib import Path
+import secrets
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.parse
+import urllib.request
+
+import yaml
+from smoke_panel import free_ports, port_open, wait_for
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT), str(ROOT/"tests")]
+from ruleproxy.config import compile_config, APP_GROUP, SPEEDTEST_GROUP
+from ruleproxy.speedtest import run_speedtest
+from test_node_speedtest import _AuthConnectProxy, _TargetServer
+
+
+def exercise():
+    binary = ROOT/("bin/windows-amd64/mihomo.exe" if sys.platform=="win32" else "bin/linux-amd64/mihomo")
+    with ExitStack() as resources:
+        origin = _TargetServer()
+        resources.callback(origin.close)
+        gateways = {k: _AuthConnectProxy(("node", k)) for k in ("A","B")}
+        for gateway in gateways.values():
+            resources.callback(gateway.close)
+        data = yaml.safe_load(json.loads((ROOT/"sync/profile.json").read_text(encoding="utf-8"))["yaml"])
+        for node in data["proxies"]:
+            name = node["name"]
+            node.update(type="http", port=gateways[name].port, username="node", password=name)
+        mixed, api, probe = free_ports(3)
+        auth = ("probe",secrets.token_urlsafe(24))
+        secret = secrets.token_urlsafe(32)
+        compiled = compile_config(yaml.safe_dump(data), secret=secret, controller_port=api, mixed_port=mixed,
+                                  probe_port=probe, probe_auth=auth)
+        config = yaml.safe_load(compiled.text)
+        assert config["unified-delay"] is True
+        # Resolve only the synthetic upstream proxies inside the disposable test process.
+        for proxy in config["proxies"]:
+            proxy["server"] = "127.0.0.1"
+        folder = Path(resources.enter_context(tempfile.TemporaryDirectory()))
+        file = folder/"config.yaml"
+        file.write_text(yaml.safe_dump(config),encoding="utf-8")
+        core = subprocess.Popen([str(binary),"-d",str(folder),"-f",str(file)])
+        resources.callback(core.wait, 15)
+        resources.callback(core.terminate)
+        wait_for(lambda: port_open(api), 20,"Mihomo API",core)
+        def call(path, body=None):
+            url = f"http://127.0.0.1:{api}/proxies/{path}"
+            req = urllib.request.Request(url,method="PUT" if body else "GET",
+                data=json.dumps(body).encode() if body else None,
+                headers={"Authorization":"Bearer "+secret,"Content-Type":"application/json"})
+            with urllib.request.urlopen(req,timeout=8) as res:
+                return json.loads(res.read() or b"{}")
+        assert call(APP_GROUP)["now"]=="A"
+        query = urllib.parse.urlencode({"url":f"http://127.0.0.1:{origin.port}/generate_204",
+                                         "timeout":5000,"expected":"204"})
+        ms = call("B/delay?"+query)["delay"]
+        assert ms>0 and origin.head_count>=2, (ms,origin.head_count)
+        call(SPEEDTEST_GROUP,{"name":"B"})
+        bad = http.client.HTTPConnection("127.0.0.1",probe,timeout=4)
+        bad.request("CONNECT",f"127.0.0.1:{origin.port}")
+        assert bad.getresponse().status==407
+        bad.close()
+        before = gateways["B"].connect_count
+        result = run_speedtest(probe,auth,host="127.0.0.1",port=origin.port,streams=2,duration=.5,timeout=5,use_tls=False)
+        assert result["download_peak_mbps"]>0 and result["upload_peak_mbps"]>0
+        assert gateways["B"].connect_count>=before+4 and gateways["A"].connect_count==0
+        assert call(APP_GROUP)["now"]=="A" and call(SPEEDTEST_GROUP)["now"]=="B"
+        print("PASS unified delay",ms,"ms",origin.head_count,"HEADs, 407 without auth, A stable, B measured",result)
+
+
+if __name__ == "__main__":
+    exercise()

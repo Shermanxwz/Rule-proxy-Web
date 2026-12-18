@@ -1,13 +1,21 @@
 # Third-party components
 
-The Windows 0.4.0 personal offline package uses the following fixed components. Source checkouts do not commit these runtime binaries or user configuration. Asset URLs and SHA-256 values are recorded in [windows_proxy_pins.py](ruleproxy/windows_proxy_pins.py); the built package records each shipped file in `package-manifest.json`.
+## License boundaries
+
+Desktop source (`ruleproxy/` and `web/`) is [MIT](LICENSE). [Android](android/) is independently distributed under [GPL-3.0](android/LICENSE), derived from [AsteriskMETA v1.3.5](https://github.com/Asterisk4Magisk/AsteriskMETA/tree/v1.3.5). See [upstream notices and source links](android/NOTICE.md). Clients exchange only [WebDAV data files](sync/README.md). No Android code is linked into desktop packages. Android uses the upstream Android Mihomo binaries pinned by SHA-256 in [the preparation script](android/ci/prepare.sh). Android and desktop libraries and tools retain their respective licenses.
+
+桌面端源码采用 MIT。Android 基于 AsteriskMETA v1.3.5，独立采用 GPL-3.0。双端仅通过 WebDAV 数据文件互通。
+
+## Desktop components
+
+The Windows 0.5.0 personal offline package uses the following fixed components. Source checkouts do not commit these runtime binaries or user configuration. Asset URLs and SHA-256 values are recorded in [windows_proxy_pins.py](ruleproxy/windows_proxy_pins.py); the built package records each shipped file in `package-manifest.json`.
 
 | Component | Version | License and source |
 |---|---|---|
 | ProxiFyre | 2.6.4 | **AGPL-3.0**. [Source](https://github.com/wiresock/proxifyre/tree/v2.6.4), [license](https://github.com/wiresock/proxifyre/blob/v2.6.4/LICENSE), [source archive](https://github.com/wiresock/proxifyre/archive/refs/tags/v2.6.4.tar.gz). The unmodified official setup and MSI are bundled; its external VC/NDIS payloads are staged from the fixed Burn manifest, with the license in `licenses/PROXIFYRE-LICENSE`. |
 | Windows Packet Filter / WinpkFilter signed driver installer | 3.6.2.1 x64 | Separate NT KERNEL driver license; **not covered by ProxiFyre's AGPL or the user-mode library's MIT license**. Official [personal/academic terms](https://www.ntkernel.com/windows-packet-filter/licensing/) provide free non-commercial personal use without an expiry. Commercial redistribution rights are separate. [Official release assets](https://github.com/wiresock/ndisapi/releases/tag/v3.6.2). |
 | NDISAPI user-mode library source | v3.6.2 | MIT. [Source and license](https://github.com/wiresock/ndisapi/tree/v3.6.2). Notice shipped in `licenses/NDISAPI-LICENSE`. This license does not grant rights to the separately licensed kernel driver. |
-| Mihomo | v1.19.32 | GPL-3.0. [Source and license](https://github.com/MetaCubeX/mihomo/tree/v1.19.32), [source archive](https://github.com/MetaCubeX/mihomo/archive/refs/tags/v1.19.32.tar.gz). License shipped as `bin/windows-amd64/MIHOMO-LICENSE`. |
+| Mihomo | v1.19.35 | GPL-3.0. [Source and license](https://github.com/MetaCubeX/mihomo/tree/v1.19.35), [source archive](https://github.com/MetaCubeX/mihomo/archive/refs/tags/v1.19.35.tar.gz). License shipped as `bin/windows-amd64/MIHOMO-LICENSE`. |
 | Microsoft Visual C++ x64 Redistributable | Pinned official asset in `windows_proxy_pins.py` | Microsoft software license, supplied unchanged as `installers/VC_redist.x64.exe`. [Official documentation and redistribution conditions](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files). The Microsoft license is independent of this project's license. |
 | Python Windows embeddable distribution | 3.14.8 | PSF License Agreement and notices for bundled libraries. [Official release](https://www.python.org/downloads/release/python-3148/); license in `python/LICENSE.txt`. The controlled `python314._pth` is adjusted to load the private product and vendor directories. |
 | PyYAML | 6.0.3 on Windows | MIT. [Source and license](https://github.com/yaml/pyyaml/tree/6.0.3); wheel notices in `vendor/pyyaml-*.dist-info/`. Linux uses its system package or the version installed into `vendor/` by setup. |

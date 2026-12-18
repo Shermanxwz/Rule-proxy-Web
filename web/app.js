@@ -560,6 +560,20 @@
     }
   }
 
+  let draggedNode = null;
+  async function moveNode(name, target) {
+    const order = sortedNodes().map(nodeName);
+    const index = order.indexOf(name);
+    if (index < 0 || target < 0 || target >= order.length || index === target) return;
+    order.splice(index, 1);
+    order.splice(target, 0, name);
+    if (await mutate('/api/node-order', { body: {order} })) {
+      $('node-sort').value = 'custom';
+      renderNodes();
+      setNotice('已保存自定义顺序。');
+    }
+  }
+
   let measurementEpoch = 0;
   function clearMeasurements() {
     measurementEpoch++;
@@ -627,6 +641,24 @@
         select.append(metricsEl);
       }
       select.addEventListener('click', () => { if (!selected) mutate('/api/node', { body: { name } }); });
+      card.draggable = true;
+      card.addEventListener('dragstart', event => {
+        draggedNode = name;
+        event.dataTransfer.setData('application/x-ruleproxy-node', 'move');
+      });
+      card.addEventListener('dragover', event => { if (draggedNode) event.preventDefault(); });
+      card.addEventListener('drop', event => {
+        if (!draggedNode) return;
+        event.preventDefault();
+        moveNode(draggedNode, nodes.indexOf(node));
+        draggedNode = null;
+      });
+      card.addEventListener('dragend', () => { draggedNode = null; });
+      select.addEventListener('keydown', event => {
+        if (!event.altKey || !['ArrowUp','ArrowDown'].includes(event.key)) return;
+        event.preventDefault();
+        moveNode(name, nodes.indexOf(node) + (event.key === 'ArrowUp' ? -1 : 1));
+      });
       const actions = textElement('div', 'node-card-actions');
       const result = nodeResults.get(name);
       const label = testingNodes.has(name) ? '测试中…' : result === null ? '失败' : Number.isInteger(result) ? `${result} ms` : '延迟';
@@ -805,7 +837,7 @@
     ui.configState.className = `pill ${state.imported ? 'pill-ready' : ''}`;
     if (document.activeElement !== ui.core) ui.core.value = state.core_path || '';
     renderNodes();
-    ui.nodeHint.textContent = state.running ? '点击卡片切换节点；延迟测 Google 204，测速经本机独立测速通道测下载/上传峰值（Mbps），不切换当前正在使用的节点。' : '点击卡片选择节点；启动核心后可测试延迟与下载/上传峰值速度。';
+    ui.nodeHint.textContent = '拖动节点或按 Alt + ↑ ↓ 调整顺序。' + (state.running ? '点击卡片切换节点；延迟测 Google 204，测速经本机独立测速通道测下载/上传峰值（Mbps），不切换当前正在使用的节点。' : '点击卡片选择节点；启动核心后可测试延迟与下载/上传峰值速度。');
     ui.proxy.textContent = state.proxy_url || '等待配置';
     const ports = state.ports || {};
     const portParts = [];

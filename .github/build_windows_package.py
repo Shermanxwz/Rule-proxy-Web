@@ -28,7 +28,7 @@ PYYAML_SHA256 = pins.ASSETS['pyyaml']['sha256']
 PTH_TEXT = pins.PTH_TEXT
 FOLDER = pins.INSTALL_FOLDER
 INCLUDE = ('Run-RuleProxy.py', 'Start-Windows.cmd', 'Setup-Windows.cmd',
-           'README.md', 'CHANGELOG.md', 'LICENSE', 'THIRD-PARTY.md', 'ruleproxy/', 'web/',
+           'README.md', 'README.en.md', 'CHANGELOG.md', 'LICENSE', 'THIRD-PARTY.md', 'ruleproxy/', 'web/',
            'scripts/windows-setup.ps1', 'scripts/windows-uninstall.ps1',
            'Recover-Windows-Network.cmd', 'scripts/windows-network-recover.ps1',
            'docs/windows-network-recovery.md')
