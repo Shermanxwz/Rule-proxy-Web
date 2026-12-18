@@ -195,7 +195,13 @@ internal object Store {
             }
             baseline.persist(remote.json().toString().toByteArray())
         }
-        status=text("已验证","Verified")+" · $action"
+        status=when(action) {
+            "pull" -> text("已拉取并验证","Pulled and verified")
+            "push" -> text("已上传并回读验证","Uploaded and verified")
+            "merge" -> text("已合并并验证","Merged and verified")
+            "backup" -> text("已备份并验证应用名单","App list backed up and verified")
+            else -> text("已恢复应用名单","App list restored")
+        }
     }
 
     fun fetch(url: String) = task {

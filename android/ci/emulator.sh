@@ -3,9 +3,14 @@ set -euo pipefail
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
 mkdir -p ci/screens
 sudo chmod 666 /dev/kvm
-image='system-images;android-35;google_apis;x86_64'
+image='system-images;android-35;default;x86_64'
+sdkmanager --list > "$RUNNER_TEMP/available.txt"
+if ! grep -Fq "$image " "$RUNNER_TEMP/available.txt"; then image='system-images;android-35;google_apis;x86_64'; fi
+echo "Using $image"
 sdkmanager --install emulator platform-tools "$image" > "$RUNNER_TEMP/sdk.log"
 echo no | avdmanager create avd --force --name acceptance --package "$image" --device pixel_6
+avd="${ANDROID_AVD_HOME:-$HOME/.android/avd}/acceptance.avd/config.ini"
+sed -i -E 's/^hw.lcd.density *=.*/hw.lcd.density=380/;s/^hw.keyboard *=.*/hw.keyboard=yes/' "$avd"
 emulator -avd acceptance -no-window -no-boot-anim -no-snapshot -noaudio -no-metrics -gpu swiftshader -accel on -cores 4 -memory 3584 -camera-back none -camera-front none > "$RUNNER_TEMP/emulator.log" 2>&1 &
 pid=$!
 cleanup() {
@@ -15,10 +20,11 @@ cleanup() {
 }
 trap cleanup EXIT
 timeout 240 bash -c 'adb wait-for-device; until adb shell getprop sys.boot_completed | grep -q 1; do sleep 2; done' || exit 1
-adb shell cmd package wait-for-handler --timeout 30000 || true
+sleep 12
 adb shell input keyevent 82
-adb shell wm size 1080x2400
-adb shell wm density 380
+adb shell wm size
+adb shell wm density
+adb shell settings put secure show_ime_with_hard_keyboard 0
 for scale in window_animation_scale transition_animation_scale animator_duration_scale; do adb shell settings put global "$scale" 0; done
 adb shell settings put system screen_off_timeout 1800000
 adb install -r -g app/build/outputs/apk/debug/app-debug.apk

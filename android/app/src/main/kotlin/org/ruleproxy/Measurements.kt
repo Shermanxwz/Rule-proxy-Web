@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0
 package org.ruleproxy
 
+import java.util.concurrent.Executors
+import okhttp3.RequestBody
+import okio.BufferedSink
 import okhttp3.Call
 import okhttp3.Credentials
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -71,19 +74,66 @@ internal class Core(val ports: Ports) {
         }
     }
 
-    private fun rate(upload: Boolean): Double {
-        val size = if (upload) 2*1024*1024 else 8*1024*1024
+    private fun stream(upload: Boolean, meter: Meter) {
+        check(!cancelled.get())
+        val buffer = ByteArray(65536)
+        var sent = 0L
         val request = Request.Builder().header("Connection","close").header("Accept-Encoding","identity")
-        if (upload) request.url(Targets.up).post(ByteArray(size).toRequestBody("application/octet-stream".toMediaType()))
-        else request.url(Targets.down)
-        val call = tunnel.newCall(request.build())
-        val start = System.nanoTime()
-        return measured(call) { response ->
+            .header("Cache-Control","no-store").header("User-Agent","RuleProxy-Speedtest/1.0")
+        val url = if (upload) Targets.up else Targets.down
+        request.url(url)
+        // Plain HTTP is restricted to the emulator fixture. HTTPS authorizes the CONNECT only.
+        if (BuildConfig.DEBUG && !url.toHttpUrl().isHttps) request.header("Proxy-Authorization",auth)
+        if (upload) request.post(object : RequestBody() {
+            override fun contentType() = "application/octet-stream".toMediaType()
+            override fun isOneShot() = true
+            override fun writeTo(sink: BufferedSink) {
+                val deadline = meter.start(true)
+                while (sent < 16 * 1024 * 1024 && System.nanoTime() < deadline) {
+                    check(!cancelled.get())
+                    sink.write(buffer)
+                    sent += buffer.size
+                    if (sent > 512 * 1024) meter.record(buffer.size)
+                }
+            }
+        })
+        measured(tunnel.newCall(request.build())) { response ->
             check(response.isSuccessful)
-            val read = response.bounded(size).size
-            val elapsed = (System.nanoTime()-start).coerceAtLeast(1)
-            if (!upload) check(read == size)
-            size * 8000.0 / elapsed
+            if (upload) {
+                response.bounded(1024 * 1024)
+                meter.finish(sent)
+            } else {
+                val input = response.body!!.byteStream()
+                val deadline = meter.start(false)
+                var received = 0L
+                while (received < 25 * 1024 * 1024 && System.nanoTime() < deadline) {
+                    check(!cancelled.get())
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    meter.record(n)
+                    received += n
+                }
+                meter.finish(received)
+            }
+        }
+    }
+
+    private fun rate(upload: Boolean): Double? {
+        val meter = Meter()
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            val workers = List(2) {
+                pool.submit {
+                    try { stream(upload,meter) }
+                    catch (e: Exception) {
+                        if (BuildConfig.DEBUG) android.util.Log.d("RuleProxy","Transfer: "+e.javaClass.simpleName)
+                    }
+                }
+            }
+            workers.forEach { it.get() }
+            return meter.peak(upload)
+        } finally {
+            pool.shutdownNow()
         }
     }
 

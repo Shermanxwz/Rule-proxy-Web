@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: GPL-3.0
+package org.ruleproxy
+
+// Coordinates both streams. All timestamps are monotonic nanoseconds.
+internal class Meter {
+    private var start: Long? = null
+    private var end = 0L
+    private var total = 0L
+    private var confirmed = 0L
+    private val timeline = ArrayList<Pair<Long, Long>>()
+
+    @Synchronized fun start(upload: Boolean, now: Long = System.nanoTime()): Long {
+        if (start == null) {
+            start = now
+            if (!upload) timeline.add(now to 0L)
+        }
+        return start!! + 4_000_000_000L
+    }
+
+    @Synchronized fun record(count: Int, now: Long = System.nanoTime()) {
+        total += count
+        timeline.add(maxOf(timeline.lastOrNull()?.first ?: now, now) to total)
+    }
+
+    @Synchronized fun finish(bytes: Long, now: Long = System.nanoTime()) {
+        if (bytes > 0) {
+            confirmed += bytes
+            end = maxOf(now,end)
+        }
+    }
+
+    @Synchronized fun peak(upload: Boolean): Double? {
+        val begin = start ?: return null
+        if (confirmed <= 0) return null
+        val avg = confirmed * 8000.0 / (end - begin).coerceAtLeast(50_000_000L)
+        val first = timeline.firstOrNull()?.first ?: return avg
+        fun window(warmup: Long): Double {
+            var left = 0
+            var best = 0.0
+            for (right in 1 until timeline.size) {
+                val (time,bytes) = timeline[right]
+                while (left + 1 < right && time - timeline[left + 1].first >= 500_000_000L) left++
+                val (from,previous) = timeline[left]
+                if (time - from >= 500_000_000L && from - first >= warmup)
+                    best = maxOf(best, (bytes - previous) * 8000.0 / (time - from))
+            }
+            return best
+        }
+        val measured = window(250_000_000L).takeIf { it > 0 } ?: window(0)
+        return maxOf(measured,avg).let { if (upload) minOf(it,avg*2.5) else it }
+    }
+}

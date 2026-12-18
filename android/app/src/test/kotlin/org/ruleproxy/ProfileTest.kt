@@ -97,3 +97,22 @@ class SyncTest {
         assertFalse(bridgeConfig(p,false).contains("ipv6:"))
     }
 }
+
+class MeterTest {
+    @Test fun timeWindowAndUploadConfirmation() {
+        val m = Meter()
+        assertEquals(4_000_000_000L, m.start(false,0))
+        assertEquals(4_000_000_000L, m.start(false,1))
+        m.record(100000,250000000)
+        m.record(1000000,750000000)
+        assertNull(m.peak(false))
+        m.finish(1100000,1000000000)
+        assertEquals(16.0,m.peak(false)!!,0.01)
+        val u = Meter()
+        u.start(true,0)
+        u.record(100000,100000000)
+        u.record(2000000,600000000)
+        u.finish(2100000,2100000000)
+        assertEquals(20.0,u.peak(true)!!,0.01)
+    }
+}

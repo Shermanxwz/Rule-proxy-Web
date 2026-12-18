@@ -92,8 +92,18 @@ private fun ComponentActivity.Dashboard() {
         val consent=rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
             if (it.resultCode==Activity.RESULT_OK && Store.mode==Mode.VPN) command()
         }
-        val notify=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
-        fun goBack() { page=if (page==7) 6 else if (page>=4) 3 else 0 }
+        fun requestStart() {
+            if (!Store.idle) return
+            val request=if (Store.mode==Mode.VPN) VpnService.prepare(this@Dashboard) else null
+            if (request!=null) consent.launch(request) else command()
+        }
+        val notify=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { requestStart() }
+        var parent by rememberSaveable { mutableIntStateOf(3) }
+        fun open(next: Int) {
+            if (next in 4..6) parent=page
+            page=next
+        }
+        fun goBack() { page=if (page==7) 6 else if (page>=4) parent else 0 }
         BackHandler(page!=0) { goBack() }
         Scaffold(containerColor=colors.background,bottomBar={
             if (page<4) Surface(color=colors.surface) {
@@ -124,22 +134,21 @@ private fun ComponentActivity.Dashboard() {
                     }
                     if (Store.working) LinearProgressIndicator(Modifier.fillMaxWidth())
                     when (page) {
-                        0 -> Home({ page=it }) {
+                        0 -> Home(::open) {
                             when {
                                 Store.core!=null -> command(true)
                                 Store.profile==null -> page=2
-                                !Store.all && Store.apps.isEmpty() -> page=4
+                                !Store.all && Store.apps.isEmpty() -> open(4)
                                 else -> {
                                     if (Build.VERSION.SDK_INT>=33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=0)
                                         notify.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-                                    val request=if (Store.mode==Mode.VPN) VpnService.prepare(this@Dashboard) else null
-                                    if (request!=null) consent.launch(request) else command()
+                                    else requestStart()
                                 }
                             }
                         }
                         1 -> Proxies()
-                        2 -> Profiles { page=it }
-                        3 -> Settings { page=it }
+                        2 -> Profiles(::open)
+                        3 -> Settings(::open)
                         4 -> Apps()
                         5 -> DAV()
                         6 -> About { page=it }
@@ -183,7 +192,7 @@ private fun Home(navigate: (Int)->Unit, toggle: ()->Unit) {
                         .clickable { navigate(3) }.padding(horizontal=12.dp,vertical=6.dp),color=Color.White,fontSize=12.sp)
                 }
                 Text(Store.profile?.active ?: text("添加配置","Add a profile"),maxLines=2,overflow=TextOverflow.Ellipsis,
-                    fontSize=25.sp,fontWeight=FontWeight.SemiBold,color=Color.White,modifier=Modifier.clickable { navigate(1) })
+                    fontSize=25.sp,fontWeight=FontWeight.SemiBold,color=Color.White,modifier=Modifier.clickable { navigate(if (Store.profile==null) 2 else 1) })
                 Button(onClick=toggle,enabled=!Store.starting,modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(14.dp),
                     colors=ButtonDefaults.buttonColors(containerColor=Color.White,contentColor=Jade)) {
                     Text(when { Store.starting -> text("处理中…","Working…"); running -> text("停止","Stop")

@@ -41,8 +41,18 @@ private fun parse(source: String): Fields {
     val data = root.filterKeys { it in listOf("proxies","proxy-groups","rules","dns") }
     @Suppress("UNCHECKED_CAST")
     val portable = normalize(data, 0) as Fields
-    val dns = portable["dns"] as? Map<*, *> ?: return portable
-    return portable + ("dns" to dns.filterKeys { it != "listen" })
+    val filtered = portable.toMutableMap()
+    filtered["proxies"] = portable.entriesFor("proxies").map { proxy ->
+        val kind = (proxy.getValue("type") as String).lowercase()
+        if (kind in setOf("direct","reject","reject-drop","pass","dns","compatible"))
+            mapOf("name" to proxy.name,"type" to kind)
+        else proxy + ("type" to kind)
+    }
+    if ("dns" in portable) {
+        val dns = portable.getValue("dns") as Map<*, *>
+        filtered["dns"] = dns.filterKeys { it != "listen" }
+    }
+    return filtered
 }
 
 @Suppress("UNCHECKED_CAST")
@@ -60,17 +70,18 @@ internal data class Profile(val source: Fields, val order: List<String>, val sel
         val groups = source.entriesFor("proxy-groups")
         val all = (proxies + groups).map { it.name }
         require(all.distinct().size == all.size && names.isNotEmpty())
-        require(all.none { it.isBlank() || it.length > 200 || it in listOf(SELECT, PROBE, DNS) ||
-            it.uppercase() in setOf("DIRECT","GLOBAL","REJECT","REJECT-DROP","PASS","COMPATIBLE") })
+        require(all.none { it.isBlank() || it.length > 200 || it in listOf(SELECT, PROBE, DNS,"RuleProxyApp") ||
+            it.uppercase() in setOf("DIRECT","GLOBAL","REJECT","REJECT-DROP","PASS","PASS-RULE","COMPATIBLE") })
         nodes.forEach {
             require(it["type"] in listOf("anytls","http","hysteria","hysteria2","mieru","shadowtls","snell",
                 "socks5","ssh","ss","ssr","trojan","tuic","vless","vmess","wireguard"))
-            require((it["server"] as String).isNotBlank() && (it["port"] as Number).toInt() in 1..65535)
+            require((it["server"] as String).isNotBlank() && (it["port"] as Int) in 1..65535)
+            if (it["type"]=="vless") require((it["uuid"] as String).isNotBlank())
         }
         groups.forEach { group ->
             require(group["type"] in setOf("select","url-test","fallback","load-balance") && "use" !in group)
             (group["proxies"] as? List<*>)?.forEach {
-                require(it in all || it in listOf("DIRECT","REJECT","REJECT-DROP","GLOBAL","PASS","COMPATIBLE"))
+                require(it in all || it in listOf("DIRECT","REJECT","REJECT-DROP","GLOBAL","PASS","PASS-RULE","COMPATIBLE"))
             }
         }
         if ("rules" in source) require((source["rules"] as List<*>).all { it is String && ',' in it })

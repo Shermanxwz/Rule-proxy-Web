@@ -9,7 +9,7 @@ import zipfile
 base = "4e8aff9fae8905e85e5550325bd731baad52b125"
 patterns = {
     "private key": rb"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----\s+[A-Za-z0-9+/]{25}",
-    "service credential": rb"(?:gh[pousr]_[A-Za-z0-9]{34,}|github_pat_[A-Za-z0-9_]{60,}|AKIA[A-Z0-9]{16}|AIza[\w-]{35}|sk-(?:proj-)?[A-Za-z0-9_-]{35,})",
+    "service credential": rb"(?:gh[pousr]_[A-Za-z0-9]{34,}|github_pat_[A-Za-z0-9_]{60,}|AKIA[A-Z0-9]{16}|AIza[\w-]{35}|\bsk-(?:proj-)?[A-Za-z0-9_-]{35,})",
     "URL credentials": rb"https?://[\w.-]+:[^/\s\x00]{3,80}@[\w.-]+",
     "private hostname": rb"(?i)(?<![a-z0-9-])(?:[a-z0-9-]{1,63}\.){1,6}[0-9]{5,}\.(?:xyz|cn|com|net)\b|(?<![a-z0-9-])[a-z0-9-]{1,63}\.(?:home\.arpa|lan)\b",
     "operator path": rb"/root/(?:CodexConversations|workspaces|\.config)/|/data/adb/[^'\s/]{8,}/(?:private|keys)/",
@@ -29,12 +29,22 @@ def check(path, data):
         failed.add((path,"private file"))
     # GEO databases are official, digest-verified lists of public sites and private DNS suffixes.
     geo = path in ("assets/geoip.dat", "assets/geosite.dat", "assets/country.mmdb", "assets/GeoLite2-ASN.mmdb")
+    if name == "libmihomo.so":
+        # Go places adjacent strings in read-only data. Report shape only, never the matched bytes.
+        for token in re.finditer(rb"sk-[A-Za-z0-9_-]{35,}",data):
+            prefix = data[max(0,token.start()-1):token.start()]
+            print("Mihomo token shape", path, "embedded in identifier", bool(re.fullmatch(rb"\w",prefix)),
+                  "length",len(token[0]))
     for kind, pattern in patterns.items():
         if geo and kind == "private hostname":
             continue
         if kind == "private hostname" and not any(t in data for t in (b".xyz",b".cn",b".com",b".net",b".lan",b".arpa")):
             continue
-        if re.search(pattern,data):
+        match = re.search(pattern,data)
+        if match:
+            if kind == "service credential":
+                family = next((k for k in (b"gh",b"github",b"AKIA",b"AIza",b"sk-") if match[0].startswith(k)),b"unknown")
+                print("Credential family",family.decode(),"length",len(match[0]))
             failed.add((path,kind))
     if any(marker in data.lower() for marker in extra):
         failed.add((path,"private identifier"))

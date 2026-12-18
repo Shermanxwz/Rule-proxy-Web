@@ -83,7 +83,18 @@ class Handler(BaseHTTPRequestHandler):
             time.sleep(.45)
             self.reply(200,b"r" * 8388608)
         elif path.endswith("/up"):
-            assert len(self.rfile.read(int(self.headers["Content-Length"]))) == 2097152
+            if self.headers.get("Transfer-Encoding", "").lower() == "chunked":
+                count=0
+                while True:
+                    n=int(self.rfile.readline(80).split(b";")[0],16)
+                    if not n:
+                        assert self.rfile.readline(80)==b"\r\n"
+                        break
+                    assert len(self.rfile.read(n))==n and self.rfile.read(2)==b"\r\n"
+                    count+=n
+            else:
+                count=len(self.rfile.read(int(self.headers["Content-Length"])))
+            assert 0 < count <= 16 * 1024 * 1024
             self.reply(200,b"ok")
         elif path.endswith("/live"):
             self.reply(200, b"online-A" if port == 18880 else b"wrong-node")
@@ -137,7 +148,7 @@ def wait(predicate, label, timeout=32):
         nodes=tree()
         if any(n.get("text") == "Pixel Launcher isn't responding" for n in nodes):
             print("System launcher stalled during boot, dismissing its dialog")
-            press(next(n for n in nodes if n["text"] == "Wait"))
+            press(next(n for n in nodes if n["text"] == "Close app"))
             continue
         found=predicate(nodes)
         if found:
@@ -165,12 +176,27 @@ def tap(label,index=0):
 
 
 def enter(index,value):
-    node=wait(lambda ns: [n for n in ns if n["class"].endswith("EditText")],"input")[index]
-    press(node)
-    adb("shell","input","text",value)
-    time.sleep(.25)
-    adb("shell","input","keyevent","BACK")
-    time.sleep(.3)
+    def fields(nodes):
+        return [n for n in nodes if n["class"].endswith("EditText")]
+    for attempt in range(3):
+        node=wait(fields,"input")[index]
+        if node.get("text")==value:
+            return
+        press(node)
+        node=wait(fields,"focused input")[index]
+        if node.get("focused")!="true":
+            continue
+        adb("shell","input","text",value)
+        time.sleep(.4)
+        if "mInputShown=true" in adb("shell","dumpsys","input_method"):
+            adb("shell","input","keyevent","BACK")
+            time.sleep(.4)
+        node=wait(fields,"filled input")[index]
+        if node.get("password")=="true" or node.get("text")==value:
+            return
+        if node.get("text"):
+            raise AssertionError("Unexpected field contents")
+    raise AssertionError("Could not focus input")
 
 
 def live():
@@ -212,17 +238,17 @@ def accept(m):
         adb("shell","input","tap",930,(y1+y2)//2)
     tap("拉取")
     tap("确认")
-    find("已验证 · pull")
+    find("已拉取并验证")
     screenshot("03-sync")
     if "恢复选中应用" not in snap.get("ui",[]):
         adb("shell","input","swipe",600,1970,600,580,350)
     tap("备份选中应用")
     tap("确认")
-    find("已验证 · backup")
+    find("已备份并验证应用名单")
     assert json.loads(dav["/ruleproxy_android_apps.json"])["packages"]==["com.android.shell"]
     tap("恢复选中应用")
     tap("确认")
-    find("已验证 · restore")
+    find("已恢复应用名单")
     tap("‹  返回")
     tap("首页")
     find("A")
@@ -286,7 +312,7 @@ def accept(m):
     tap("WebDAV")
     tap("上传")
     tap("确认")
-    find("已验证 · push")
+    find("已上传并回读验证")
     assert events[-2:]==[("PUT","/ruleproxy.json"),("GET","/ruleproxy.json")]
     assert len(dav["/ruleproxy.json"])==16384
     m.sync.run({"action":"pull"})
