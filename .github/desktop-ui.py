@@ -192,6 +192,7 @@ def main():
             expect(page.locator("#stop-button")).to_be_hidden()
             expect(page.locator("#start-button")).to_be_enabled()
             expect(page.locator("#protection-drawer")).not_to_have_attribute("open","")
+            expect(page.locator("#discovery-drawer")).not_to_have_attribute("open","")
             page.click("#start-button")
             expect(page.locator("#status-title")).to_have_text("核心正在运行",timeout=30000)
             expect(page.locator("#start-button")).to_be_hidden()

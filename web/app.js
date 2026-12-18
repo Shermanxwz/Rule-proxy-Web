@@ -1192,7 +1192,7 @@
   ui.captureMode?.addEventListener('change', async () => {
     const result = await mutate('/api/mode', { body: { capture_mode: ui.captureMode.value } });
     if (!result && state) render(state);
-    else if (result && isGlobal() && ui.discoveryDrawer) ui.discoveryDrawer.open = false;
+    else if (result?.capture_mode === 'global' && ui.discoveryDrawer) ui.discoveryDrawer.open = false;
   });
   ui.stop.addEventListener('click', () => mutate('/api/stop', {}, { stoppingCore: true }));
   ui.launchAll.addEventListener('click', () => {

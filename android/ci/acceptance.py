@@ -298,15 +298,28 @@ def test_resume():
     # The only target is the disposable emulator's debug build. Revoke both
     # permissions to prove recovery works without a notification or an activity.
     assert adb("shell","getprop","ro.kernel.qemu")=="1" and PKG.endswith(".debug")
-    adb("shell","cmd","appops","set",PKG,"ACTIVATE_VPN","ignore")
     adb("shell","pm","revoke",PKG,"android.permission.POST_NOTIFICATIONS")
+    adb("shell","cmd","appops","set","--user","0",PKG,"ACTIVATE_VPN","ignore")
+    # AppOps batches writes. An immediate reboot can restore the previous grant.
+    adb("shell","cmd","appops","write-settings")
+    def verify_revoked():
+        vpn=adb("shell","cmd","appops","get","--user","0",PKG,"ACTIVATE_VPN")
+        state=adb("shell","dumpsys","package",PKG)
+        assert "ACTIVATE_VPN: ignore" in vpn,vpn
+        assert "android.permission.POST_NOTIFICATIONS: granted=false" in state
+        assert "stopped=false" in state and "enabledComponents:" in state
+    verify_revoked()
+    adb("shell","sync")
     reboot()
+    verify_revoked()
     end=time.monotonic()+60
     while time.monotonic()<end:
         if "needs-vpn-consent" in adb("shell",f"run-as {PKG} grep -o needs-vpn-consent shared_prefs/private.xml || true"):
             break
         time.sleep(1)
     else:
+        print("VPN session",marker(),"top activity",foreground(),"process",
+              adb("shell",f"pidof {PKG} || true"))
         raise AssertionError("Missing consent reminder after revocation")
     assert not marker() and not foreground()
     assert "isForeground=true" not in adb("shell","dumpsys","activity","services",PKG)

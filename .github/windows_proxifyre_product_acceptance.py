@@ -37,6 +37,10 @@ import urllib.error
 import urllib.request
 import zipfile
 
+# Edge upgrades public HTTP origins to HTTPS. This receiver implements HTTP
+# only, so reserve a TEST-NET origin for browser probes. Other actors keep
+# their original targets for independent direct-path controls.
+BROWSER_TARGET = "192.0.2.47"
 LAB = Path(r"C:\RuleProxyProduct")
 INSTALLED = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "RuleProxy-Web"
 
@@ -685,7 +689,7 @@ def ordinary_suite(spec_path, result_path):
         screenshot = LAB / "actors/edge-page.png"
         screenshot.unlink(missing_ok=True)
         arguments = ["--headless=new", "--disable-gpu", "--screenshot=" + str(screenshot),
-            "http://1.1.1.1/ruleproxy-compare/" + spec["nonce"] + "/" + ident]
+            f"http://{BROWSER_TARGET}/ruleproxy-compare/" + spec["nonce"] + "/" + ident]
         state = api("/api/apps", {"label": "Real Microsoft Edge headless", "path": str(browser),
                                   "adapter": "chromium", "args": arguments})
         app = next(app for app in state["apps"] if os.path.normcase(app["path"]) == os.path.normcase(str(browser)))
@@ -694,11 +698,13 @@ def ordinary_suite(spec_path, result_path):
         try:
             result["browser"].update(pid=process.pid, executable=str(browser), executable_sha256=digest(browser),
                 actual_image_path=process.image_path, is_elevated=process.is_elevated,
-                requested_args=arguments, explicit_proxy_configuration=False, sandbox_disabled=False)
+                requested_args=arguments, proxy_flag_supplied_by_test=False, sandbox_disabled=False)
             check("browser_ordinary", process.is_elevated is False)
             check("browser_system_image", os.path.normcase(process.image_path) == os.path.normcase(str(browser)))
             wait_for(lambda: process.poll() is not None, timeout=60)
             check("browser_natural_exit", process.poll() == 0)
+            result["browser"]["exit_code"] = process.poll()
+            check("browser_screenshot_present", screenshot.is_file())
             dimensions = png_dimensions(screenshot)
             result["browser"].update(screenshot=str(screenshot), screenshot_sha256=digest(screenshot),
                 screenshot_bytes=screenshot.stat().st_size, dimensions=list(dimensions), exit_code=process.poll())
@@ -716,7 +722,7 @@ def ordinary_suite(spec_path, result_path):
         api("/api/apps/" + previous["id"], method="DELETE")
         ident = secrets.token_hex(8)
         arguments = ["--new-window", "--window-size=1000,700",
-                     "http://1.1.1.1/ruleproxy-compare/" + spec["nonce"] + "/" + ident]
+                     f"http://{BROWSER_TARGET}/ruleproxy-compare/" + spec["nonce"] + "/" + ident]
         state = api("/api/apps", {"label": "Real Microsoft Edge visible", "path": str(browser),
                                  "adapter": "chromium", "args": arguments})
         app = next(app for app in state["apps"] if os.path.normcase(app["path"]) == os.path.normcase(str(browser)))
@@ -724,7 +730,7 @@ def ordinary_suite(spec_path, result_path):
         process = observe_process(launched["pid"])
         result["browser_visible"] = {"pid": process.pid, "actual_image_path": process.image_path,
             "is_elevated": process.is_elevated, "session_id": session_id(process.pid),
-            "requested_args": arguments, "explicit_proxy_configuration": False, "sandbox_disabled": False,
+            "requested_args": arguments, "proxy_flag_supplied_by_test": False, "sandbox_disabled": False,
             "real_node_verified": False, "login_cookies_verified": False}
         try:
             check("visible_browser_ordinary", process.is_elevated is False and
@@ -966,7 +972,8 @@ def controller(package_dir, output):
         shutil.copyfile(__file__, LAB / "acceptance.py")
         shutil.copyfile(Path(__file__).with_name("windows_proxy_compare.py"), LAB / "actor.py")
         fixture_module = module(Path(__file__).with_name("windows_proxy_compare_fixture.py"), "product_fixture")
-        fixture = fixture_module.Fixture(INSTALLED / "bin/windows-amd64/mihomo.exe", output / "fixture")
+        fixture = fixture_module.Fixture(INSTALLED / "bin/windows-amd64/mihomo.exe", output / "fixture",
+                                         target_host=BROWSER_TARGET)
         fixture.__enter__()
         report["fixture"] = fixture.facts()
         # The health-only core is separate from the product. Keep its receiver
