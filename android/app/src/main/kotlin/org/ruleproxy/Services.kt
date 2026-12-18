@@ -96,6 +96,7 @@ private class Cycle(val service: Service) {
         Store.starting=true
         notification()
         job=Store.scope.launch(Dispatchers.IO) {
+            var failure: String?=null
             try {
                 val policy=Store.policy()
                 require((policy.mode==Mode.VPN) == (service is Tunnel))
@@ -121,8 +122,10 @@ private class Cycle(val service: Service) {
                 val deadline=SystemClock.elapsedRealtime()+25000
                 while (true) {
                     delay(150)
-                    check(process?.isAlive!=false && SystemClock.elapsedRealtime()<deadline)
-                    if (runCatching { core.info("version") }.isSuccess && daemon?.ready()!=false) break
+                    if (SystemClock.elapsedRealtime()>=deadline) throw daemon?.failure()
+                        ?: UserError("核心启动超时，请查看核心诊断日志","Core timed out. Check diagnostics.")
+                    check(process?.isAlive!=false)
+                    if (daemon?.ready()!=false && runCatching { core.info("version") }.isSuccess) break
                 }
                 if (service is Tunnel) {
                     descriptor=service.establish(policy)
@@ -143,7 +146,8 @@ private class Cycle(val service: Service) {
                 throw e
             } catch (e: Throwable) {
                 if (BuildConfig.DEBUG) android.util.Log.e("RuleProxy","Lifecycle",e)
-                Store.message=Store.text("启动或运行失败，请检查模式、应用和核心日志","Check mode, app selection and core log")
+                failure=if (e is UserError) Store.text(e.zh,e.en)
+                    else Store.text("启动或运行失败，请检查模式、应用和核心日志","Check mode, app selection and core log")
             } finally {
                 withContext(NonCancellable) {
                     Store.starting=true
@@ -159,14 +163,16 @@ private class Cycle(val service: Service) {
                     }
                     daemon?.let { root ->
                         runCatching { root.stop() }.onFailure {
-                            Store.message=Store.text("Root 清理未确认，请检查守护进程","Root cleanup not confirmed")
+                            val warning=Store.text("Root 退出未确认，请检查核心诊断日志","Root shutdown unconfirmed. Check diagnostics.")
+                            failure=listOfNotNull(failure,warning).joinToString("\n")
                         }
-                        runCatching { Store.log.writeText(root.diagnostics()) }
                     }
                     File(Store.home,"config.yaml").delete()
                     File(Store.home,"bridge.yaml").delete()
                     File(Store.home,"daemon.json").delete()
                     withContext(Dispatchers.Main) {
+                        Store.stats=Stats(today=Store.stats.today)
+                        failure?.let { Store.message=it }
                         service.stopForeground(Service.STOP_FOREGROUND_REMOVE)
                         service.stopSelf()
                         Store.starting=false
@@ -190,6 +196,7 @@ private class Cycle(val service: Service) {
         while (currentCoroutineContext().isActive) {
             delay(1000)
             check(process?.isAlive!=false)
+            daemon?.ensureAlive()
             if (service is Tunnel) check(HevTunNative.isRunning())
             val data=runCatching { core.info("connections") }.getOrNull()
             if (data==null) { check(++failures<4); continue }

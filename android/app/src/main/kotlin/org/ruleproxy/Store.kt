@@ -92,7 +92,8 @@ internal object Store {
         val selected = if (all) null else apps.filter { pkg ->
             pkg != app.packageName && runCatching { app.packageManager.getApplicationInfo(pkg,0) }.isSuccess
         }.toSet()
-        require(selected==null || selected.isNotEmpty()) { "请先选择应用 / Select an app first" }
+        if (selected!=null && selected.isEmpty())
+            throw UserError("没有可接管的应用，请重新选择或切到全部应用","Choose installed apps or switch to All apps.")
         val uids = selected.orEmpty().map { app.packageManager.getApplicationInfo(it,0).uid }.distinct().sorted()
         val prefixes = buildList {
             if ("wifi" in options) addAll(listOf("wlan","ap","swlan","softap"))

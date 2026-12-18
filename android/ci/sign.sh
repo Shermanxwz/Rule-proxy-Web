@@ -8,7 +8,7 @@ unset SIGNING_IDENTITY
 openssl pkcs8 -topk8 -inform PEM -outform DER -in "$d/pair" -nocrypt -out "$d/key"
 openssl x509 -in "$d/pair" -out "$d/cert"
 tools="$ANDROID_HOME/build-tools/37.0.0"
-version="$(python3 -c 'import sys; sys.path.insert(0, ".."); from ruleproxy import __version__; print(__version__)')"
+version="$(jq -er '.elements[0].versionName' app/build/outputs/apk/release/output-metadata.json)"
 apk="RuleProxy-${version}-android.apk"
 "$tools/apksigner" sign --key "$d/key" --cert "$d/cert" --out "$apk" app/build/outputs/apk/release/app-release-unsigned.apk
 "$tools/apksigner" verify -v --print-certs "$apk" | tee "$d/signature"

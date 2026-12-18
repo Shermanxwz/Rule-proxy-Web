@@ -9,6 +9,17 @@ class ProfileTest {
     private val fixture = javaClass.getResourceAsStream("/profile.json")!!.bufferedReader().readText()
     private val base = Profile.decode(fixture)
 
+    @Test fun rootManagerAndLifecycleStages() {
+        assertEquals("/sbin/su", suExecutable { it == "/sbin/su" })
+        assertEquals("/system/bin/su", suExecutable { true })
+        assertEquals("su", suExecutable { false })
+        assertTrue(rootFailure("missing").zh.contains("su"))
+        assertTrue(rootFailure("denied").zh.contains("授权"))
+        assertTrue(rootFailure("RP_BUSY").zh.contains("其他"))
+        assertTrue(rootFailure("RP_SPAWN","invalid config").zh.contains("校验"))
+        assertFalse(rootFailure("RP_SPAWN","sensitive").en.contains("sensitive"))
+    }
+
     @Test fun androidEscapesAndRegexBackslashes() {
         assertEquals("https://1.1.1.1/dns-query", """https:\/\/1.1.1.1\/dns-query""".yamlText())
         assertEquals("""\\/""","""\\\/""".yamlText())

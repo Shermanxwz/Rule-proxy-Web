@@ -42,62 +42,96 @@ internal fun daemonConfig(dir: String, policy: Policy, ports: Ports, dns: Map<*,
         "dnsEnhancement" to JSONObject.NULL,"runtimeEventReceiver" to JSONObject.NULL))
 }
 
+internal fun suExecutable(available: (String) -> Boolean): String =
+    listOf("/system/bin/su", "/system/xbin/su", "/sbin/su", "/system_ext/bin/su", "/vendor/bin/su")
+        .firstOrNull(available) ?: "su"
+
+internal fun rootFailure(stage: String, log: String = ""): UserError = when {
+    stage == "RP_BUSY" -> UserError("已有其他 Root 代理在运行，请先停止它", "Stop the other root proxy first")
+    stage == "RP_FILES" -> UserError("Root 运行文件准备失败，请检查存储空间和权限", "Root setup failed. Check storage and permissions.")
+    stage == "RP_AUTH" -> UserError("Root 会话中断，请重新授权", "Root session ended. Check authorization.")
+    stage == "RP_SPAWN" || stage == "RP_READY" -> when {
+        log.contains("invalid config", true) -> UserError("Root 配置校验失败，请查看核心诊断日志", "Root configuration rejected. Check diagnostics.")
+        log.contains("address already in use",true) -> UserError("代理端口已被占用，请重试", "Proxy port in use. Try again.")
+        log.contains("permission denied", true) || log.contains("not permitted", true) ->
+            UserError("系统限制了 Root 网络操作，请检查授权或使用 VPN Service", "Root networking blocked. Check permissions or use VPN Service.")
+        else -> UserError("Root 路由未就绪，请查看核心诊断日志或使用 VPN Service", "Root routing unavailable. Check diagnostics or use VPN Service.")
+    }
+    stage == "timeout" -> UserError("Root 授权超时，请在管理器中允许 RuleProxy", "Root request timed out. Allow RuleProxy in your root manager.")
+    stage == "denied" -> UserError("未获 Root 授权，请允许 RuleProxy 或使用 VPN Service", "Grant RuleProxy root access or use VPN Service.")
+    else -> UserError("未找到可用的 su，请检查 Root 环境或使用 VPN Service", "No usable su. Check root setup or choose VPN Service.")
+}
+
+// No second su request on rejection, shutdown or failure. Only a fixed start/stop
+// handshake crosses stdin. Database fields and YAML never enter shell commands.
 internal class RootSession(private val app: RootService) {
     private val dir = "/data/adb/${app.packageName}"
-    private val daemon = "$dir/asteriskd"
-    private val libs = app.applicationInfo.nativeLibraryDir
-    private val home = Store.home
-    private fun shell(command: String): String {
-        val process = ProcessBuilder("su","-c",command).redirectErrorStream(true).start()
-        try {
-            check(process.waitFor(35,TimeUnit.SECONDS) && process.exitValue()==0)
-            return process.inputStream.bufferedReader().readText()
-        } finally { if (process.isAlive) process.destroy() }
+    private var process: Process? = null
+    private var reader: Thread? = null
+    @Volatile private var stage = "denied"
+    @Volatile private var launched = false
+    @Volatile private var exited = false
+    @Volatile private var log = ""
+
+    private fun readStatus(p: Process) {
+        p.inputStream.bufferedReader().use { input ->
+            while (true) {
+                when (val line = input.readLine() ?: break) {
+                    "RP_AUTH", "RP_FILES", "RP_BUSY", "RP_READY" -> stage = line
+                    "RP_SPAWN" -> { launched = true; stage = line }
+                    "RP_EXIT" -> exited = true
+                    "RP_LOG" -> { log = input.readText().takeLast(16000); break }
+                }
+            }
+        }
     }
 
-    private fun ownsProcess() = """
-        owned=0
-        for pid in $(pidof asteriskd 2>/dev/null || :); do
-          if [ "$(readlink /proc/${'$'}pid/exe)" = "$daemon" ]; then owned=1; fi
-        done
-    """.trimIndent()
-
-    fun start(policy: Policy, ports: Ports, dns: Map<*,*>) {
+    suspend fun start(policy: Policy, ports: Ports, dns: Map<*,*>) {
+        val home = Store.home
         File(home,"daemon.json").persist(daemonConfig(dir,policy,ports,dns).toString().toByteArray())
-        shell("""
-            set -eu
-            umask 077
-            ${ownsProcess()}
-            if [ "${'$'}owned" = 1 ]; then $daemon shutdown >/dev/null; fi
-            if grep -q '[[:space:]]@asteriskd[.]control$' /proc/net/unix; then exit 2; fi
-            mkdir -p '$dir'
-            chmod 700 '$dir'
-            cd '$dir'
-            cp '$libs/libmihomo.so' mihomo
-            cp '$libs/libasteriskd.so' asteriskd
-            chmod 700 mihomo asteriskd
-            for item in ${(geoFiles + listOf("config.yaml","daemon.json")).joinToString(" ")}; do
-              cp '$home/'"${'$'}item" "${'$'}item.new"
-              mv -f "${'$'}item.new" "${'$'}item"
-            done
-            $daemon start --config '$dir/daemon.json' </dev/null >>'$dir/launcher.log' 2>&1 &
-        """.trimIndent())
+        val args = listOf(dir, app.applicationInfo.nativeLibraryDir, home.path)
+        require(args.all { it.startsWith("/") && '\'' !in it && '\n' !in it })
+        val script = app.assets.open("root-session.sh").bufferedReader().use { it.readText() }
+        val su = suExecutable { File(it).canExecute() }
+        val p = try {
+            ProcessBuilder(su, "-c", "set -- " + args.joinToString(" ") { "'$it'" } + "\n" + script)
+                .redirectErrorStream(true).start()
+        } catch (_: java.io.IOException) { throw rootFailure("missing") }
+        process = p
+        reader = kotlin.concurrent.thread(isDaemon = true, name = "root-status") {
+            runCatching { readStatus(p) }
+        }
+        val deadline = android.os.SystemClock.elapsedRealtime() + 35000
+        while (stage != "RP_AUTH") {
+            ensureAlive()
+            if (android.os.SystemClock.elapsedRealtime() >= deadline) throw rootFailure("timeout")
+            kotlinx.coroutines.delay(80)
+        }
+        p.outputStream.apply { write("start\n".toByteArray()); flush() }
     }
-    fun ready(): Boolean = runCatching {
-        val response = shell("$daemon status")
-        response.contains("\"owner\":\"asteriskmeta\"") && response.contains("\"phase\":\"running\"")
-    }.getOrDefault(false)
+
+    fun ensureAlive() {
+        if (process?.isAlive != true || exited) {
+            reader?.join(1000)
+            throw rootFailure(stage,log)
+        }
+    }
+
+    fun ready(): Boolean {
+        ensureAlive()
+        return stage == "RP_READY"
+    }
+
+    fun failure() = rootFailure(stage,log)
 
     fun stop() {
-        shell("""
-            set -eu
-            ${ownsProcess()}
-            if [ "${'$'}owned" = 1 ]; then
-              $daemon status | grep -q '"owner":"asteriskmeta"'
-              $daemon shutdown >/dev/null
-            fi
-        """.trimIndent())
+        val p = process ?: return
+        runCatching { p.outputStream.close() }
+        if (!p.waitFor(if (launched) 32L else 5L,TimeUnit.SECONDS) && !launched) p.destroy()
+        reader?.join(1000)
+        if (launched) {
+            runCatching { Store.log.writeText(log) }
+            check(exited)
+        }
     }
-
-    fun diagnostics(): String = shell("tail -n 100 '$dir/error.log' 2>/dev/null || tail -n 30 '$dir/launcher.log'")
 }
