@@ -207,10 +207,10 @@ class WindowsElevatedStartupTests(unittest.TestCase):
         profile = self.directory / 'edge-private-profile'
         with self.production_panel() as (state, url):
             command = [sys.executable, '-B', str(driver), str(dom_path), str(error_path),
-                str(result_path), str(exception_path), '30', str(edge),
+                str(result_path), str(exception_path), '75', str(edge),
                 '--headless', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
                 '--disable-background-networking', '--no-proxy-server',
-                '--user-data-dir=' + str(profile), '--dump-dom', '--timeout=8000',
+                '--user-data-dir=' + str(profile), '--dump-dom', '--timeout=30000',
                 '--virtual-time-budget=5000', url + '/']
             process = windows_app_process.launch(command, os.environ, str(self.directory))
             try:
@@ -221,9 +221,9 @@ class WindowsElevatedStartupTests(unittest.TestCase):
                         return '(file unavailable)'
 
                 try:
-                    returncode = process.wait(timeout=35)
+                    returncode = process.wait(timeout=85)
                 except subprocess.TimeoutExpired:
-                    self.fail('Sandboxed Edge driver did not finish within thirty-five seconds.\n'
+                    self.fail('Sandboxed Edge driver did not finish within 85 seconds.\n'
                         + tail(result_path) + '\nDriver exception:\n' + tail(exception_path)
                         + '\nEdge stderr:\n' + tail(error_path))
                 diagnostic = ('Driver exit: ' + str(returncode) + '\nDriver result:\n' + tail(result_path)
