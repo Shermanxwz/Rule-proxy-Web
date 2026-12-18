@@ -2,7 +2,7 @@
 set -euo pipefail
 dest=app/build/generated/runtime
 mkdir -p "$dest/assets"
-cp LICENSE NOTICE.md "$dest/assets/"
+cp LICENSE LICENSE-APACHE-2.0 NOTICE.md "$dest/assets/"
 hev=hevtun/src/main/jni/hev-socks5-tunnel
 for part in "$hev" "$hev/src/core" "$hev"/third-part/{hev-task-system,yaml,lwip}; do
   for license in "$part"/{LICENSE,LICENSE.txt,LICENSE.md,COPYING,COPYING.txt}; do

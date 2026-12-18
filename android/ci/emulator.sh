@@ -28,7 +28,6 @@ adb shell settings put secure show_ime_with_hard_keyboard 0
 for scale in window_animation_scale transition_animation_scale animator_duration_scale; do adb shell settings put global "$scale" 0; done
 adb shell settings put system screen_off_timeout 1800000
 adb install -r -g app/build/outputs/apk/debug/app-debug.apk
-SSL_CERT_FILE="$RUNNER_TEMP/dav.crt" python3 -u ci/acceptance.py
 # Validate all three generated configurations with the actual shipped Android executable.
 work=/data/local/tmp/ruleproxy-ci
 adb shell mkdir -p "$work"
@@ -40,6 +39,7 @@ for mode in TPROXY TUN VPN; do
   adb shell "$work/mihomo" -t -d "$work" -f "$work/config.yaml"
   echo "PASS native configuration $mode"
 done
+SSL_CERT_FILE="$RUNNER_TEMP/dav.crt" python3 -u ci/acceptance.py
 if [[ "$GITHUB_REF" == "refs/heads/main" && "$GITHUB_EVENT_NAME" != pull_request ]]; then
   adb install -r RuleProxy-*.apk
   adb shell am start -W -n org.ruleproxy.android/org.ruleproxy.MainActivity

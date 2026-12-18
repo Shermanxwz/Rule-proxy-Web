@@ -16,6 +16,20 @@ internal const val CONFLICT = "同步冲突 · 请明确选择上传或拉取 / 
 
 internal fun JSONArray.strings() = List(length()) { get(it) as String }
 
+// Android's JSONObject escapes forward slashes. The core's YAML parser rejects that
+// optional JSON escape. Keep paired backslashes intact, including in regex rules.
+internal fun String.yamlText(): String {
+    if ("\\/" !in this) return this
+    val output = StringBuilder(length)
+    var escapes = 0
+    for (c in this) {
+        if (c == '/' && escapes % 2 == 1) output.setLength(output.length-1)
+        output.append(c)
+        escapes = if (c == '\\') escapes+1 else 0
+    }
+    return output.toString()
+}
+
 private fun parse(source: String): Fields {
     require(source.toByteArray().size in 1..LIMIT / 2)
     val settings = LoadSettings.builder().setAllowDuplicateKeys(false).setMaxAliasesForCollections(32)
@@ -89,7 +103,7 @@ internal data class Profile(val source: Fields, val order: List<String>, val sel
 
     // JSON is a YAML subset. Quote even strings such as "on" and "001" for PyYAML.
     fun json(): JSONObject {
-        val yaml = JSONObject(source).toString(2)
+        val yaml = JSONObject(source).toString(2).yamlText()
         require(yaml.toByteArray().size <= LIMIT / 2)
         return JSONObject().put("version",1).put("yaml",yaml).put("order",JSONArray(sorted))
             .put("selected",selected?.takeIf { it in names })

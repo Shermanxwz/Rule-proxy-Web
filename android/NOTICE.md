@@ -20,3 +20,7 @@ Derived from [AsteriskMETA v1.3.5](https://github.com/Asterisk4Magisk/AsteriskME
 ## Included components
 
 Mihomo and asteriskd are licensed under GPL-3.0. AndroidX, Compose, Kotlin, OkHttp and SnakeYAML Engine ship under the Apache License 2.0. The build bundles the upstream HEV license and native dependency notices alongside this document.
+
+## GEO data
+
+This product includes GeoLite2 data created by MaxMind, available from [MaxMind](https://www.maxmind.com/). [MetaCubeX's data assembly](https://github.com/MetaCubeX/meta-rules-dat/blob/master/.github/workflows/run.yml) incorporates [Loyalsoldier/geoip](https://github.com/Loyalsoldier/geoip) and [xishang0128/geoip](https://github.com/xishang0128/geoip). See their source repositories for changes to the country and ASN data.

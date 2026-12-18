@@ -211,7 +211,7 @@ internal fun About(navigate:(Int)->Unit) {
             Line(text("更新 GEO 规则数据","Update GEO data"),enabled=Store.idle) { Store.geo() }
             Line(text("核心诊断日志","Core diagnostics")) { navigate(7) }
             Line(text("GPL-3.0 开源许可与上游致谢","GPL-3.0 and credits")) {
-                details=if (details.isNotEmpty()) "" else listOf("NOTICE.md","LICENSE").joinToString("\n") {
+                details=if (details.isNotEmpty()) "" else listOf("NOTICE.md","LICENSE","LICENSE-APACHE-2.0").joinToString("\n") {
                     Store.app.assets.open(it).bufferedReader().use { reader -> reader.readText() }
                 }
             }

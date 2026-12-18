@@ -9,6 +9,12 @@ class ProfileTest {
     private val fixture = javaClass.getResourceAsStream("/profile.json")!!.bufferedReader().readText()
     private val base = Profile.decode(fixture)
 
+    @Test fun androidEscapesAndRegexBackslashes() {
+        assertEquals("https://1.1.1.1/dns-query", """https:\/\/1.1.1.1\/dns-query""".yamlText())
+        assertEquals("""\\/""","""\\\/""".yamlText())
+        assertEquals("""\\/""","""\\/""".yamlText())
+    }
+
     @Test fun roundTrip() {
         assertEquals("A",base.active)
         assertEquals(listOf("B","A"),base.sorted)
@@ -62,7 +68,7 @@ class ProfileTest {
             assertTrue(config.getJSONObject("sniffer").getJSONObject("sniff").keys().asSequence().toSet().containsAll(listOf("HTTP","TLS","QUIC")))
             System.getProperty("ruleproxy.ciInputs")?.let { output ->
                 val dir = java.io.File(output).apply { mkdirs() }
-                java.io.File(dir, "${mode.name}.json").writeText(config.toString())
+                java.io.File(dir, "${mode.name}.json").writeText(config.toString().yamlText())
             }
         }
     }

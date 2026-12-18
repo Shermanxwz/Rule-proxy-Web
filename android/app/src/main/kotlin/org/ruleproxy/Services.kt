@@ -109,7 +109,7 @@ private class Cycle(val service: Service) {
                     if (!target.exists()) service.assets.open(name).use { target.persist(it.readBytes()) }
                 }
                 val file=File(home,"config.yaml")
-                file.persist(JSONObject(config).toString().toByteArray())
+                file.persist(JSONObject(config).toString().yamlText().toByteArray())
                 if (service is Tunnel) {
                     val path=File(service.applicationInfo.nativeLibraryDir,"libmihomo.so")
                     process=ProcessBuilder(path.path,"-d",home.path,"-f",file.path).directory(home)
