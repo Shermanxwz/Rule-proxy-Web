@@ -98,9 +98,9 @@ internal object Resident {
         Store.scope.launch {
             if (id!=version.get()) return@launch
             pending?.cancel()
-            pending=Store.scope.launch {
+            pending=Store.scope.launch publishChange@{
                 delay(450)
-                if (!Store.independent || id!=version.get()) return@launch
+                if (!Store.independent || id!=version.get()) return@publishChange
                 publishing=true
                 try {
                     operation {

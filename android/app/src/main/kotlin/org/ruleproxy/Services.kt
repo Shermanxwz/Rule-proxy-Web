@@ -30,6 +30,7 @@ import org.json.JSONObject
 
 internal fun Context.command(stop: Boolean=false, boot: Boolean=false) {
     if (Store.stopping || !stop && (Store.starting || Store.core!=null)) return
+    if (!boot) Store.message=""
     if (Store.independent) {
         if (!boot) Resident.command(stop)
         return

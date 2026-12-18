@@ -75,7 +75,9 @@ tun_free() {
     done
     ! iptables -t nat -S mihomo-output >/dev/null 2>&1
 }
-monitor_active() { ! (flock -n 9) 9>"$base/watch.lock"; }
+# Android mksh sets close-on-exec on descriptors above 2. Pass a duplicated
+# standard descriptor to toybox flock, keeping the same open file in mksh.
+monitor_active() { ! flock -n 1 >"$base/watch.lock"; }
 report() {
     if running; then
         echo RP_RUNNING
@@ -99,7 +101,7 @@ reject() { atomic failure "$1"; exit 1; }
 # conflicting route. Only a previously working generation is recoverable.
 watch_session() {
     exec 9>"$base/watch.lock"
-    flock -n 9 || exit 0
+    flock -n 1 >&9 || exit 0
     # The app can withdraw its grant even if su was revoked later. App data
     # removal also deletes this flag. No periodic package or filesystem scan.
     [ -f "$permit" ] || exit 0
@@ -256,7 +258,7 @@ case "$action" in
         [ "$(getprop sys.boot_completed)" = 1 ] || exit 0 ;;
 esac
 exec 8>"$base/control.lock"
-flock -x 8 || fail RP_FILES
+flock -x 1 >&8 || fail RP_FILES
 case "$action" in
     publish) publish "$@" ;;
     stop) shutdown_session ;;
