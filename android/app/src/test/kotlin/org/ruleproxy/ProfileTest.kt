@@ -78,6 +78,37 @@ class ProfileTest {
             assertThrows(Exception::class.java) { Profile.decode(broken) }
         }
     }
+
+    @Test fun acceptEmptyProvidersNullValuesStringPortAndDnsOut() {
+        val raw = """
+            proxy-providers: {}
+            rule-providers:
+            proxies:
+              - name: Node1
+                type: vless
+                server: example.com
+                port: "443"
+                uuid: 11111111-1111-1111-1111-111111111111
+                extra-empty:
+              - name: dns-out
+                type: dns
+            proxy-groups:
+              - name: Proxy
+                type: select
+                proxies:
+                  - Node1
+            rules:
+              - AND,((NETWORK,UDP),(DST-PORT,53)),dns-out
+              - MATCH,Proxy
+        """.trimIndent()
+        val imported = Profile.imported(raw)
+        assertEquals(listOf("Node1"), imported.names)
+        assertEquals("Node1", imported.active)
+        assertEquals(443, imported.nodes.single()["port"])
+        assertThrows(UserError::class.java) {
+            Profile.imported("proxy-providers:\n  sub:\n    type: http\nproxies:\n  - {name: A, type: http, server: example.com, port: 443}")
+        }
+    }
 }
 
 class SyncTest {

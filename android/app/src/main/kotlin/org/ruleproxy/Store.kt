@@ -148,11 +148,13 @@ internal object Store {
         scope.launch {
             try { withContext(Dispatchers.IO) { block() } }
             catch (e: Exception) {
-                message = when (e.message) {
-                    CONFLICT, "回读校验失败 / Verification failed" -> e.message!!
+                message = when {
+                    e is UserError -> text(e.zh, e.en)
+                    e.message == CONFLICT || e.message == "回读校验失败 / Verification failed" -> e.message!!
+                    e is java.io.IOException -> text("网络或文件读取失败，请检查链接、网络或存储权限","Network or file read failed")
                     else -> text("操作失败，请检查配置、网络或权限","Check your profile, network and permissions")
                 }
-                if (BuildConfig.DEBUG) android.util.Log.e("RuleProxy",e.javaClass.simpleName)
+                if (BuildConfig.DEBUG) android.util.Log.e("RuleProxy",e.javaClass.simpleName,e)
             } finally { working=false }
         }
     }
@@ -205,10 +207,14 @@ internal object Store {
     }
 
     fun fetch(url: String) = task {
-        val request = Request.Builder().url(url).build()
-        require(request.isHttps)
+        val request = try {
+            Request.Builder().url(url).build()
+        } catch (_: Exception) {
+            throw UserError("订阅链接格式无效", "Invalid subscription URL")
+        }
+        if (!request.isHttps) throw UserError("订阅链接必须使用 HTTPS", "Subscription URL must use HTTPS")
         direct.newCall(request).execute().use {
-            check(it.isSuccessful)
+            if (!it.isSuccessful) throw UserError("订阅下载失败（HTTP ${it.code}）", "Subscription download failed (HTTP ${it.code})")
             val usage = it.header("Subscription-Userinfo").orEmpty()
             val value = it.bounded(LIMIT/2).decodeToString(throwOnInvalidSequence=true)
             add(text("订阅","Subscription")+" "+(files.size+1),value,usage)

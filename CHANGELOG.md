@@ -1,5 +1,11 @@
 # 更新记录
 
+## 0.5.1
+
+- Android: Allow empty `proxy-providers` / `rule-providers`, null YAML fields, and string ports during import; surface specific import/network error messages instead of a generic banner and clear stale banners on tab switch.
+- Android: Speed up per-app proxy list with lazy icon decoding, add `<queries>` launcher fallback, and provide a system permission shortcut when the OS restricts installed-app visibility.
+- Android: Remove duplicate "Add a profile" CTA on the Home hero card and align the adaptive/legacy app icons with Web `web/favicon.svg`.
+
 ## 0.5.0
 
 - 桌面和 Android 统一使用 Mihomo 1.19.35，默认启用 unified-delay，延迟测试最多 8 路并发，单次 5 秒。测速走独立认证通道，可按延迟或双向速率排序。

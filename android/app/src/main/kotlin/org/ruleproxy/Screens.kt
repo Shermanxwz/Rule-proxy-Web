@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0
 package org.ruleproxy
 
+import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.net.Uri
 import android.provider.OpenableColumns
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
@@ -14,6 +17,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -153,23 +157,34 @@ internal fun Settings(navigate:(Int)->Unit) {
     }
 }
 
-private data class AppItem(val info: ApplicationInfo,val label: String,val icon: Bitmap)
+private data class AppItem(val info: ApplicationInfo,val label: String)
 
 @Composable
 internal fun Apps() {
     val app=Store.app
     var search by remember { mutableStateOf("") }
     var items by remember { mutableStateOf(listOf<AppItem>()) }
-    LaunchedEffect(Unit) {
+    var loading by remember { mutableStateOf(true) }
+    var reload by remember { mutableIntStateOf(0) }
+    val icons = remember { mutableMapOf<String, ImageBitmap>() }
+    LaunchedEffect(reload) {
+        loading=true
         items=withContext(Dispatchers.IO) {
             val pm=app.packageManager
-            pm.getInstalledApplications(0).filter { it.packageName!=app.packageName && it.enabled }
-                .mapNotNull { info -> runCatching {
-                    val image=Bitmap.createBitmap(72,72,Bitmap.Config.ARGB_8888)
-                    info.loadIcon(pm).apply { setBounds(0,0,72,72); draw(Canvas(image)) }
-                    AppItem(info,info.loadLabel(pm).toString(),image)
-                }.getOrNull() }.sortedBy { it.label.lowercase() }
+            val merged=LinkedHashMap<String,ApplicationInfo>()
+            runCatching { pm.getInstalledApplications(0) }.getOrDefault(emptyList())
+                .forEach { merged[it.packageName]=it }
+            val launcher=Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            runCatching { pm.queryIntentActivities(launcher,0) }.getOrDefault(emptyList())
+                .mapNotNull { it.activityInfo?.applicationInfo }
+                .forEach { merged.putIfAbsent(it.packageName,it) }
+            merged.values.filter { it.packageName!=app.packageName && it.enabled }
+                .map { info ->
+                    val label=runCatching { info.loadLabel(pm).toString() }.getOrDefault(info.packageName)
+                    AppItem(info,label.ifBlank { info.packageName })
+                }.sortedBy { it.label.lowercase() }
         }
+        loading=false
     }
     Panel {
         Segment(listOf(text("选中应用","Selected apps"),text("全部应用","All apps")),if (Store.all) 1 else 0,Store.idle) {
@@ -179,6 +194,28 @@ internal fun Apps() {
         OutlinedTextField(search,{ search=it },singleLine=true,modifier=Modifier.fillMaxWidth(),
             label={ Text(text("搜索名称或包名","Filter by app or package")) })
     }
+    if (loading) {
+        Spacer(Modifier.height(10.dp))
+        LinearProgressIndicator(Modifier.fillMaxWidth())
+        Text(text("正在加载应用列表…","Loading installed apps…"),color=muted,fontSize=13.sp,modifier=Modifier.padding(top=8.dp))
+    } else if (items.isEmpty()) {
+        Spacer(Modifier.height(10.dp))
+        Panel {
+            Text(text("未获取到已安装应用，请在系统应用权限中开启「读取应用列表」后重试。",
+                "No installed apps returned. Enable Get installed apps permission in system settings and reload."),
+                color=muted,fontSize=13.sp)
+            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                Button({
+                    runCatching {
+                        val intent=Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.fromParts("package",app.packageName,null))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        app.startActivity(intent)
+                    }
+                }) { Text(text("打开系统设置","App settings")) }
+                TextButton({ reload++ }) { Text(text("重新加载","Reload")) }
+            }
+        }
+    }
     val visible=items.filter { it.label.contains(search,true) || it.info.packageName.contains(search,true) }
         .sortedByDescending { it.info.packageName in Store.apps }
     LazyColumn(contentPadding=PaddingValues(vertical=10.dp)) {
@@ -186,11 +223,24 @@ internal fun Apps() {
             val pkg=item.info.packageName
             val selected=pkg in Store.apps
             val enabled=Store.idle && !Store.all && !Store.working
+            val icon by produceState<ImageBitmap?>(icons[pkg],pkg) {
+                if (value==null) {
+                    val loaded=withContext(Dispatchers.IO) {
+                        runCatching {
+                            val image=Bitmap.createBitmap(72,72,Bitmap.Config.ARGB_8888)
+                            item.info.loadIcon(app.packageManager).apply { setBounds(0,0,72,72); draw(Canvas(image)) }
+                            image.asImageBitmap()
+                        }.getOrNull()
+                    }
+                    if (loaded!=null) { icons[pkg]=loaded; value=loaded }
+                }
+            }
             Row(Modifier.fillMaxWidth().clickable(enabled) {
                 Store.apps=if (selected) Store.apps-pkg else Store.apps+pkg
                 Store.savePrefs()
             }.padding(10.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=gap) {
-                Image(item.icon.asImageBitmap(),null,Modifier.size(38.dp))
+                if (icon!=null) Image(icon!!,null,Modifier.size(38.dp))
+                else Spacer(Modifier.size(38.dp))
                 Column(Modifier.weight(1f)) {
                     Text(item.label,fontSize=15.sp)
                     Text(pkg,color=muted,fontSize=12.sp)

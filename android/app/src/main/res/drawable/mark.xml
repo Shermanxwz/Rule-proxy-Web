@@ -1,4 +1,40 @@
-<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="48dp" android:height="48dp" android:viewportWidth="48" android:viewportHeight="48">
-    <path android:fillColor="#167d61" android:pathData="M0,0h48v48h-48z"/>
-    <path android:fillColor="#ffffff" android:fillType="evenOdd" android:pathData="M13,37V11H26C39,11 40,26 30,29L38,37H30L20,25H26C32,25 32,17 26,17H19V37Z"/>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp" android:height="48dp"
+    android:viewportWidth="31" android:viewportHeight="31">
+    <group android:translateX="3" android:translateY="3">
+        <group
+            android:pivotX="12.5"
+            android:pivotY="12.5"
+            android:rotation="-5">
+            <path
+                android:fillColor="#167D61"
+                android:pathData="M8,0h9a8,8 0,0 1,8 8v9a8,8 0,0 1,-8 8h-9a8,8 0,0 1,-8 -8v-9a8,8 0,0 1,8 -8z"/>
+            <group
+                android:pivotX="7.5"
+                android:pivotY="12.5"
+                android:rotation="5">
+                <path
+                    android:fillColor="#FFFFFF"
+                    android:fillAlpha="0.7"
+                    android:pathData="M7.5,8.5A1.5,1.5 0,0 1,9 10v5A1.5,1.5 0,0 1,7.5 16.5A1.5,1.5 0,0 1,6 15v-5A1.5,1.5 0,0 1,7.5 8.5z"/>
+            </group>
+            <group
+                android:pivotX="12.5"
+                android:pivotY="12.5"
+                android:rotation="5">
+                <path
+                    android:fillColor="#FFFFFF"
+                    android:pathData="M12.5,6A1.5,1.5 0,0 1,14 7.5v10A1.5,1.5 0,0 1,12.5 19A1.5,1.5 0,0 1,11 17.5v-10A1.5,1.5 0,0 1,12.5 6z"/>
+            </group>
+            <group
+                android:pivotX="17.5"
+                android:pivotY="12.5"
+                android:rotation="5">
+                <path
+                    android:fillColor="#FFFFFF"
+                    android:fillAlpha="0.8"
+                    android:pathData="M17.5,8A1.5,1.5 0,0 1,19 9.5v6A1.5,1.5 0,0 1,17.5 17A1.5,1.5 0,0 1,16 15.5v-6A1.5,1.5 0,0 1,17.5 8z"/>
+            </group>
+        </group>
+    </group>
 </vector>

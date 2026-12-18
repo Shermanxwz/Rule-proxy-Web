@@ -100,16 +100,17 @@ private fun ComponentActivity.Dashboard() {
         val notify=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { requestStart() }
         var parent by rememberSaveable { mutableIntStateOf(3) }
         fun open(next: Int) {
+            Store.message=""
             if (next in 4..6) parent=page
             page=next
         }
-        fun goBack() { page=if (page==7) 6 else if (page>=4) parent else 0 }
+        fun goBack() { Store.message=""; page=if (page==7) 6 else if (page>=4) parent else 0 }
         BackHandler(page!=0) { goBack() }
         Scaffold(containerColor=colors.background,bottomBar={
             if (page<4) Surface(color=colors.surface) {
                 Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal=14.dp,vertical=10.dp)) {
                     tabs.forEachIndexed { i,label ->
-                        Column(Modifier.weight(1f).clickable { page=i }.padding(vertical=6.dp),
+                        Column(Modifier.weight(1f).clickable { Store.message=""; page=i }.padding(vertical=6.dp),
                             horizontalAlignment=Alignment.CenterHorizontally) {
                             val tint=if (page==i) accent else muted
                             NavIcon(i,tint)
@@ -191,8 +192,9 @@ private fun Home(navigate: (Int)->Unit, toggle: ()->Unit) {
                     Text(Store.mode.title,Modifier.background(Color.White.copy(alpha=.13f),RoundedCornerShape(25.dp))
                         .clickable { navigate(3) }.padding(horizontal=12.dp,vertical=6.dp),color=Color.White,fontSize=12.sp)
                 }
-                Text(Store.profile?.active ?: text("添加配置","Add a profile"),maxLines=2,overflow=TextOverflow.Ellipsis,
-                    fontSize=25.sp,fontWeight=FontWeight.SemiBold,color=Color.White,modifier=Modifier.clickable { navigate(if (Store.profile==null) 2 else 1) })
+                Text(Store.profile?.active ?: text("未导入配置","No profile"),maxLines=2,overflow=TextOverflow.Ellipsis,
+                    fontSize=25.sp,fontWeight=FontWeight.SemiBold,color=Color.White,
+                    modifier=if (Store.profile!=null) Modifier.clickable { navigate(1) } else Modifier)
                 Button(onClick=toggle,enabled=!Store.starting,modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(14.dp),
                     colors=ButtonDefaults.buttonColors(containerColor=Color.White,contentColor=Jade)) {
                     Text(when { Store.starting -> text("处理中…","Working…"); running -> text("停止","Stop")
