@@ -24,11 +24,19 @@ def shell(cmd):
 
 
 def snapshot():
-    return {
-        cmd: sorted(line.strip() for line in shell(cmd).splitlines())
-        for cmd in ("ip rule show", "ip -6 rule show", "iptables -t mangle -S", "ip6tables -t mangle -S",
-                    "iptables -t nat -S", "ip6tables -t nat -S")
-    }
+    result = {}
+    for cmd in ("ip rule show", "ip -6 rule show", "iptables -t mangle -S", "ip6tables -t mangle -S",
+                "iptables -t nat -S", "ip6tables -t nat -S", "iptables -t filter -S", "ip6tables -t filter -S"):
+        p = subprocess.run(["adb","shell",cmd],capture_output=True,text=True,timeout=15)
+        # The stock Android 35 AOSP kernel can lack CONFIG_IP6_NF_NAT.
+        # Its absence, when verified, must also be identical after shutdown.
+        if cmd == "ip6tables -t nat -S" and p.returncode == 3 and "Table does not exist" in p.stderr + p.stdout:
+            result[cmd] = ["IPv6 nat table absent"]
+            continue
+        if p.returncode:
+            raise RuntimeError((cmd,p.returncode,p.stderr[:240]))
+        result[cmd] = [line.strip() for line in p.stdout.splitlines()]
+    return result
 
 
 def check_engine(mode):
@@ -57,11 +65,16 @@ def check_engine(mode):
         deadline = time.monotonic()+40
         while "RP_READY" not in status and time.monotonic()<deadline and process.poll() is None:
             time.sleep(.25)
-        assert "RP_READY" in status,mode
+        assert "RP_READY" in status,(mode,status[:8])
         snap = json.loads(shell(BASE+"/active/asteriskd status"))["result"]["snapshot"]
         assert snap["phase"]=="running" and snap["mode"]==mode.lower()
         assert snap["network"]["ipv4Ready"] and snap["network"]["ipv6Ready"]
-        assert before != snapshot()
+        during = snapshot()
+        assert before["ip rule show"] != during["ip rule show"]
+        if mode == "TPROXY":
+            assert before["iptables -t mangle -S"] != during["iptables -t mangle -S"]
+        else:
+            assert shell("test -e /sys/class/net/rp0 && echo present") == "present"
         request = r"printf 'GET /live HTTP/1.1\r\nHost: check.example.net\r\nConnection: close\r\n\r\n' | toybox nc -w 5 -W 5 198.18.10.17 8080"
         # Drop to the selected application's UID for the actual traffic probe.
         reply = shell(shlex.join(["su","2000,3003","sh","-c",request]))
