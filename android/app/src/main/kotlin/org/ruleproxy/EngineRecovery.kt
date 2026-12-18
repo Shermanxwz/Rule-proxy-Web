@@ -26,21 +26,44 @@ internal class Recovery {
     private var failures = 0
     private var onlineAt: Long? = null
     val wasOnline get() = onlineAt!=null
-    private var connected = false
 
     fun connected(now: Long) {
-        connected = true
         onlineAt = now
     }
 
-    fun retryAfter(now: Long): Long? {
+    fun retryAfter(now: Long): Long {
         if (onlineAt?.let { now - it >= 60_000L } == true) failures = 0
         onlineAt = null
-        // Bound cold-start failures. Once a tunnel worked, preserve its
-        // descriptor during transient faults and cap retries at one per minute.
-        if (!connected && failures >= 3) return null
+        // Temporary startup failures use the same capped backoff as a
+        // running session. A missing network waits for an event instead.
         val delay = minOf(60_000L, 1_000L shl failures)
         failures = (failures+1).coerceAtMost(6)
         return delay
+    }
+}
+
+internal fun samplingInterval(visible: Boolean, notification: Boolean, interactive: Boolean) = when {
+    visible || notification -> 1_000L
+    interactive -> 15_000L
+    else -> 60_000L
+}
+
+// onLost for the old default can arrive after the new network is available.
+internal class UplinkState<T: Any> {
+    var current: T?=null
+        private set
+    var generation=0
+        private set
+    fun available(value: T): Boolean {
+        if (current==value) return false
+        current=value
+        generation++
+        return true
+    }
+    fun lost(value: T): Boolean {
+        if (current!=value) return false
+        current=null
+        generation++
+        return true
     }
 }

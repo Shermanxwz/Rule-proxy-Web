@@ -15,7 +15,7 @@ emulator -avd acceptance -no-window -no-boot-anim -no-snapshot -noaudio -no-metr
 pid=$!
 cleanup() {
   tail -20 "$RUNNER_TEMP/emulator.log"
-  adb logcat -d -s RuleProxy AndroidRuntime '*:S' | tail -80
+  adb logcat -d -s RuleProxy AndroidRuntime:E '*:S' | tail -80
   adb emu kill || true
 }
 trap cleanup EXIT

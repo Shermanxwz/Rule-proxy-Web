@@ -5,6 +5,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class EngineRecoveryTest {
+    @Test fun tileNeverBypassesConsentOrStopsManagedVpn() {
+        for (ready in listOf(true,false)) for (consent in listOf(true,false)) {
+            assertEquals(if (ready && consent) TileAction.START else TileAction.OPEN,
+                tileAction(false,false,false,ready,consent))
+            assertEquals(TileAction.STOP,tileAction(false,true,false,ready,consent))
+            assertEquals(TileAction.MANAGE,tileAction(false,true,true,ready,consent))
+            for (running in listOf(true,false))
+                assertEquals(TileAction.WAIT,tileAction(true,running,false,ready,consent))
+        }
+    }
+
     @Test fun rootNeverInheritsASystemVpnRequest() {
         for (requested in listOf(true,false)) {
             assertEquals(EngineDecision.REJECT,engineDecision(EngineStart.SYSTEM,false,false,requested,true,false))
@@ -44,9 +55,34 @@ class EngineRecoveryTest {
             assertEquals(EngineDecision.KEEP,engineDecision(action,true,false,true,true))
     }
 
-    @Test fun startupFailureDoesNotSpin() {
+    @Test fun coldStartDoesNotSpinOrAbandonTheConnection() {
         val failures=Recovery()
-        assertEquals(listOf(1000L,2000L,4000L,null,null),List(5) { failures.retryAfter(it*10000L) })
+        assertEquals(listOf(1000L,2000L,4000L,8000L,16000L),List(5) { failures.retryAfter(it*10000L) })
+        repeat(100) { assertEquals(60_000L,failures.retryAfter(it*10000L)) }
+    }
+
+    @Test fun samplingDependsOnConsumerAndPower() {
+        for (screen in listOf(true,false)) {
+            assertEquals(1_000L,samplingInterval(true,false,screen))
+            assertEquals(1_000L,samplingInterval(false,true,screen))
+            assertEquals(1_000L,samplingInterval(true,true,screen))
+        }
+        assertEquals(15_000L,samplingInterval(false,false,true))
+        assertEquals(60_000L,samplingInterval(false,false,false))
+    }
+
+    @Test fun delayedLossNeverDetachesTheNewNetwork() {
+        val link=UplinkState<String>()
+        assertFalse(link.lost("first"))
+        assertTrue(link.available("Wi-Fi"))
+        assertFalse(link.available("Wi-Fi"))
+        assertTrue(link.available("5G"))
+        assertFalse(link.lost("Wi-Fi"))
+        assertEquals("5G",link.current)
+        assertTrue(link.lost("5G"))
+        assertNull(link.current)
+        assertTrue(link.available("Wi-Fi"))
+        assertEquals(4,link.generation)
     }
 
     @Test fun repeatedCrashesBackOffAndAStableMinuteResets() {

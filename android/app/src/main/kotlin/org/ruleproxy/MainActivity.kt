@@ -248,6 +248,7 @@ private fun Home(navigate: (Int)->Unit, toggle: ()->Unit) {
                         }
                         Text(when {
                             Store.stopping -> text("正在停止","Stopping")
+                            Store.waiting -> text("等待网络","Waiting for network")
                             Store.recovering -> text("正在重连","Reconnecting")
                             Store.attaching -> text("读取状态","Checking")
                             Store.starting -> text("切换中","Working")
@@ -284,7 +285,7 @@ private fun Home(navigate: (Int)->Unit, toggle: ()->Unit) {
                                 disabledContainerColor=Color.White.copy(alpha=.18f),disabledContentColor=Color.White)) {
                             Text(when {
                                 Store.mode==Mode.VPN && Store.alwaysOn && Store.canStop -> text("管理 VPN","Manage VPN")
-                                Store.canStop && Store.starting && !Store.recovering -> text("取消连接","Cancel")
+                                Store.canStop && Store.starting && !Store.recovering && !Store.waiting -> text("取消连接","Cancel")
                                 Store.canStop -> text("停止","Stop")
                                 !Store.idle -> text("处理中…","Working…")
                                 profile==null -> text("导入配置","Import profile"); pick -> text("选择应用","Select apps")

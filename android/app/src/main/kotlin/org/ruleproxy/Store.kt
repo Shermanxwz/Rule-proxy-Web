@@ -52,6 +52,7 @@ internal object Store {
     var core by mutableStateOf<Core?>(null)
     var starting by mutableStateOf(false)
     var recovering by mutableStateOf(false)
+    var waiting by mutableStateOf(false)
     var stopping by mutableStateOf(false)
     var attaching by mutableStateOf(false)
     var alwaysOn by mutableStateOf(false)
@@ -71,8 +72,8 @@ internal object Store {
     var options by mutableStateOf(setOf<String>())
     var theme by mutableStateOf(0)
     var english by mutableStateOf(false)
-    val idle get() = !attaching && !starting && !recovering && !stopping && core==null
-    val canStop get() = !stopping && (core!=null || recovering || starting)
+    val idle get() = !attaching && !starting && !recovering && !waiting && !stopping && core==null
+    val canStop get() = !stopping && (core!=null || recovering || waiting || starting)
     fun text(zh: String, en: String) = if (english) en else zh
     fun pref(name: String) = prefs.getString(name,"").orEmpty()
     private fun file(id: String) = File(profiles,"$id.json")

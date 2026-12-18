@@ -6,6 +6,10 @@ import android.app.*
 import android.content.*
 import android.net.*
 import android.os.Build
+import android.os.Binder
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
@@ -19,12 +23,15 @@ import java.net.Inet6Address
 import java.time.LocalDate
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import org.json.JSONObject
 
 internal fun Context.command(stop: Boolean=false, boot: Boolean=false) {
     if (Store.stopping || !stop && (Store.starting || Store.core!=null)) return
     val vpn=Store.mode==Mode.VPN
-    val service=if (vpn) Tunnel::class.java else RootService::class.java
+    val service=if (vpn) VpnHost::class.java else RootService::class.java
     val request=Intent(this,service).setAction(when {
         stop -> "stop"
         boot -> "boot"
@@ -54,11 +61,47 @@ class RootService : Service() {
     override fun onDestroy() { cycle.destroy(); super.onDestroy() }
 }
 
-class Tunnel : VpnService() {
+// The Android VPN binding can disappear before ActivityManager has processed
+// a process death. Own the session in one foreground service, and bind the
+// platform VPN interface in the same process only while a session needs it.
+class VpnHost : Service() {
     private val reporter=EngineReporter(this)
     private val cycle=Cycle(this,reporter)
+    private var tunnel: Tunnel?=null
+    private var binding: ServiceConnection?=null
+
+    internal suspend fun bindTunnel() = withContext(Dispatchers.Main) {
+        val bound=CompletableDeferred<Tunnel>()
+        val conn=object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+                if (binding!==this) return
+                val instance=(binder as Tunnel.Local).owner
+                instance.revoked={ cycle.stop() }
+                tunnel=instance
+                bound.complete(instance)
+            }
+            override fun onServiceDisconnected(name: ComponentName) { cycle.stop() }
+            override fun onNullBinding(name: ComponentName) { bound.cancel() }
+        }
+        check(bindService(Intent(this@VpnHost,Tunnel::class.java).setAction(BIND_TUNNEL),conn,BIND_AUTO_CREATE))
+        binding=conn
+        withTimeoutOrNull(10_000) { bound.await() } ?: throw UserError(
+            "系统 VPN 接口未就绪","Android VPN service is unavailable.")
+    }
+
+    internal fun releaseTunnel() {
+        tunnel?.revoked=null
+        tunnel=null
+        binding?.let { unbindService(it) }
+        binding=null
+    }
+    internal fun managed()=tunnel?.managed()==true
+    internal fun locked()=tunnel?.locked()==true
+    internal fun underlying(network: Network?): Boolean =
+        tunnel?.setUnderlyingNetworks(listOfNotNull(network).toTypedArray())==true
+    internal fun establish(policy: Policy,network: Network?)=checkNotNull(tunnel).establish(policy,network)
     override fun onBind(intent: Intent?): IBinder? =
-        if (intent?.action==WATCH_ENGINE) reporter.binder else super.onBind(intent)
+        if (intent?.action==WATCH_ENGINE) reporter.binder else null
 
     override fun onUnbind(intent: Intent?): Boolean {
         if (intent?.action==WATCH_ENGINE) reporter.detach()
@@ -66,19 +109,41 @@ class Tunnel : VpnService() {
     }
 
     override fun onStartCommand(intent: Intent?,flags: Int,startId: Int) = cycle.accept(intent)
-    override fun onRevoke() {
-        // Android can invoke this on a Binder thread. Serialize shutdown with
-        // onStartCommand and cancel any in-flight reconnect before releasing TUN.
-        Store.scope.launch { cycle.stop() }
-    }
     override fun onDestroy() { cycle.destroy(); super.onDestroy() }
+}
+
+private const val BIND_TUNNEL="org.ruleproxy.BIND_TUNNEL"
+
+class Tunnel : VpnService() {
+    internal inner class Local : Binder() { val owner get()=this@Tunnel }
+    internal var revoked: (() -> Unit)?=null
+    override fun onBind(intent: Intent?): IBinder? =
+        if (intent?.action==BIND_TUNNEL) Local() else super.onBind(intent)
+
+    override fun onStartCommand(intent: Intent?,flags: Int,startId: Int): Int {
+        // Only Android sends the always-on start. Manual and boot requests
+        // already target the foreground owner directly.
+        if (intent!=null && (intent.action==null || intent.action==SERVICE_INTERFACE) && prepared())
+            runCatching { startForegroundService(Intent(this,VpnHost::class.java).setAction(SERVICE_INTERFACE)) }
+        stopSelf(startId)
+        return START_NOT_STICKY
+    }
+
+    override fun onRevoke() {
+        Store.scope.launch {
+            endSession()
+            revoked?.invoke()
+            stopSelf()
+        }
+    }
 
     internal fun managed()=Build.VERSION.SDK_INT>=29 && runCatching { isAlwaysOn }.getOrDefault(false)
     internal fun locked()=Build.VERSION.SDK_INT>=29 && runCatching { isLockdownEnabled }.getOrDefault(false)
 
-    internal fun establish(policy: Policy): ParcelFileDescriptor {
+    internal fun establish(policy: Policy,network: Network?): ParcelFileDescriptor {
         val b = Builder().setSession("RuleProxy").setMtu(VpnDefaults.MTU)
             .setConfigureIntent(panelIntent())
+            .setUnderlyingNetworks(listOfNotNull(network).toTypedArray())
             .addAddress("172.19.0.1",30).addDnsServer(VpnDefaults.IPV4_DNS)
         // Keep the virtual resolver in the tunnel even though LANs bypass it.
         b.addRoute(VpnDefaults.IPV4_DNS,32)
@@ -108,7 +173,7 @@ private fun Service.panelIntent(): PendingIntent =
 private class EngineLost : IOException()
 
 private class Cycle(private val service: Service, private val reporter: EngineReporter) {
-    private val vpn=service as? Tunnel
+    private val vpn=service as? VpnHost
     private val requested get()=service.resumeMarker(vpn!=null)
     private fun clearRequest() {
         if (vpn!=null) vpn.endSession() else requested.delete()
@@ -116,20 +181,65 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
     private var job: Job?=null
     private var daemon: RootSession?=null
     private var process: Process?=null
-    private var descriptor: ParcelFileDescriptor?=null
+    @Volatile private var descriptor: ParcelFileDescriptor?=null
     private var bridgeStarted=false
     private var ownsFiles=false
     private val connectivity get()=service.getSystemService(ConnectivityManager::class.java)
-    private val changes=object : ConnectivityManager.NetworkCallback() {
-        private fun changed() {
-            Store.scope.launch {
+    private val pulse=Channel<Unit>(Channel.CONFLATED)
+    private val uplink=MutableStateFlow<Network?>(null)
+    private var changes: ConnectivityManager.NetworkCallback?=null
+    private var flush: Job?=null
+
+    init { reporter.onDemandChanged={ pulse.trySend(Unit) } }
+
+    private fun trackNetwork() {
+        val links=UplinkState<Network>()
+        val callback=object : ConnectivityManager.NetworkCallback() {
+            private var candidate: Network?=null
+            override fun onAvailable(network: Network) {
+                // Android 8+ immediately follows this with capabilities. Do
+                // not synchronously query connectivity inside onAvailable.
+                candidate=network
+            }
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                if (candidate!=network) return
+                val direct=caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                if (if (direct) links.available(network) else links.lost(network)) changed()
+            }
+            override fun onLost(network: Network) {
+                if (network==candidate) candidate=null
+                if (links.lost(network)) changed()
+            }
+            private fun changed() {
+                if (changes!==this || Store.stopping) return
+                uplink.value=links.current
                 Store.clear()
                 reporter.invalidate()
+                if (vpn!=null) {
+                    Store.waiting=links.current==null
+                    if (descriptor!=null) updateUnderlying()
+                    if (links.generation>1) Store.core?.let { core ->
+                        flush?.cancel()
+                        flush=Store.scope.launch(Dispatchers.IO) {
+                            val reset=core.resetUplink()
+                            if (BuildConfig.DEBUG) android.util.Log.i("RuleProxy","Network reset ok=$reset")
+                        }
+                    }
+                    notification()
+                }
+                pulse.trySend(Unit)
                 reporter.publish()
             }
         }
-        override fun onAvailable(network: Network) = changed()
-        override fun onLost(network: Network) = changed()
+        changes=callback
+        connectivity.registerDefaultNetworkCallback(callback,Handler(Looper.getMainLooper()))
+    }
+
+    private fun updateUnderlying() {
+        val active=uplink.value
+        val ok=runCatching { vpn?.underlying(active)==true }.getOrDefault(false)
+        if (BuildConfig.DEBUG) android.util.Log.i("RuleProxy","Underlying network=$active ok=$ok")
     }
     private var lastNotification: Pair<String,String>?=null
     private val openPanel by lazy { service.panelIntent() }
@@ -137,6 +247,7 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
     private fun notification(initial: Boolean=false) {
         val stats=Store.stats
         val message=when {
+            Store.waiting -> Store.text("等待网络，联网后自动恢复","Waiting for a network")
             Store.recovering -> Store.text("正在恢复连接…","Reconnecting…")
             Store.starting -> Store.text("正在连接…","Connecting…")
             "stats" in Store.options -> "↓ ${size(stats.down)}/s   ↑ ${size(stats.up)}/s   ·   ${size(stats.today)}"
@@ -163,6 +274,7 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
             Store.starting=false
             Store.stopping=false
             Store.recovering=false
+            Store.waiting=false
             issue?.let { Store.message=it }
             reporter.report(issue)
             reporter.publish()
@@ -217,9 +329,14 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
                 withContext(NonCancellable) {
                     Store.stopping=true
                     reporter.publish()
+                    val old=changes
+                    changes=null
+                    flush?.cancelAndJoin()
+                    flush=null
+                    uplink.value=null
                     withContext(Dispatchers.IO) {
                         clearRequest()
-                        runCatching { connectivity.unregisterNetworkCallback(changes) }
+                        old?.let { runCatching { connectivity.unregisterNetworkCallback(it) } }
                         releaseEngine()
                         runCatching { descriptor?.close() }
                         descriptor=null
@@ -238,11 +355,13 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
                         }
                     }
                     resetStats()
+                    vpn?.releaseTunnel()
                     failure?.let { Store.message=it }
                     service.stopForeground(Service.STOP_FOREGROUND_REMOVE)
                     job=null
                     Store.starting=false
                     Store.recovering=false
+                    Store.waiting=false
                     Store.stopping=false
                     reporter.report(failure)
                     reporter.publish()
@@ -293,6 +412,7 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
         val input=service.inputs(start) ?: throw UserError(
             "请检查代理模式、配置和启动选项","Check the engine, profile and startup preferences.")
         Store.initEngine(service,input)
+        vpn?.bindTunnel()
         if (vpn==null && start==EngineStart.RECREATE) {
             // Only a previously authorized, working Root session may resume.
             if (requested.readText()!=Store.mode.name) return
@@ -305,10 +425,23 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
             val target=File(home,name)
             if (!target.exists()) service.assets.open(name).use { target.persist(it.readBytes()) }
         }
-        connectivity.registerDefaultNetworkCallback(changes)
+        withContext(Dispatchers.Main) { trackNetwork() }
         while (true) {
             currentCoroutineContext().ensureActive()
             if (vpn!=null && !vpn.prepared()) throw revoked()
+            if (vpn!=null && uplink.value==null) {
+                withContext(Dispatchers.Main) {
+                    if (uplink.value==null) {
+                        Store.waiting=true
+                        notification()
+                        reporter.publish()
+                    }
+                }
+                // No timer or radio wake-ups during an offline boot.
+                uplink.first { it!=null }
+                if (!vpn.prepared()) throw revoked()
+            }
+            val previousLink=uplink.value
             try {
                 runEngine(policy,recovery)
                 return
@@ -323,7 +456,7 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
                     previous.stop()
                     daemon=null
                 } else if (!vpn.prepared()) throw revoked()
-                val wait=recovery.retryAfter(SystemClock.elapsedRealtime()) ?: throw e
+                val wait=recovery.retryAfter(SystemClock.elapsedRealtime())
                 withContext(Dispatchers.Main) {
                     Store.recovering=true
                     Store.starting=true
@@ -335,7 +468,8 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
                 // Hold the VPN descriptor while replacing the failed bridge
                 // and core. No new system VPN, permission prompt or bypass.
                 releaseEngine()
-                delay(wait)
+                if (vpn!=null) withTimeoutOrNull(wait) { uplink.first { it!=previousLink } }
+                else delay(wait)
                 Store.refreshEngineProfile()
             }
         }
@@ -371,7 +505,8 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
         currentCoroutineContext().ensureActive()
         if (vpn!=null) {
             if (!vpn.prepared()) throw revoked()
-            if (descriptor==null) descriptor=vpn.establish(policy)
+            if (descriptor==null) descriptor=vpn.establish(policy,uplink.value)
+            withContext(Dispatchers.Main) { updateUnderlying() }
             val bridge=File(home,"bridge.yaml")
             bridge.persist(bridgeConfig(ports,policy.ipv6).toByteArray())
             bridgeStarted=HevTunNative.startService(bridge.path,checkNotNull(descriptor).fd)
@@ -394,8 +529,15 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
             notification()
         }
         recovery.connected(SystemClock.elapsedRealtime())
-        val memory=core.watchMemory()
-        try { monitor(core) } finally { memory.cancel() }
+        coroutineScope {
+            val exit=process?.let { child ->
+                launch(Dispatchers.IO) {
+                    runInterruptible { child.waitFor() }
+                    pulse.trySend(Unit)
+                }
+            }
+            try { monitor(core) } finally { exit?.cancel() }
+        }
     }
 
     private suspend fun monitor(core: Core) {
@@ -407,9 +549,20 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
         var total=Store.stats.today
         var saved=total
         var checkpoint=previous
+        var memory: okhttp3.Call?=null
+        val power=service.getSystemService(PowerManager::class.java)
+        var lastPeriod=0L
         try {
             while (currentCoroutineContext().isActive) {
-                delay(1000)
+                val visible=reporter.visible
+                val period=samplingInterval(visible,"stats" in Store.options,power.isInteractive)
+                if (visible && memory==null) memory=core.watchMemory()
+                if (!visible) { memory?.cancel(); memory=null }
+                if (BuildConfig.DEBUG && period!=lastPeriod)
+                    android.util.Log.i("RuleProxy","Monitor period=$period")
+                lastPeriod=period
+                withTimeoutOrNull(period) { pulse.receive() }
+                currentCoroutineContext().ensureActive()
                 if (process?.isAlive==false || vpn!=null && !HevTunNative.isRunning()) throw EngineLost()
                 try { daemon?.ensureAlive() } catch (_: UserError) { throw EngineLost() }
                 val data=runCatching { core.info("connections") }.getOrNull()
@@ -449,6 +602,7 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
                 up=tx
             }
         } finally {
+            memory?.cancel()
             if (saved!=total) Store.saveUsage(day,total)
         }
     }

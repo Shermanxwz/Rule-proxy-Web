@@ -300,6 +300,14 @@ private fun BackgroundOptions(dismiss: ()->Unit) {
                         color=muted,fontSize=13.sp,lineHeight=19.sp)
                 }
                 HorizontalDivider(Modifier.padding(top=6.dp))
+                if (!unrestricted) Line(text("允许忽略电池优化","Allow unrestricted battery"),text("申请","Request")) {
+                    dismiss()
+                    val ask=Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,Uri.parse("package:"+app.packageName))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    runCatching { app.startActivity(ask) }.onFailure {
+                        app.openSettingsPage(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                    }
+                }
                 Line(text("电池与自启动","Battery & startup"),when {
                     app.backgroundRestricted() -> text("受限","Restricted")
                     unrestricted -> text("不受电池优化限制","Exempt")
@@ -308,8 +316,11 @@ private fun BackgroundOptions(dismiss: ()->Unit) {
                     dismiss()
                     app.openSettingsPage(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+app.packageName)))
                 }
-                Text(text("若锁屏后断开，请允许自启动，并把应用省电策略设为无限制。强行停止或撤销授权后，需要手动恢复。",
-                    "If the VPN drops on lock, allow autostart and unrestricted battery use. After force stop or revoked access, start it manually."),
+                Text(text("HyperOS 请允许自启动并选择省电策略「无限制」。ColorOS 或 OriginOS 请允许自启动、后台运行，并关闭应用省电限制。",
+                    "On HyperOS allow autostart and select No restrictions. On ColorOS or OriginOS allow autostart and background use without battery restrictions."),
+                    color=muted,fontSize=13.sp,lineHeight=19.sp)
+                Text(text("配置受设备锁保护，首次解锁后才能读取。强行停止或撤销授权后，需要手动恢复。",
+                    "Profiles remain encrypted until first unlock. After force stop or revoked access, start manually."),
                     color=muted,fontSize=13.sp,lineHeight=19.sp)
             }
         },

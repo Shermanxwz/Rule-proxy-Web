@@ -298,9 +298,11 @@ def kill_own_debug(pid):
 
 
 def vpn_interface():
-    matches=re.findall(r"^(\d+): (tun\d+):",adb("shell","ip -o link show"),flags=re.MULTILINE)
-    assert len(matches)==1, matches
-    return matches[0]
+    # Unprivileged shell cannot issue netlink dumps on recent Android.
+    state=adb("shell","dumpsys","connectivity")
+    names=set(re.findall(r"InterfaceName:\s*(tun\d+)",state))
+    assert len(names)==1, names
+    return names.pop()
 
 
 def wait_traffic(port,timeout=65):
@@ -339,6 +341,116 @@ def swipe_away():
     assert not foreground()
 
 
+def events_since(offset,pattern,timeout=32):
+    end=time.monotonic()+timeout
+    while time.monotonic()<end:
+        output=logs()[offset:]
+        found=re.search(pattern,output)
+        if found:
+            return found
+        time.sleep(.5)
+    raise AssertionError((pattern,output[-1800:]))
+
+
+def logs():
+    return adb("shell","logcat -d -v raw -s RuleProxy:I '*:S'")
+
+
+def test_network():
+    assert os.environ.get("GITHUB_ACTIONS")=="true" and adb("shell","getprop","ro.kernel.qemu")=="1"
+    def offline():
+        adb("shell","cmd connectivity airplane-mode enable")
+        adb("shell","svc wifi disable")
+        adb("shell","svc data disable")
+        time.sleep(4)
+    def online():
+        adb("shell","cmd connectivity airplane-mode disable")
+        adb("shell","svc data enable")
+        adb("shell","svc wifi enable")
+    try:
+        offline()
+        tap("启动")
+        find("等待网络")
+        screenshot("16-offline-start")
+        time.sleep(10)
+        assert not child_core() and not marker()
+        assert "isForeground=true" in adb("shell","dumpsys","activity","services",PKG)
+        start=len(logs())
+    finally:
+        online()
+    find("运行中")
+    wait_traffic(18881)
+    events_since(start,r"Underlying network=\d+ ok=true")
+    print("PASS offline cold start waits for a real callback and connects without another tap")
+    vpn,core,tun=process(PKG+":vpn"),child_core(),vpn_interface()
+    start=len(logs())
+    try:
+        offline()
+        find("等待网络")
+        events_since(start,"Underlying network=null ok=true")
+        start=len(logs())
+    finally:
+        online()
+    events_since(start,r"Underlying network=\d+ ok=true")
+    events_since(start,"Network reset ok=true")
+    find("运行中")
+    wait_traffic(18881)
+    assert (process(PKG+":vpn"),child_core(),vpn_interface())==(vpn,core,tun)
+    print("PASS setUnderlyingNetworks on loss and recovery, DNS and connection reset, same live VPN and core")
+    tap("停止")
+    find("启动")
+
+
+def test_tile():
+    component=PKG+"/org.ruleproxy.ProxyTile"
+    original=adb("shell","settings get secure sysui_qs_tiles")
+    adb("shell","input keyevent HOME")
+    try:
+        start=len(logs())
+        adb("shell",f"settings put secure sysui_qs_tiles 'custom({component}),internet,bt'")
+        adb("shell","cmd statusbar expand-settings")
+        events_since(start,"Tile state=1")
+        start=len(logs())
+        adb("shell","cmd statusbar click-tile",component)
+        events_since(start,"Tile state=2")
+        assert not foreground() and marker()
+        wait_traffic(18881)
+        screenshot("17-active-tile")
+        start=len(logs())
+        adb("shell","cmd statusbar click-tile",component)
+        events_since(start,"Tile state=1")
+        assert not foreground() and not marker() and not child_core()
+        print("PASS SystemUI listens to the real tile, starts and stops a working VPN without opening the app")
+    finally:
+        adb("shell","cmd statusbar collapse")
+        adb("shell","settings delete secure sysui_qs_tiles" if original=="null"
+            else f"settings put secure sysui_qs_tiles '{original}'")
+    adb("shell","am","start","-W","-n",PKG+"/org.ruleproxy.MainActivity")
+    find("启动")
+
+
+def test_energy():
+    tap("设置")
+    adb("shell","input swipe 800 1700 800 400 350")
+    tap("通知栏速度与流量统计")
+    tap("首页")
+    start=len(logs())
+    adb("shell","input keyevent HOME")
+    events_since(start,"Monitor period=15000")
+    try:
+        adb("shell","input keyevent KEYCODE_SLEEP")
+        events_since(start,"Monitor period=60000")
+        wait_traffic(18881)
+    finally:
+        adb("shell","input keyevent KEYCODE_WAKEUP")
+        adb("shell","wm dismiss-keyguard")
+    start=len(logs())
+    adb("shell","am","start","-W","-n",PKG+"/org.ruleproxy.MainActivity")
+    events_since(start,r"Monitor period=1000\b")
+    find("运行中")
+    print("PASS stats disabled: background 15s, screen off 60s with live traffic, dashboard resumes 1s")
+
+
 def test_resilience():
     # Enter with a stopped VPN, shell UID selected and B saved. No automatic
     # boot or always-on option is needed to protect a manually started VPN.
@@ -352,9 +464,12 @@ def test_resilience():
     assert "重启解锁后在后台连接 VPN，无需打开应用。" not in snap["ui"]
     assert adb("shell","settings","get","secure","always_on_vpn_app")=="null"
     tap("首页")
+    test_network()
+    test_tile()
     tap("启动")
     find("运行中")
     wait_traffic(18881)
+    test_energy()
     vpn=process(PKG+":vpn")
     ui=process(PKG)
     core=child_core()
@@ -424,6 +539,9 @@ def test_resilience():
 
 def test_resume():
     apk="app/build/outputs/apk/debug/app-debug.apk"
+    flags=ET.fromstring(adb("shell",f"run-as {PKG} cat /data/user_de/0/{PKG}/shared_prefs/startup.xml"))
+    assert [(x.tag,x.get("name"),x.get("value")) for x in flags]==[("boolean","enabled","true")]
+    print("PASS device-protected startup manifest contains the opt-in flag only")
     adb("shell","input","keyevent","HOME")
     reboot()
     background_tunnel("actual reboot")

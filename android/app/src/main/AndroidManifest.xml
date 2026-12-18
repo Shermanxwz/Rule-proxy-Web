@@ -6,6 +6,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SYSTEM_EXEMPTED"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"/>
     <queries>
         <intent>
@@ -26,16 +27,24 @@
             android:theme="@android:style/Theme.Translucent.NoTitleBar"/>
         <provider android:name=".EngineInputs" android:authorities="${applicationId}.engine.inputs"
             android:exported="false" android:grantUriPermissions="false"/>
+        <service android:name=".ProxyTile" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+            android:label="RuleProxy" android:icon="@drawable/quick_tile" android:exported="true">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE"/></intent-filter>
+            <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="true"/>
+        </service>
         <service android:name=".Tunnel" android:exported="false" android:permission="android.permission.BIND_VPN_SERVICE"
             android:process=":vpn" android:stopWithTask="false" android:foregroundServiceType="systemExempted">
             <intent-filter><action android:name="android.net.VpnService"/></intent-filter>
             <meta-data android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON" android:value="true"/>
         </service>
+        <service android:name=".VpnHost" android:process=":vpn" android:exported="false"
+            android:foregroundServiceType="systemExempted" android:stopWithTask="false"/>
         <service android:name=".RootService" android:process=":root" android:exported="false" android:foregroundServiceType="specialUse" android:stopWithTask="false">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-controlled root routing supervisor"/>
         </service>
-        <receiver android:name=".Boot" android:exported="false">
+        <receiver android:name=".Boot" android:directBootAware="true" android:exported="false">
             <intent-filter>
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED"/>
                 <action android:name="android.intent.action.BOOT_COMPLETED"/>
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
             </intent-filter>

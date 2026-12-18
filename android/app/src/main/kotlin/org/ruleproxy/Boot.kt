@@ -14,6 +14,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.VpnService
 import android.os.Bundle
+import android.os.UserManager
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import java.io.File
@@ -48,6 +49,10 @@ internal fun Context.updateBootReceiver() {
         else PackageManager.COMPONENT_ENABLED_STATE_DISABLED
     // The manifest default preserves existing Root users across the first upgrade.
     runCatching {
+        val flag=createDeviceProtectedStorageContext().getSharedPreferences("startup",Context.MODE_PRIVATE)
+        if (flag.getBoolean("enabled",false)!=enabled)
+            flag.edit().putBoolean("enabled",enabled).apply()
+        if (!enabled && flag.contains("pending")) flag.edit().remove("pending").apply()
         if (packageManager.getComponentEnabledSetting(component) != desired)
             packageManager.setComponentEnabledSetting(component,desired,PackageManager.DONT_KILL_APP)
     }.onFailure {
@@ -62,6 +67,20 @@ private fun ready() = Store.idle && !Store.working && Store.profile != null &&
 
 class Boot : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action !in setOf(Intent.ACTION_LOCKED_BOOT_COMPLETED,Intent.ACTION_BOOT_COMPLETED,
+                Intent.ACTION_MY_PACKAGE_REPLACED)) return
+        val flags=context.createDeviceProtectedStorageContext().getSharedPreferences("startup",Context.MODE_PRIVATE)
+        val unlocked=context.getSystemService(UserManager::class.java).isUserUnlocked
+        // The direct-boot receiver runs before credential storage is available.
+        // It never opens the profile, account, preference provider or service.
+        if (intent.action==Intent.ACTION_LOCKED_BOOT_COMPLETED || !unlocked) {
+            if (!unlocked && flags.getBoolean("enabled",false)) {
+                flags.edit().putBoolean("pending",true).apply()
+                if (BuildConfig.DEBUG) android.util.Log.i("RuleProxy","Deferred until unlock")
+            }
+            return
+        }
+        if (flags.contains("pending")) flags.edit().remove("pending").apply()
         val update = when (intent.action) {
             Intent.ACTION_BOOT_COMPLETED -> false
             Intent.ACTION_MY_PACKAGE_REPLACED -> true

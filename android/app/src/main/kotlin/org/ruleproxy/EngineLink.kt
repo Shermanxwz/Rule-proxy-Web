@@ -43,7 +43,7 @@ class EngineInputs : ContentProvider() {
 
 internal fun Service.inputs(start: EngineStart): Bundle? =
     contentResolver.call(Uri.parse("content://$packageName.engine.inputs"),
-        if (this is Tunnel) "vpn" else "root",start.name,null)
+        if (this is VpnHost) "vpn" else "root",start.name,null)
 
 internal const val WATCH_ENGINE="org.ruleproxy.WATCH_ENGINE"
 private const val WATCH=1
@@ -53,7 +53,10 @@ private const val UNWATCH=4
 
 // Private, same-UID Binder. The dashboard observes state only while visible.
 // Android's own VPN binding still goes to VpnService.onBind.
-internal class EngineReporter(private val tunnel: Tunnel?=null) {
+internal class EngineReporter(private val tunnel: VpnHost?=null) {
+    var onDemandChanged: () -> Unit={}
+    @Volatile var visible=false
+        private set
     private var dashboard: Messenger?=null
     private var revision=0
     private var issue: String?=null
@@ -61,13 +64,16 @@ internal class EngineReporter(private val tunnel: Tunnel?=null) {
         if (msg.sendingUid==Process.myUid()) when (msg.what) {
             WATCH -> {
                 dashboard=msg.replyTo
+                visible=msg.data.getBoolean("visible",true)
+                onDemandChanged()
                 publish()
             }
-            UNWATCH -> if (msg.replyTo==dashboard) dashboard=null
+            UNWATCH -> if (msg.replyTo==dashboard) detach()
             PREFERENCES -> if (msg.replyTo==dashboard) {
                 val show=msg.data.getBoolean("stats")
                 Store.options=if(show) Store.options+"stats" else Store.options-"stats"
                 Store.english=msg.data.getBoolean("english")
+                onDemandChanged()
                 val selected=msg.data.getString("selected")
                 Store.profile?.let { if (selected!=null && selected in it.names && selected!=it.active)
                     Store.profile=it.copy(selected=selected) }
@@ -76,7 +82,7 @@ internal class EngineReporter(private val tunnel: Tunnel?=null) {
         true
     })
     val binder get()=receiver.binder
-    fun detach() { dashboard=null }
+    fun detach() { dashboard=null; visible=false; onDemandChanged() }
     fun invalidate() { revision++ }
     fun report(error: String?) { issue=error }
 
@@ -87,6 +93,7 @@ internal class EngineReporter(private val tunnel: Tunnel?=null) {
             putBoolean("starting",Store.starting)
             putBoolean("stopping",Store.stopping)
             putBoolean("recovering",Store.recovering)
+            putBoolean("waiting",Store.waiting)
             putBoolean("always",tunnel?.managed()==true)
             putBoolean("lockdown",tunnel?.locked()==true)
             putString("error",issue)
@@ -109,31 +116,48 @@ internal class EngineReporter(private val tunnel: Tunnel?=null) {
         try {
             target.send(Message.obtain(null,STATE).apply { data=packet })
             issue=null
-        } catch (_: RemoteException) { dashboard=null }
+        } catch (_: RemoteException) { detach() }
     }
 }
 
 internal object EngineLink {
     private var current: Watcher?=null
     private var revision=-1
+    private var listeners=0
+    private var dashboards=0
+    val visible get()=dashboards>0
 
-    fun attach(): ()->Unit {
+    fun attach(dashboard: Boolean=true): ()->Unit {
         val vpn=Store.mode==Mode.VPN
-        val watcher=Watcher(vpn)
-        current=watcher
-        Store.attaching=true
-        val request=Intent(Store.app,if (vpn) Tunnel::class.java else RootService::class.java).setAction(WATCH_ENGINE)
-        val bound=runCatching { Store.app.bindService(request,watcher,Context.BIND_AUTO_CREATE) }.getOrDefault(false)
-        if (!bound) watcher.unavailable()
+        listeners++
+        if (dashboard) dashboards++
+        if (current?.vpn!=vpn) {
+            release()
+            val watcher=Watcher(vpn)
+            current=watcher
+            Store.attaching=true
+            val request=Intent(Store.app,if (vpn) VpnHost::class.java else RootService::class.java).setAction(WATCH_ENGINE)
+            watcher.bound=runCatching { Store.app.bindService(request,watcher,Context.BIND_AUTO_CREATE) }.getOrDefault(false)
+            if (!watcher.bound) watcher.unavailable()
+        } else current?.watch()
+        var closed=false
         return {
-            if (current===watcher) {
-                current=null
-                Store.attaching=false
+            if (!closed) {
+                closed=true
+                listeners--
+                if (dashboard) dashboards--
+                if (listeners==0) release() else current?.watch()
             }
-            if (bound) {
-                watcher.send(UNWATCH)
-                Store.app.unbindService(watcher)
-            }
+        }
+    }
+
+    private fun release() {
+        val watcher=current ?: return
+        current=null
+        Store.attaching=false
+        if (watcher.bound) {
+            watcher.send(UNWATCH)
+            Store.app.unbindService(watcher)
         }
     }
 
@@ -148,6 +172,7 @@ internal object EngineLink {
     }
 
     private class Watcher(val vpn: Boolean) : ServiceConnection {
+        var bound=false
         private var remote: Messenger?=null
         private val replies=Messenger(Handler(Looper.getMainLooper()) { msg ->
             if (this===current && (Store.mode==Mode.VPN)==vpn && msg.what==STATE && msg.sendingUid==Process.myUid())
@@ -157,8 +182,9 @@ internal object EngineLink {
 
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
             remote=Messenger(binder)
-            send(WATCH)
+            watch()
         }
+        fun watch()=send(WATCH,Bundle().apply { putBoolean("visible",visible) })
         override fun onServiceDisconnected(name: ComponentName) {
             remote=null
             if (current!==this || (Store.mode==Mode.VPN)!=vpn) return
@@ -192,6 +218,7 @@ internal object EngineLink {
             Store.starting=b.getBoolean("starting")
             Store.stopping=b.getBoolean("stopping")
             Store.recovering=b.getBoolean("recovering")
+            Store.waiting=b.getBoolean("waiting")
             Store.alwaysOn=b.getBoolean("always")
             Store.lockdown=b.getBoolean("lockdown")
             Store.attaching=false

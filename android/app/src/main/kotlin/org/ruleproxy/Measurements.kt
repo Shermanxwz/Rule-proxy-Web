@@ -60,6 +60,18 @@ internal class Core(val ports: Control) {
         JSONObject(it.bounded(8 * 1024 * 1024).decodeToString())
     }
 
+    // Activity and tunnel clients use different connections. Flush the
+    // engine's resolver and sockets only on an actual uplink transition.
+    fun resetUplink(): Boolean {
+        val short=control.newBuilder().callTimeout(2,TimeUnit.SECONDS).build()
+        fun send(req: Request)=runCatching {
+            short.newCall(req).execute().use { it.isSuccessful }
+        }.getOrDefault(false)
+        val closed=send(api("connections").delete().build())
+        val flushed=send(api("cache/dns/flush").post(ByteArray(0).toRequestBody()).build())
+        return closed && flushed
+    }
+
     // /connections contains cached RSS. /memory samples the process and starts
     // with a synthetic zero frame. Close the stream when the service stops.
     @Volatile var memoryBytes=0L
