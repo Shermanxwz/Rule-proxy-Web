@@ -41,7 +41,7 @@ Offline startup waits for the default physical network. Link changes update the 
 
 ### Independent Root
 
-This optional mode is off by default. It is available for the device owner in TPROXY and TUN. Select a profile and apps first, then enable **Independent root** and grant root when prompted. **Start on boot** installs the package-specific script under `/data/adb/service.d/` for root managers supporting Android late-start scripts. Without that switch only a manual start is possible. The Android boot receiver does not initiate a second session.
+This optional mode is off by default. It is available for the device owner in TPROXY and TUN. Select a profile and apps first, then enable **Independent root** and grant root when prompted. **Start on boot** installs the package-specific script under `/data/adb/service.d/`. The late-start hook is documented by [Magisk](https://topjohnwu.github.io/Magisk/guides.html), [KernelSU](https://kernelsu.org/guide/module.html) and [APatch](https://apatch.dev/apm-guide.html). Without that switch only a manual start is possible. The Android boot receiver does not initiate a second session.
 
 The dashboard acts as a console. **Force-stopping the application may leave the root-owned session running.** Use Home → Stop or the tile. A manual stop disarms future automatic recovery and boot. Tap Start or explicitly re-enable startup to rearm it. Before uninstalling, stop the session and turn off Independent root to remove the entry and private directory. The engine selector stays locked while this option is on.
 

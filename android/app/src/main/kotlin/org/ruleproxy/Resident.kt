@@ -193,17 +193,13 @@ internal object Resident {
                     }
                 }
                 if (result!=null) applyReport(result)
-                else if (stop) {
-                    requireCheck(true)
-                    Store.message=withdrawalMessage()
-                }
+                else if (stop) requireCheck(true)
             } catch (e: Exception) {
                 Store.message=issue(e)
                 if (stop || needsRootReview(e)) {
                     clear()
                     requireCheck(true)
                     needsSync=!ResidentFiles.configured
-                    if (stop && stopSent) Store.message=withdrawalMessage()
                 }
             } finally {
                 if (stop) Store.stopping=false else Store.starting=false
@@ -229,6 +225,7 @@ internal object Resident {
     private fun applyReport(report: RootReport) {
         if (uncertain) requireCheck(false)
         manuallyStopped=report.state==RootState.STOPPED
+        if (manuallyStopped) needsSync=false
         when (report.state) {
             RootState.RUNNING -> {
                 val control=checkNotNull(report.control)

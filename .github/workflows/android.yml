@@ -58,6 +58,31 @@ jobs:
           done
       - name: Kotlin tests and Release APK
         run: ./gradlew --no-daemon --no-configuration-cache --max-workers=3 -Pfixture=true test :app:assembleRelease :app:assembleDebug
+      - name: Require lifecycle test suites and publish counts
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          suites = {}
+          for path in sorted(Path("app/build/test-results/testDebugUnitTest").glob("TEST-*.xml")):
+              root = ET.parse(path).getroot()
+              name = root.attrib["name"].rsplit(".", 1)[-1]
+              count = int(root.attrib["tests"])
+              if not count or any(int(root.get(key, 0)) for key in ("errors", "failures", "skipped")):
+                  raise SystemExit(f"Suite incomplete: {name}")
+              suites[name] = count
+          expected = {"BootTest", "ResidentTest", "EngineRecoveryTest", "ProfileTest",
+                      "MeterTest", "SyncTest", "SyncDiagnosticsTest"}
+          if expected - suites.keys():
+              raise SystemExit(f"Missing suites: {sorted(expected - suites.keys())}")
+          title = f"Android JVM · {sum(suites.values())} tests passed"
+          print("PASS", title)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+              print(f"### {title}\n\nSuite | Passed\n---|---:", file=out)
+              for suite, count in sorted(suites.items()):
+                  print(f"{suite} | {count}", file=out)
+          PY
       - name: Check native alignment
         run: bash ci/verify.sh app/build/outputs/apk/release/app-release-unsigned.apk
       - name: Sign and verify

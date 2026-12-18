@@ -309,8 +309,8 @@ private fun Home(navigate: (Int)->Unit, toggle: ()->Unit) {
             }
             if (Store.checkRoot) Panel {
                 if (Resident.stopSent) Text(text(
-                    "已请求停止。请恢复 Root 授权后检查状态，关闭独立守护可删除配置副本。",
-                    "Stop requested. Restore root access to check status. Disable independent mode to remove the files."),
+                    "已请求停止，自启已暂停。恢复 Root 授权后点「检查状态」。如需删除配置副本，请关闭独立守护。",
+                    "Stop requested and startup paused. Restore root access and tap Check status. Turn off independent mode to remove the files."),
                     color=muted,fontSize=14.sp)
                 else {
                     Text(text("独立代理可能仍在运行。即使 Root 授权失效，也能请求停止并暂停自启。",

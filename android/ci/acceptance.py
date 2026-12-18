@@ -233,6 +233,48 @@ def marker():
     return adb("shell",f"run-as {PKG} sh -c 'if test -f no_backup/vpn-session; then echo yes; else echo no; fi'")=="yes"
 
 
+def unlock_test_profile(pin):
+    # The one PIN just enrolled by test_resume on this ephemeral API 35 AVD.
+    # SystemUI may still be changing windows at sys.boot_completed. Wait
+    # for its number pad instead of racing it with a synthetic text event.
+    assert pin=="5832" and os.environ.get("GITHUB_ACTIONS")=="true"
+    assert adb("shell","getprop","ro.kernel.qemu")=="1"
+    adb("shell","input","keyevent","KEYCODE_WAKEUP")
+    time.sleep(3)
+    adb("shell","input","swipe",540,1750,540,180,350)
+    def keypad(nodes):
+        keys={}
+        for node in nodes:
+            if node.get("package")!="com.android.systemui":
+                continue
+            name=node.get("resource-id","").rsplit("/",1)[-1]
+            for digit in set(pin):
+                if name=="key"+digit or node.get("text")==digit or node.get("content-desc")==digit:
+                    keys[digit]=node
+            if name in ("key_enter","key_enter_btn") or node.get("content-desc") in ("Enter","OK"):
+                keys["submit"]=node
+        if set(pin)<=keys.keys():
+            return keys
+    try:
+        keys=wait(keypad,"SystemUI test PIN keypad",10)
+    except AssertionError:
+        adb("shell","wm","dismiss-keyguard")
+        keys=wait(keypad,"SystemUI test PIN keypad",25)
+    screenshot("18-locked-boot")
+    for digit in pin:
+        press(keys[digit])
+    if "submit" in keys:
+        press(keys["submit"])
+    else:
+        adb("shell","input","keyevent","KEYCODE_ENTER")
+    end=time.monotonic()+40
+    while "RUNNING_UNLOCKED" not in adb("shell","dumpsys","user"):
+        if time.monotonic()>=end:
+            raise AssertionError("AOSP test profile did not unlock")
+        time.sleep(1)
+    print("PASS first unlock completed via the system PIN keypad")
+
+
 def reboot(pin=None):
     assert os.environ.get("GITHUB_ACTIONS")=="true" and adb("shell","getprop","ro.kernel.qemu")=="1"
     count=int(adb("shell","settings","get","global","boot_count"))
@@ -250,15 +292,7 @@ def reboot(pin=None):
                     assert not child_core() and not process(PKG+":vpn")
                     assert "isForeground=true" not in adb("shell","dumpsys","activity","services",PKG)
                     print("PASS locked boot defers profile access and starts no tunnel until first unlock")
-                    adb("shell","input","swipe",540,1750,540,180,350)
-                    time.sleep(2)
-                    adb("shell","input","text",pin)
-                    adb("shell","input","keyevent","KEYCODE_ENTER")
-                    end_unlock=time.monotonic()+40
-                    while "RUNNING_UNLOCKED" not in adb("shell","dumpsys","user"):
-                        if time.monotonic()>=end_unlock:
-                            raise AssertionError("AOSP test profile did not unlock")
-                        time.sleep(1)
+                    unlock_test_profile(pin)
                 adb("shell","wm","dismiss-keyguard")
                 assert adb("shell","id","-u")=="2000"
                 return
@@ -397,7 +431,7 @@ def test_network():
         online()
     find("运行中")
     wait_traffic(18881)
-    events_since(start,r"Underlying network=\d+ ok=true")
+    before=events_since(start,r"Underlying network=(\d+) ok=true").group(1)
     print("PASS offline cold start waits for a real callback and connects without another tap")
     vpn,core,tun=process(PKG+":vpn"),child_core(),vpn_interface()
     start=len(logs())
@@ -408,13 +442,39 @@ def test_network():
         start=len(logs())
     finally:
         online()
-    events_since(start,r"Underlying network=\d+ ok=true")
+    after=events_since(start,r"Underlying network=(\d+) ok=true").group(1)
+    assert before!=after, ("Expected a different underlying network",before,after)
     events_since(start,"Network reset ok=true")
     find("运行中")
     wait_traffic(18881)
     assert (process(PKG+":vpn"),child_core(),vpn_interface())==(vpn,core,tun)
-    print("PASS setUnderlyingNetworks on loss and recovery, DNS and connection reset, same live VPN and core")
+    print("PASS setUnderlyingNetworks on loss and recovery, DNS and connection reset, same live VPN and core",before,"->",after)
     tap("停止")
+    find("启动")
+    # Stop while suspended on the cold-start network callback. A later
+    # network must not resurrect the request or open the app.
+    try:
+        offline()
+        tap("启动")
+        find("等待网络")
+        tap("停止")
+        find("启动")
+        adb("shell","input keyevent HOME")
+    finally:
+        online()
+    end=time.monotonic()+35
+    while time.monotonic()<end:
+        if re.search(r"Active default network:\s*\d+",adb("shell","dumpsys connectivity")):
+            break
+        time.sleep(.5)
+    else:
+        raise AssertionError("Test uplink did not recover")
+    time.sleep(5)
+    assert not marker() and not child_core() and not foreground()
+    assert adb("shell",f"run-as {PKG} sh -c 'test ! -f no_backup/vpn-requested && echo cancelled'")=="cancelled"
+    assert "isForeground=true" not in adb("shell","dumpsys","activity","services",PKG)
+    print("PASS explicit Stop during offline startup cancels the request across a real network return")
+    adb("shell","am","start","-W","-n",PKG+"/org.ruleproxy.MainActivity")
     find("启动")
 
 
