@@ -123,7 +123,7 @@ def screenshot(name):
 
 def tree():
     xml=adb("exec-out","uiautomator","dump","/dev/tty")
-    if "<hierarchy" not in xml:
+    if "<hierarchy" not in xml or "</hierarchy>" not in xml:
         return []
     root=ET.fromstring(xml[xml.index("<hierarchy"):xml.index("</hierarchy>")+12])
     nodes=[x.attrib for x in root.iter("node")]
@@ -190,7 +190,7 @@ def accept(m):
     tap("VPN Service")
     tap("分应用代理")
     enter(0,"com.android.shell")
-    tap("com.android.shell")
+    tap("Shell")
     screenshot("02-selected")
     tap("‹  返回")
     find("1 项")
@@ -234,12 +234,15 @@ def accept(m):
     tap("测试全部延迟")
     wait(lambda ns: sum(bool(re.fullmatch(r"\d+ ms",x["text"])) for x in ns)==2,"two delay readings")
     screenshot("05-latency")
-    tap("测速",1)
+    tap("测速",0)
     wait(lambda ns:any(re.search(r"↓ [0-9.]+  ↑ [0-9.]+",x["text"]) for x in ns),"single-node rates")
     tap("一键测速")
     wait(lambda ns:sum(bool(re.search(r"↓ [0-9.]+  ↑ [0-9.]+",x["text"])) for x in ns)==2,"two speed readings")
     find("一键测速")
     screenshot("06-rates")
+    tap("测速",0)
+    wait(lambda ns:any(x["text"]=="一键测速" and x["enabled"]=="true" for x in ns),"final probe")
+    time.sleep(.5)
     stop.set()
     worker.join(10)
     assert not errors, errors
