@@ -56,3 +56,27 @@ class ProfileTest {
         }
     }
 }
+
+class SyncTest {
+    @Test fun cloudDriveTail() {
+        val doc=JSONObject().put("version",1).put("yaml","节点")
+        val bytes=padded(doc,400)
+        assertEquals(400,bytes.size)
+        assertEquals("节点",strictObject(bytes.decodeToString()).getString("yaml"))
+        assertTrue(bytes.takeLast(100).all { it.toInt()==32 })
+        assertThrows(Exception::class.java) { strictObject(bytes.decodeToString()+"x") }
+        assertThrows(Exception::class.java) { Dav("http://example.org","user","test") }
+    }
+    @Test fun rootV7() {
+        val p=Ports()
+        val policy=Policy(Mode.TPROXY,true,false,setOf("org.example.app"),listOf(12001),12002,listOf("wlan+"))
+        fun network(mode: Mode)=daemonConfig("/test",policy.copy(mode=mode),p,emptyMap<String,Any>()).getJSONObject("network")
+        val t=network(Mode.TPROXY)
+        assertTrue(t.getJSONArray("bypassPrivateCidrs").strings().containsAll(listOf("10.0.0.0/8","fc00::/7")))
+        assertEquals("whitelist",t.getJSONObject("appPolicy").getString("mode"))
+        assertEquals("global",network(Mode.TUN).getJSONObject("appPolicy").getString("mode"))
+        assertThrows(IllegalArgumentException::class.java) { network(Mode.VPN) }
+        assertTrue(bridgeConfig(p,true).contains(p.bridge))
+        assertFalse(bridgeConfig(p,false).contains("ipv6:"))
+    }
+}

@@ -95,7 +95,7 @@ internal data class Profile(val source: Fields, val order: List<String>, val sel
 
         fun decode(data: String): Profile {
             require(data.toByteArray().size <= LIMIT)
-            val doc = JSONObject(data)
+            val doc = strictObject(data)
             require(doc.get("version") == 1 && doc.keys().asSequence().all { it in setOf("version","order","yaml","selected") })
             val order = doc.getJSONArray("order").strings()
             val profile = Profile(parse(doc.getString("yaml")),order,if (doc.has("selected")) doc.getString("selected") else null)

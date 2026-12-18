@@ -48,7 +48,7 @@ jobs:
       - name: Verify bundled runtime and GEO digests
         run: bash ci/prepare.sh
       - name: Kotlin tests and Release APK
-        run: ./gradlew --no-daemon --no-configuration-cache --max-workers=3 test :app:assembleRelease :app:assembleDebug
+        run: ./gradlew --no-daemon --no-configuration-cache --max-workers=3 -Pfixture=true test :app:assembleRelease :app:assembleDebug
       - name: Check native alignment
         run: bash ci/verify.sh app/build/outputs/apk/release/app-release-unsigned.apk
       - name: Sign and verify

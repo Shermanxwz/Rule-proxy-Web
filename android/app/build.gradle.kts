@@ -29,7 +29,10 @@ android {
         buildConfig = true
     }
     buildTypes {
-        debug { applicationIdSuffix = ".debug" }
+        debug {
+            applicationIdSuffix = ".debug"
+            buildConfigField("boolean", "FIXTURE", providers.gradleProperty("fixture").orElse("false").get())
+        }
         release { isMinifyEnabled = false }
     }
     sourceSets {
