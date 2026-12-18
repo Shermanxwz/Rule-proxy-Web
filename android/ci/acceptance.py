@@ -717,6 +717,26 @@ def test_resume():
     print("PASS startup switch disabled, no tunnel or UI after reboot")
 
 
+def verify_settings_navigation():
+    # Check the full lower card, including the rows that can start off screen.
+    adb("shell","input swipe 540 1980 540 370 350")
+    for language,heading,stats,theme,image in (
+        ("语言","界面与体验","通知栏速度与流量统计","外观","01-interface"),
+        ("Language","Display and language","Notification speed and traffic","Appearance","01-interface-en"),
+    ):
+        find(language)
+        labels=snap["ui"]
+        for label in (heading,stats,theme,language):
+            assert labels.count(label)==1,(label,labels)
+        assert not set(labels).intersection({"WebDAV","快捷磁贴","Quick Settings tile","同步与体验","Sync and appearance"}),labels
+        screenshot(image)
+        tap(language)
+    find("界面与体验")
+    adb("shell","input swipe 540 370 540 1980 350")
+    find("TPROXY ROOT")
+    print("PASS Settings in both languages keeps statistics, appearance and language without duplicate shortcuts")
+
+
 def accept(m):
     global fault
     assert adb("shell","id","-u")=="2000"
@@ -730,6 +750,7 @@ def accept(m):
     find("尚未选择")
     assert not any(any(s in value for s in ["Logcat","BPF","黑名单","覆写脚本","广播控制","UID:","强调色","搜索"]) for value in snap["ui"])
     screenshot("01-settings")
+    verify_settings_navigation()
     tap("VPN Service")
     tap("选择应用")
     enter(0,"com.android.shell")
@@ -745,7 +766,12 @@ def accept(m):
     tap("‹  返回")
     find("1 项")
     tap("配置")
-    tap("WebDAV",-1)
+    find("WebDAV")
+    assert snap["ui"].count("WebDAV")==1 and "同步与备份" in snap["ui"],snap["ui"]
+    screenshot("03-profiles")
+    tap("WebDAV")
+    find("连接设置")
+    print("PASS Profiles retains a single WebDAV entry and opens connection settings")
     enter(0,"https://10.0.2.2:18443")
     enter(1,"ci")
     enter(2,"fixture")
@@ -868,7 +894,9 @@ def accept(m):
     tap("首页")
     find("B")
     tap("配置")
-    tap("WebDAV",-1)
+    find("WebDAV")
+    assert snap["ui"].count("WebDAV")==1,snap["ui"]
+    tap("WebDAV")
     original=dav["/ruleproxy.json"]
     for fault,expected in [("conflict","WebDAV 412 · 云端已变更，请重新拉取或合并"),
                            ("corrupt","云端回读不一致，请检查存储服务后重试")]:

@@ -403,10 +403,7 @@ internal fun Settings(navigate:(Int)->Unit) {
             Toggle("prefer",text("IPv6 优先","Prefer IPv6"),idle && "ipv6" in Store.options)
         }
         Panel {
-            Section(text("同步与体验","Sync and appearance"))
-            Line("WebDAV",Store.status) { navigate(5) }
-            Line(text("快捷磁贴","Quick Settings tile"),if (Build.VERSION.SDK_INT>=33)
-                text("添加","Add") else text("查看步骤","How to add")) { Store.app.addProxyTile() }
+            Section(text("界面与体验","Display and language"))
             if (!Store.independent) Toggle("stats",text("通知栏速度与流量统计","Notification speed and traffic"))
             else Text(text("独立守护仅在打开控制台时刷新流量。","Traffic updates when the console is open."),
                 color=muted,fontSize=13.sp,lineHeight=19.sp)

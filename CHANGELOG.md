@@ -1,5 +1,11 @@
 # 更新记录
 
+## 0.5.4
+
+- Android 设置页精简「界面与体验」分组，保留通知栏统计、外观和语言。WebDAV 从「配置」页进入，RuleProxy 磁贴可在系统控制中心编辑添加。原有同步设置、代理和后台运行逻辑保持不变。
+- On Android, Display and language contains notification statistics, appearance and language. Open WebDAV from Profiles and add RuleProxy in the system Quick Settings editor. Saved sync preferences, proxy routing and background operation are unchanged.
+- 桌面端仅同步版本号和文档。Desktop changes are limited to versioning and documentation.
+
 ## 0.5.3
 
 - Android 的 VPN Service、TPROXY 和 TUN 改用独立于界面的前台服务进程。划掉最近任务不停止代理。系统回收服务后可按已授权的会话重建连接。

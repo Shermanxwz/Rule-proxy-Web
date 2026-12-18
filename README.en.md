@@ -4,13 +4,13 @@
 
 Manage Mihomo from a local dashboard on Windows or Linux. Import your own YAML configuration and choose which apps use the proxy, or switch the current user’s system proxy. Both modes work without TUN. Bring your own nodes or subscription.
 
-**[v0.5.3 release notes](https://github.com/Shermanxwz/Rule-proxy-Web/releases/tag/v0.5.3)** · [Latest release](https://github.com/Shermanxwz/Rule-proxy-Web/releases/latest)
+**[v0.5.4 release notes](https://github.com/Shermanxwz/Rule-proxy-Web/releases/tag/v0.5.4)** · [Latest release](https://github.com/Shermanxwz/Rule-proxy-Web/releases/latest)
 
 | Platform | Download | First run |
 | --- | --- | --- |
-| Windows x64 | [Online installer](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.3/RuleProxy-Web-0.5.3-windows-x64-online-setup.zip) · [SHA-256](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.3/SHA256SUMS.txt) | Verify and extract the ZIP. Run `Setup-Windows.cmd`, then `Start-Windows.cmd`. Setup downloads dependencies on first use. |
-| Linux x86-64 desktop | [Source ZIP for this release](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.3/RuleProxy-Web-0.5.3-linux-x64.zip) | Extract the archive. From the project directory, run `sh setup-linux.sh` and then `sh start-linux.sh` as your desktop user. |
-| Android 8+ · arm64-v8a / x86_64 | [Signed APK](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.3/RuleProxy-0.5.3-android.apk) · [SHA-256](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.3/RuleProxy-0.5.3-android.apk.sha256) | Install, import YAML or an HTTPS subscription, then select apps. Choose VPN Service on non-root devices. |
+| Windows x64 | [Online installer](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.4/RuleProxy-Web-0.5.4-windows-x64-online-setup.zip) · [SHA-256](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.4/SHA256SUMS.txt) | Verify and extract the ZIP. Run `Setup-Windows.cmd`, then `Start-Windows.cmd`. Setup downloads dependencies on first use. |
+| Linux x86-64 desktop | [Source ZIP for this release](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.4/RuleProxy-Web-0.5.4-linux-x64.zip) | Extract the archive. From the project directory, run `sh setup-linux.sh` and then `sh start-linux.sh` as your desktop user. |
+| Android 8+ · arm64-v8a / x86_64 | [Signed APK](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.4/RuleProxy-0.5.4-android.apk) · [SHA-256](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.4/RuleProxy-0.5.4-android.apk.sha256) | Install, import YAML or an HTTPS subscription, then select apps. Choose VPN Service on non-root devices. |
 
 ## Android and private sync
 
@@ -21,7 +21,7 @@ Manage Mihomo from a local dashboard on Windows or Linux. Import your own YAML c
 - **Independent root**. TPROXY and TUN use an Android service by default. Optional independent supervision copies the runtime profile and credentials to a root-only directory. Enabling startup installs a `service.d` entry. Force-stopping the app may leave the proxy active. Stop it via Home or the tile to pause future boot starts. Disable independent mode before uninstalling to remove the entry and the files.
   - If Home shows Unknown, tap Request stop. Restore root access and tap Check status to verify shutdown before disabling independent mode.
 - **Measurements** use Mihomo 1.19.35, unified delay to Google 204 (8 concurrent, 5 seconds) and a separate authenticated loopback listener for speed tests. Save the sorted order, or drag desktop cards to reorder them. Both clients use two streams per direction, a four-second sample and a 500 ms peak window. Uploads require a server response. One node can use up to 50 MiB down and 32 MiB up, plus protocol overhead.
-- **Sync** uses an existing private HTTPS WebDAV folder. Set the folder, username and app password on each device. Push once, pull on the other device, then merge independent changes. An explicit push or pull replaces the destination. Stop the core before pull or merge. No server is required to start or stop.
+- **Sync** uses an existing private HTTPS WebDAV folder. On Android, open Profiles → WebDAV. Set the folder, username and app password on each device. Push once, pull on the other device, then merge independent changes. An explicit push or pull replaces the destination. Stop the core before pull or merge. No server is required to start or stop.
 - The [v1 format](sync/README.md) stores node credentials **in plaintext** on your WebDAV server. New setups sync the current node and profile DNS by default. Upgrades keep saved choices. Both switches save locally and take effect on the next manual sync. The desktop runtime keeps its protected DoH policy. Android honors profile DNS and uses encrypted DNS defaults when absent. Android app selection has a separate backup. Modes, local ports, measurements and logs stay local.
 - Desktop source is [MIT](LICENSE). [Android](android/NOTICE.md) derives from AsteriskMETA v1.3.5 and uses [GPL-3.0](android/LICENSE). Clients share data through WebDAV only.
 
