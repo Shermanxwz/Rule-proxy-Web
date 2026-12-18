@@ -40,7 +40,11 @@ jobs:
       - name: Pin SDK, NDK and platform
         run: |
           set -euo pipefail
-          sdkmanager --install 'platforms;android-37' 'platforms;android-37.2' 'build-tools;37.0.0' 'ndk;30.0.16248370'
+          sdk=(android --no-metrics --sdk="$ANDROID_HOME" sdk)
+          packages="$("${sdk[@]}" list --all | awk '{print $1}')"
+          base=platforms/android-37
+          if ! grep -Fxq "$base" <<< "$packages"; then base=platforms/android-37.0; fi
+          "${sdk[@]}" install platform-tools "$base" platforms/android-37.2 build-tools/37.0.0 ndk/30.0.16248370
       - name: Verify bundled runtime and GEO digests
         run: bash ci/prepare.sh
       - name: Kotlin tests and Release APK
