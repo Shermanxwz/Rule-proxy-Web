@@ -44,7 +44,7 @@ class SyncDiagnosticsTest {
     }
 
     @Test fun optionalFieldsAreIndependentOnPullPushAndMerge() {
-        val raw=javaClass.getResourceAsStream("/profile.json")!!.bufferedReader().readText()
+        val raw=javaClass.getResourceAsStream("/ruleproxy.json")!!.bufferedReader().readText()
         val cloud=Profile.decode(raw)
         val local=Profile.decode(raw.replace("1.1.1.1","8.8.8.8")).copy(selected="B")
         for (dns in listOf(false,true)) for (selection in listOf(false,true)) {
@@ -76,7 +76,7 @@ class SyncDiagnosticsTest {
     }
 
     @Test fun allAppsAndSelectedHaveDistinctRules() {
-        val data=Profile.decode(javaClass.getResourceAsStream("/profile.json")!!.bufferedReader().readText())
+        val data=Profile.decode(javaClass.getResourceAsStream("/ruleproxy.json")!!.bufferedReader().readText())
         for (mode in listOf(Mode.TPROXY,Mode.TUN)) {
             val ports=Ports()
             val selected=Policy(mode,true,false,setOf("org.example"),listOf(10010),10011,emptyList())

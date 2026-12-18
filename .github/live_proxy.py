@@ -29,7 +29,7 @@ def exercise():
         gateways = {k: _AuthConnectProxy(("node", k)) for k in ("A","B")}
         for gateway in gateways.values():
             resources.callback(gateway.close)
-        data = yaml.safe_load(json.loads((ROOT/"sync/profile.json").read_text(encoding="utf-8"))["yaml"])
+        data = yaml.safe_load(json.loads((ROOT/"sync/ruleproxy.json").read_text(encoding="utf-8"))["yaml"])
         for node in data["proxies"]:
             name = node["name"]
             node.update(type="http", port=gateways[name].port, username="node", password=name)

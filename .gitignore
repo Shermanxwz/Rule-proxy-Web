@@ -18,3 +18,7 @@ dist/
 windows-product-package/
 windows-product-results/
 /.cweb-uploads/
+webdav.json
+ruleproxy_android_apps.json
+ruleproxy.json
+!/sync/ruleproxy.json

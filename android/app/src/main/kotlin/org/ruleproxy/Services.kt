@@ -79,18 +79,28 @@ private class Cycle(val service: Service) {
         override fun onLost(network: Network) { Store.scope.launch { Store.clear() } }
     }
 
-    private fun notification() {
-        val manager=service.getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(NotificationChannel("service","RuleProxy",NotificationManager.IMPORTANCE_LOW))
-        val intent=PendingIntent.getActivity(service,0,Intent(service,MainActivity::class.java),
+    private var lastNotification: Pair<String,String>? = null
+    private val openPanel by lazy {
+        PendingIntent.getActivity(service,0,Intent(service,MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+    }
+
+    private fun notification(initial: Boolean = false) {
         val stats=Store.stats
         val message = if ("stats" in Store.options)
             "↓ ${size(stats.down)}/s   ↑ ${size(stats.up)}/s   ·   ${size(stats.today)}" else Store.mode.title
-        service.startForeground(87, Notification.Builder(service,"service")
+        val title="RuleProxy · ${Store.profile?.active.orEmpty()}"
+        val pair=title to message
+        if (!initial && pair==lastNotification) return
+        val manager=service.getSystemService(NotificationManager::class.java)
+        if (initial) manager.createNotificationChannel(NotificationChannel("service","RuleProxy",NotificationManager.IMPORTANCE_LOW))
+        else if (!manager.areNotificationsEnabled()) return
+        val note=Notification.Builder(service,"service")
             .setSmallIcon(android.R.drawable.stat_sys_upload_done).setOnlyAlertOnce(true).setOngoing(true)
-            .setContentIntent(intent).setContentTitle("RuleProxy · ${Store.profile?.active.orEmpty()}")
-            .setContentText(message).build())
+            .setContentIntent(openPanel).setContentTitle(title).setContentText(message)
+            .setShowWhen(false).build()
+        if (initial) service.startForeground(87,note) else runCatching { manager.notify(87,note) }
+        lastNotification=pair
     }
 
     fun accept(intent: Intent?): Int {
@@ -103,7 +113,7 @@ private class Cycle(val service: Service) {
         }
         Store.message=""
         Store.starting=true
-        notification()
+        notification(initial=true)
         job=Store.scope.launch(Dispatchers.IO) {
             var failure: String?=null
             try {
@@ -224,7 +234,7 @@ private class Cycle(val service: Service) {
             val received=(rx-down).coerceAtLeast(0)
             val sent=(tx-up).coerceAtLeast(0)
             val total=start+received+sent
-            Store.prefs.edit().putString("day",date).putLong("today",total).apply()
+            if (start!=total || Store.pref("day")!=date) Store.prefs.edit().putString("day",date).putLong("today",total).apply()
             val addresses=connectivity.getLinkProperties(connectivity.activeNetwork)?.linkAddresses.orEmpty()
                 .map { it.address }.filterNot { it.isLinkLocalAddress }
             val stats=Stats(received*1000/elapsed,sent*1000/elapsed,
@@ -233,7 +243,7 @@ private class Cycle(val service: Service) {
                 addresses.filterIsInstance<Inet6Address>().firstOrNull()?.hostAddress ?: "—")
             Store.stats=stats
             Store.trend=(Store.trend + (stats.down to stats.up)).takeLast(60)
-            if ("stats" in Store.options) notification()
+            notification()
             previous=now
             down=rx
             up=tx

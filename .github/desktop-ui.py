@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT))
 from ruleproxy.manager import Manager
 from ruleproxy.server import PanelServer
 
-profile = json.loads((ROOT/"sync/profile.json").read_text(encoding="utf8"))
+profile = json.loads((ROOT/"sync/ruleproxy.json").read_text(encoding="utf8"))
 docs = {}
 events = []
 blocked = None
@@ -189,8 +189,13 @@ def main():
             before_proxy = _win_read()
             page.select_option("#capture-mode","global")
             expect(page.locator("#capture-mode-detail")).to_contain_text("遵循系统代理")
+            expect(page.locator("#stop-button")).to_be_hidden()
+            expect(page.locator("#start-button")).to_be_enabled()
+            expect(page.locator("#protection-drawer")).not_to_have_attribute("open","")
             page.click("#start-button")
             expect(page.locator("#status-title")).to_have_text("核心正在运行",timeout=30000)
+            expect(page.locator("#start-button")).to_be_hidden()
+            expect(page.locator("#stop-button")).to_be_enabled()
             expect(page.locator("#capture-mode")).to_be_disabled()
             expect(page.locator("#dav-pull")).to_be_disabled()
             expect(page.locator("#dav-merge")).to_be_disabled()
@@ -200,6 +205,8 @@ def main():
             page.click("#stop-button")
             expect(page.locator("#status-title")).to_have_text("配置已就绪",timeout=30000)
             assert _win_read() == before_proxy
+            expect(page.locator("#stop-button")).to_be_hidden()
+            expect(page.locator("#start-button")).to_be_enabled()
             page.select_option("#capture-mode","applications")
             expect(page.locator("#capture-mode-detail")).to_contain_text("辅助路径")
             print("PASS Edge global start / lock / stop / exact WinINet restoration")

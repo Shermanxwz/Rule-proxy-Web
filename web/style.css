@@ -461,8 +461,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .deck-main .button-stop { color: #fff; background: #ffffff12; border-color: #ffffff50; }
 .deck-main .button-stop:not(:disabled):hover { color: #802e25; background: #fff2ef; }
 .deck-main .button:focus-visible { outline-color: white; }
-.deck-main .button-stop:disabled { display: none; }
-.deck-main:has(.is-running) .button-start { display: none; }
 .deck-status {
   display: flex;
   align-items: center;
@@ -725,7 +723,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .protection-detail { margin: 6px 0 0; color: var(--ink-secondary); font-size: 12.5px; line-height: 1.55; }
 .process-permission-note { margin: 8px 0 0; color: var(--amber); font-size: 12px; font-weight: 560; }
 .protection-limitations { margin: 8px 0 0; padding-left: 18px; color: var(--ink-muted); font-size: 12px; line-height: 1.55; }
-.is-unsupported .protection-limitations { color: var(--danger); }
+.is-unsupported .protection-detail { color: var(--danger); font-weight: 620; }
 .protection-note { margin: 10px 0 0; padding-top: 9px; border-top: 1px solid var(--divider); color: var(--ink-muted); font-size: 11.5px; line-height: 1.5; }
 
 /* Section headers */

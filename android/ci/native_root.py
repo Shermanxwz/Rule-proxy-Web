@@ -39,14 +39,15 @@ def snapshot():
     return result
 
 
-def check_engine(mode):
-    cfg = json.loads((FILES / (mode + ".json")).read_text())
+def check_engine(mode, fixture=None):
+    fixture = fixture or mode
+    cfg = json.loads((FILES / (fixture + ".json")).read_text())
     for node in cfg["proxies"]:
         if node.get("name") in {"A","B"}:
             node.update(type="http", server="10.0.2.2", port=18880)
     (TEMP / "config.yaml").write_text(json.dumps(cfg))
     adb("push", TEMP / "config.yaml", BASE + "/source/config.yaml")
-    adb("push", FILES / (mode + ".root.json"), BASE + "/source/daemon.json")
+    adb("push", FILES / (fixture + ".root.json"), BASE + "/source/daemon.json")
     before = snapshot()
     command = f"sh {BASE}/root-session.sh {BASE}/active {BASE}/libs {BASE}/source {mode} 8879 28879"
     process = subprocess.Popen(["adb", "shell", "-T", command], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -71,6 +72,10 @@ def check_engine(mode):
         assert snap["network"]["ipv4Ready"] and snap["network"]["ipv6Ready"]
         during = snapshot()
         assert before["ip rule show"] != during["ip rule show"]
+        if fixture=="FAKE":
+            assert "fake-dns" in snap["rules"]["categories"]
+            assert cfg["dns"]["fake-ip-range"]=="198.19.0.1/16"
+            assert before["iptables -t nat -S"]!=during["iptables -t nat -S"]
         if mode == "TPROXY":
             assert before["iptables -t mangle -S"] != during["iptables -t mangle -S"]
         else:
@@ -95,7 +100,7 @@ def check_engine(mode):
     after = snapshot()
     for key, rules in before.items():
         assert rules==after[key],(key,set(after[key])^set(rules))
-    print("PASS", mode, "selected UID traffic, supervisor shutdown, private files, firewall and policy routes restored")
+    print("PASS", mode, fixture, "selected UID traffic, supervisor shutdown, private files, firewall and policy routes restored")
 
 
 def main():
@@ -118,6 +123,7 @@ def main():
         try:
             for mode in ("TPROXY","TUN"):
                 check_engine(mode)
+            check_engine("TPROXY","FAKE")
         finally:
             server.shutdown()
             adb("unroot")

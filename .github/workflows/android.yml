@@ -74,7 +74,7 @@ jobs:
             android/RuleProxy-*.apk
             android/RuleProxy-*.apk.sha256
           if-no-files-found: error
-      - name: Android 35 VPN, WebDAV round trip, TPROXY and TUN lifecycle
+      - name: Android 35 VPN boot and update, WebDAV, TPROXY, fake IP and TUN
         timeout-minutes: 22
         run: bash ci/emulator.sh
       - uses: actions/upload-artifact@v7

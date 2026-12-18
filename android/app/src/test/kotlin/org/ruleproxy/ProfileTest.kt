@@ -6,8 +6,32 @@ import org.junit.Test
 import org.json.JSONObject
 
 class ProfileTest {
-    private val fixture = javaClass.getResourceAsStream("/profile.json")!!.bufferedReader().readText()
+    private val fixture = javaClass.getResourceAsStream("/ruleproxy.json")!!.bufferedReader().readText()
     private val base = Profile.decode(fixture)
+
+    @Test fun rootNormalizesOnlyTheDaemonPool() {
+        assertEquals("198.18.0.0/16", fakeDnsPool(null))
+        assertEquals("198.18.0.0/16", fakeDnsPool("198.18.0.1/16"))
+        assertEquals("198.18.16.0/20", fakeDnsPool("198.18.31.254/20"))
+        assertEquals("198.18.1.252/30", fakeDnsPool("198.18.1.253/30"))
+        for (bad in listOf("198.18.0.1/0","198.18.0.1/31","bad/8","999.1.1.1/24","::1/64","198.18.0.1"))
+            assertThrows(UserError::class.java) { fakeDnsPool(bad) }
+        val dns = mapOf("enable" to true, "enhanced-mode" to "fake-ip", "fake-ip-range" to "198.19.0.1/16")
+        val profile = base.copy(source=base.source + ("dns" to dns))
+        val ports = Ports()
+        val policy = Policy(Mode.TPROXY,true,false,setOf("com.android.shell"),listOf(2000),10321,emptyList())
+        val runtime = profile.runtime(ports,policy)
+        val root = daemonConfig("/data/local/tmp/rp-accept/active",policy,ports,runtime.getValue("dns") as Map<*,*>)
+        assertEquals("198.19.0.0/16",root.getJSONObject("network").getString("fakeDnsIpv4Pool"))
+        assertEquals(dns,profile.source["dns"])
+        assertEquals(dns,runtime["dns"])
+        assertTrue(rootFailure("RP_SPAWN","invalid runtime configuration").zh.contains("校验"))
+        System.getProperty("ruleproxy.ciInputs")?.let { output ->
+            val dir = java.io.File(output).apply { mkdirs() }
+            java.io.File(dir,"FAKE.json").writeText(JSONObject(runtime).toString().yamlText())
+            java.io.File(dir,"FAKE.root.json").writeText(root.toString())
+        }
+    }
 
     @Test fun rootManagerAndLifecycleStages() {
         assertEquals("/sbin/su", suExecutable { it == "/sbin/su" })

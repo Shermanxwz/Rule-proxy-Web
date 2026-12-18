@@ -6,11 +6,34 @@ import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.TimeUnit
 
+// Mihomo accepts a host/prefix, while asteriskd validates the canonical network.
+// Adapted from AsteriskMETA's RootConfigBuildContext for the bundled Mihomo.
+internal fun fakeDnsPool(value: Any?): String {
+    fun invalid(): Nothing = throw UserError(
+        "fake-ip-range 需为 IPv4 网段，前缀长度为 1 至 30",
+        "Set fake-ip-range to an IPv4 CIDR with a prefix between 1 and 30.")
+    val range = when (value) {
+        null -> "198.18.0.1/16"
+        is String -> value
+        else -> invalid()
+    }
+    val prefix = range.substringAfter('/',"").toIntOrNull()?.takeIf { it in 1..30 } ?: invalid()
+    val segments = range.substringBefore('/').split('.')
+    if (segments.size != 4) invalid()
+    var address = 0L
+    for (part in segments) {
+        val octet = part.toIntOrNull()?.takeIf { it in 0..255 && it.toString()==part } ?: invalid()
+        address = (address shl 8) or octet.toLong()
+    }
+    val network = address and (-1L shl (32-prefix))
+    return listOf(24,16,8,0).joinToString(".") { ((network ushr it) and 255L).toString() } + "/$prefix"
+}
+
 // asteriskd v2.4.3 requires closed schema-v7 objects including disabled fields.
 internal fun daemonConfig(dir: String, policy: Policy, ports: Ports, dns: Map<*,*>): JSONObject {
     require(policy.mode != Mode.VPN)
     val tproxy = policy.mode == Mode.TPROXY
-    val fake = tproxy && dns["enhanced-mode"]=="fake-ip"
+    val fake = tproxy && dns["enable"]!=false && dns["enhanced-mode"]=="fake-ip"
     val rule = mapOf("enabled" to false,"ssids" to emptyList<String>(),"bssids" to emptyList<String>())
     val control = mapOf("enabled" to false,
         "schedule" to mapOf("enabled" to false,"startCron" to "","stopCron" to ""),
@@ -25,7 +48,7 @@ internal fun daemonConfig(dir: String, policy: Policy, ports: Ports, dns: Map<*,
         "directCidrPathV4" to JSONObject.NULL,"directCidrPathV6" to JSONObject.NULL)
     val network = mapOf("enableIpv6" to policy.ipv6,"disableSystemIpv6" to false,
         "enableLocalDns" to (tproxy && dns["enable"]!=false),"enableFakeDns" to fake,
-        "fakeDnsIpv4Pool" to if (fake) (dns["fake-ip-range"] ?: "198.18.0.0/16") else JSONObject.NULL,
+        "fakeDnsIpv4Pool" to if (fake) fakeDnsPool(dns["fake-ip-range"]) else JSONObject.NULL,
         "ignoredInterfaces" to emptyList<String>(), "virtualInterfaces" to emptyList<String>(),
         "hotspotInterfaces" to policy.sharing,"proxyPrivateCidrs" to emptyList<String>(),
         "bypassPrivateCidrs" to if (tproxy) RootDefaultBypassPrivateCidrs else emptyList(),
@@ -54,7 +77,8 @@ internal fun rootFailure(stage: String, log: String = ""): UserError = when {
     stage == "RP_SPAWN" || stage == "RP_READY" -> when {
         log.contains("Table does not exist", true) || log.contains("apply_rules",true) ->
             UserError("系统无法安装透明代理规则，请检查内核模块或使用 VPN Service","Cannot install proxy rules. Check kernel support or use VPN Service.")
-        log.contains("invalid config", true) -> UserError("Root 配置校验失败，请查看核心诊断日志", "Root configuration rejected. Check diagnostics.")
+        log.contains("invalid config", true) || log.contains("config_invalid", true) ||
+            log.contains("invalid runtime configuration", true) -> UserError("Root 配置校验失败，请查看核心诊断日志", "Root configuration rejected. Check diagnostics.")
         log.contains("address already in use",true) -> UserError("代理端口已被占用，请重试", "Proxy port in use. Try again.")
         log.contains("permission denied", true) || log.contains("not permitted", true) ->
             UserError("系统限制了 Root 网络操作，请检查授权或使用 VPN Service", "Root networking blocked. Check permissions or use VPN Service.")

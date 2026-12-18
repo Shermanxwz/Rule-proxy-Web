@@ -12,7 +12,7 @@ from ruleproxy.config import compile_config
 from ruleproxy.manager import Manager
 from ruleproxy.webdav import Dav, Sync, decode, encode, merge, source_map
 
-FIXTURE = (Path(__file__).resolve().parents[1] / "sync/profile.json").read_bytes()
+FIXTURE = (Path(__file__).resolve().parents[1] / "sync/ruleproxy.json").read_bytes()
 SOURCE = json.loads(FIXTURE)["yaml"]
 
 

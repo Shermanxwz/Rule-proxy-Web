@@ -111,7 +111,7 @@ internal fun DAV() {
             if (editing) {
                 var url by remember { mutableStateOf(Store.pref("url")) }
                 var user by remember { mutableStateOf(Store.pref("user")) }
-                var pass by remember { mutableStateOf(Store.pref("pass")) }
+                var pass by remember { mutableStateOf("") }
                 Section(text("连接设置","Connection"))
                 Text(text("填写已有的私有 HTTPS 目录。配置含明文节点凭据。","Use a private HTTPS folder. Profiles contain plaintext proxy credentials."),
                     lineHeight=18.sp,fontSize=12.sp,color=muted)
@@ -121,13 +121,16 @@ internal fun DAV() {
                     keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Uri))
                 OutlinedTextField(user,{ user=it },label={ Text(text("用户名","Username")) },singleLine=true,
                     enabled=!Store.working,modifier=Modifier.fillMaxWidth(),shape=shape)
-                OutlinedTextField(pass,{ pass=it },label={ Text(text("应用密码","App password")) },singleLine=true,
+                val sameAccount = saved && url.trim()==Store.pref("url") && user.trim()==Store.pref("user")
+                OutlinedTextField(pass,{ pass=it },label={ Text(if (sameAccount) text("应用密码 · 留空不变","Password · blank to keep")
+                    else text("应用密码","App password")) },singleLine=true,
                     enabled=!Store.working,visualTransformation=PasswordVisualTransformation(),modifier=Modifier.fillMaxWidth(),shape=shape,
                     keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password))
                 Row(verticalAlignment=Alignment.CenterVertically) {
                     Button({
                         focus.clearFocus()
-                        Store.task { Store.saveDav(url.trim(),user.trim(),pass) }
+                        val secret=if (sameAccount && pass.isEmpty()) Store.pref("pass") else pass
+                        Store.task { Store.saveDav(url.trim(),user.trim(),secret) }
                     },enabled=!Store.working) { Text(text("保存设置","Save")) }
                     if (saved) TextButton({ editing=false; Store.message="" },enabled=!Store.working) { Text(text("取消","Cancel")) }
                 }
@@ -148,7 +151,7 @@ internal fun DAV() {
         if (!editing) {
             Panel {
                 Section(text("配置同步","Profile sync"))
-                Text(text("始终同步节点、代理组、规则和排序。关闭下方选项可保留各设备自己的设置。","Nodes, groups, rules and order always sync. Turn off either option to keep its local value."),color=muted,fontSize=13.sp,lineHeight=19.sp)
+                Text(text("节点、代理组、规则和排序始终同步。开关即时保存，手动操作才会传输配置。","Nodes, groups, rules and order always sync. Changes are saved locally until you sync."),color=muted,fontSize=13.sp,lineHeight=19.sp)
                 Toggle("selection",text("同步当前节点","Sync current node"),ready)
                 Toggle("dns",text("同步源 DNS","Sync profile DNS"),ready)
                 if (!Store.idle || Store.profile==null) Text(

@@ -152,8 +152,11 @@
     ui.nodeCards.querySelectorAll('.node-card-speedtest').forEach((control) => {
       control.disabled = busy || !running || testingAllNodes || speedtestingAll || speedtestingActive.size > 0;
     });
-    ui.start.disabled = busy || !imported || running || recoveryPending || (isGlobal() && !protectedBackend);
-    ui.stop.disabled = busy || !ready || !(isGlobal() || running || recoveryPending);
+    const canStop = running || recoveryPending || (state?.apps || []).some((app) => app.active);
+    ui.start.hidden = canStop;
+    ui.stop.hidden = !canStop;
+    ui.start.disabled = busy || !imported || canStop || ((isGlobal() || isWindows()) && !protectedBackend);
+    ui.stop.disabled = busy || !ready || !canStop;
     if (ui.captureMode) ui.captureMode.disabled = busy || !ready || running || recoveryPending
       || (state?.apps || []).some((app) => app.active || app.cleanup_pending || app.profile_preparing);
     ui.addApp.disabled = busy || !ready;
@@ -839,7 +842,7 @@
     ui.statusDot.className = `status-indicator ${state.running ? 'is-running' : ''}`;
     ui.statusTitle.textContent = state.running ? '核心正在运行' : (state.imported ? '配置已就绪' : '等待导入配置');
     const scope = isGlobal() ? '全局系统代理' : '选中应用';
-    ui.statusDetail.textContent = state.imported ? scope + '  ·  按配置规则分流' : '从「配置」导入 YAML 或通过「同步」拉取配置';
+    ui.statusDetail.textContent = state.imported ? scope + '  ·  通过当前节点转发，保留拒绝规则' : '从「配置」导入 YAML 或通过「同步」拉取配置';
     if (ui.activeNodePill) {
       ui.activeNodePill.hidden = !state.selected_node;
       ui.activeNodePill.textContent = state.selected_node ? `当前节点：${state.selected_node}` : '';
@@ -854,7 +857,7 @@
     }
     if (typeof initializedDrawers !== 'undefined' && !initializedDrawers) {
       if (ui.configDrawer) ui.configDrawer.open = !state.imported;
-      if (ui.discoveryDrawer) ui.discoveryDrawer.open = appsList.length === 0;
+      if (ui.discoveryDrawer) ui.discoveryDrawer.open = appsList.length === 0 && !isGlobal();
       initializedDrawers = true;
     }
     ui.configState.textContent = state.imported ? '已导入' : '尚未导入';
@@ -882,18 +885,18 @@
     const supported = !!protection.supported;
     if (ui.captureMode) ui.captureMode.value = state.capture_mode || 'applications';
     if (ui.captureModeDetail) ui.captureModeDetail.textContent = isGlobal()
-      ? '全局只接管遵循系统代理的应用。停止、核心退出或下次打开面板时恢复原系统代理。'
+      ? '全局只接管遵循系统代理的应用。停止后自动恢复原系统代理。'
       : (isWindows() ? '按所选程序及辅助路径接管。同一路径的其他窗口也可能受影响。'
                       : '从面板启动的应用进入独立隔离，其他应用继续使用原网络。');
     ui.stop.textContent = needsRecovery(state) ? '重试恢复网络与清理'
-      : (isGlobal() ? '停止全局代理并恢复系统代理' : (isWindows() ? '关闭本工具启动的应用并停止' : '关闭受保护应用并停止'));
+      : (isGlobal() ? '停止并恢复系统代理' : (isWindows() ? '关闭本工具启动的应用并停止' : '关闭受保护应用并停止'));
     ui.protectionCard.className = `protection-card ${supported ? 'is-supported' : 'is-unsupported'}`;
     if (ui.protectionToggle) ui.protectionToggle.classList?.toggle('is-unsupported', !supported);
-    if (ui.protectionDrawer && typeof userTouchedProtectionDrawer !== 'undefined' && !userTouchedProtectionDrawer && !supported) {
-      ui.protectionDrawer.open = true;
-      ui.protectionToggle?.setAttribute?.('aria-expanded', 'true');
+    if (ui.protectionDrawer && typeof userTouchedProtectionDrawer !== 'undefined' && !userTouchedProtectionDrawer) {
+      ui.protectionDrawer.open = !supported;
+      ui.protectionToggle?.setAttribute?.('aria-expanded', String(!supported));
       const chevron = ui.protectionToggle?.querySelector?.('.health-chevron');
-      if (chevron) chevron.textContent = '收起 ▴';
+      if (chevron) chevron.textContent = supported ? '详情 ▾' : '收起 ▴';
     }
     ui.protectionBadge.textContent = !supported ? '不可用，启动受阻'
       : (isGlobal() ? '全局系统代理可用' : (isWindows() ? '应用代理可用' : '隔离能力可用'));

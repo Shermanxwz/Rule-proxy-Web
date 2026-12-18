@@ -25,7 +25,8 @@ def check(path, data):
     count += 1
     name = Path(path).name.lower()
     if (name.endswith((".pem",".p12",".jks",".keystore",".key",".pk8",".env",".sqlite",".log"))
-            or name in {"source.yaml","webdav.json","local.properties","ruleproxy_android_apps.json"}):
+            or name in {"source.yaml","webdav.json","local.properties","ruleproxy_android_apps.json"}
+            or (name == "ruleproxy.json" and path != "sync/ruleproxy.json")):
         failed.add((path,"private file"))
     # GEO databases are official, digest-verified lists of public sites and private DNS suffixes.
     geo = path in ("assets/geoip.dat", "assets/geosite.dat", "assets/country.mmdb", "assets/GeoLite2-ASN.mmdb")

@@ -519,7 +519,7 @@ def accept(m):
 
 def main():
     start_hosts()
-    profile=json.loads((ROOT/"sync/profile.json").read_text())
+    profile=json.loads((ROOT/"sync/ruleproxy.json").read_text())
     data=yaml.safe_load(profile["yaml"])
     for i,node in enumerate(data["proxies"]):
         node.update(type="http",port=18880+i)

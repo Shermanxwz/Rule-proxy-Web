@@ -50,7 +50,7 @@
         </div>
         <div class="start-actions">
           <button id="start-button" class="button button-start" type="button" disabled><span class="play-icon" aria-hidden="true">▶</span>启动核心</button>
-          <button id="stop-button" class="button button-stop" type="button" disabled>关闭本工具启动的应用并停止</button>
+          <button id="stop-button" class="button button-stop" type="button" disabled hidden>关闭本工具启动的应用并停止</button>
         </div>
       </div>
 
@@ -251,11 +251,12 @@
           <div class="dav-row">
             <div>
               <strong>同步范围</strong>
-              <p class="field-hint">节点、代理组、规则与排序始终同步。关闭下方选项可保留各设备自己的设置。</p>
+              <p class="field-hint">节点、代理组、规则和排序始终同步。开关即时保存，手动操作才会传输配置。</p>
               <div class="dav-options">
                 <label class="switch-field"><input id="dav-selection" type="checkbox"><span class="switch-track" aria-hidden="true"></span><span>同步当前节点</span></label>
-                <label class="switch-field"><input id="dav-dns" type="checkbox"><span class="switch-track" aria-hidden="true"></span><span>同步源 DNS</span></label>
+                <label class="switch-field"><input id="dav-dns" type="checkbox" aria-describedby="dav-dns-note"><span class="switch-track" aria-hidden="true"></span><span>同步源 DNS</span></label>
               </div>
+              <p id="dav-dns-note" class="field-hint">仅同步 YAML 中的 DNS，桌面运行时仍使用受保护的 DoH。</p>
             </div>
             <div class="dav-actions">
               <button type="button" id="dav-merge" class="button button-primary">智能合并</button>
