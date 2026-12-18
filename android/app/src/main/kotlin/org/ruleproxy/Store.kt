@@ -190,7 +190,7 @@ internal object Store {
             val (next,remote) = dav.sync(action,old,profile,"dns" in options,"selection" in options)
             if (action!="push") {
                 check(idle)
-                install(next,active.ifEmpty { UUID.randomUUID().toString() },title(active).ifBlank { "WebDAV" })
+                install(next,active.ifEmpty { UUID.randomUUID().toString() },title(active).ifBlank { text("来自 WebDAV 的配置","WebDAV profile") })
                 clear()
             }
             baseline.persist(remote.json().toString().toByteArray())

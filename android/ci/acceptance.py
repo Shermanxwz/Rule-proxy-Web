@@ -225,7 +225,7 @@ def accept(m):
     tap("‹  返回")
     find("1 项")
     tap("配置")
-    tap("WebDAV")
+    tap("WebDAV",-1)
     enter(0,"https://10.0.2.2:18443")
     enter(1,"ci")
     enter(2,"fixture")
@@ -287,9 +287,20 @@ def accept(m):
     raw=adb("exec-out","run-as",PKG,"cat","files/core/config.yaml")
     cfg=json.loads(raw)
     assert cfg["unified-delay"] and cfg["sniffer"]["enable"]
+    assert cfg["dns"]["nameserver"]==["https://1.1.1.1/dns-query"]
     test=next(l for l in cfg["listeners"] if l["name"]=="RuleProxySpeedtest")
     assert test["listen"]=="127.0.0.1" and test["users"][0]["password"]
     assert any(x["name"]=="RuleProxySpeedtest" and x["hidden"] for x in cfg["proxy-groups"])
+    import http.client
+    unauthorized=adb("forward","tcp:0","tcp:"+str(test["port"]))
+    try:
+        conn=http.client.HTTPConnection("127.0.0.1",int(unauthorized),timeout=5)
+        conn.request("CONNECT","10.0.2.2:18882")
+        assert conn.getresponse().status==407
+        conn.close()
+        print("PASS Android probe requires authentication")
+    finally:
+        adb("forward","--remove","tcp:"+unauthorized)
     import urllib.request
     api_port=cfg["external-controller"].split(":")[-1]
     forwarded=adb("forward","tcp:0","tcp:"+api_port)
@@ -309,7 +320,7 @@ def accept(m):
     tap("首页")
     find("B")
     tap("配置")
-    tap("WebDAV")
+    tap("WebDAV",-1)
     tap("上传")
     tap("确认")
     find("已上传并回读验证")
@@ -318,6 +329,7 @@ def accept(m):
     m.sync.run({"action":"pull"})
     assert m.compiled.selected_node=="B" and m.node_order==["B","A"]
     assert yaml.safe_load(m.source)["rules"][0].endswith(",DIRECT")
+    assert yaml.safe_load(m.source)["dns"]["nameserver"]==["https://1.1.1.1/dns-query"]
     print("PASS desktop → Android → desktop, selected UID VPN, stable A during B probes, verified WebDAV",len(online),"live requests")
 
 
