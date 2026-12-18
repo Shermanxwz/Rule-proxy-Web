@@ -794,16 +794,39 @@
   }
 
   let syncing = false;
+  let editingDav = false;
+  const davActions = ['save', 'check', 'pull', 'push', 'merge', 'forget'];
+  const davFields = ['url', 'user', 'password'];
+
+  function renderDav(next) {
+    const sync = next?.webdav;
+    if (!sync || !$('dav-status')) return;
+    const configured = sync.configured;
+    const account = !configured || editingDav;
+    $('dav-account').hidden = !account;
+    $('dav-cancel').hidden = !configured;
+    $('dav-first').hidden = configured;
+    $('dav-connected').hidden = account;
+    if (!syncing) {
+      $('dav-status').textContent = sync.status==='尚未同步' && !configured ? '尚未配置' : sync.status;
+      $('dav-status').classList.toggle('is-error', !!sync.failed);
+      $('dav-selection').checked = sync.selection;
+      $('dav-dns').checked = sync.dns;
+    }
+    for (const action of [...davActions, ...davFields, 'edit', 'cancel', 'selection', 'dns']) {
+      $('dav-' + action).disabled = syncing || !next.token;
+    }
+    $('dav-push').disabled ||= !next.imported;
+    $('dav-pull').disabled ||= next.running;
+    $('dav-merge').disabled ||= next.running;
+    const hint = next.running ? '停止核心后可拉取或合并。' : (!next.imported ? '本机还没有配置，可先拉取。导入配置后才能上传。' : '');
+    $('dav-hint').textContent = hint;
+    $('dav-hint').hidden = !hint;
+  }
+
   function render(stateValue) {
     if (state?.measurement_id !== stateValue?.measurement_id || state?.running !== stateValue?.running) clearMeasurements();
-    const sync = stateValue?.webdav;
-    if (sync && $('dav-status')) {
-      if (!syncing) $('dav-status').textContent = sync.status;
-      if (!state || state.webdav?.configured !== sync.configured) {
-        $('dav-selection').checked = sync.selection;
-        $('dav-dns').checked = sync.dns;
-      }
-    }
+    if (stateValue?.webdav) renderDav(stateValue);
     state = stateValue;
     if (!state) return;
     const linux = /linux/i.test(String(state.platform || ''));
@@ -815,7 +838,8 @@
       : (linux ? '支持已识别的 Chromium 系 Web 应用。默认使用独立资料，首次需重新登录；添加后可选择“使用原应用数据”，精确使用原所属 Profile，资料修改互通。开启或启动前请完全退出占用原资料根的浏览器（含后台进程）；开关下次启动生效，已有快捷方式跟随保存的选择。' : '');
     ui.statusDot.className = `status-indicator ${state.running ? 'is-running' : ''}`;
     ui.statusTitle.textContent = state.running ? '核心正在运行' : (state.imported ? '配置已就绪' : '等待导入配置');
-    ui.statusDetail.textContent = state.running ? '本机 Mihomo 已启动；应用连接状态见下方' : (state.imported ? '核心尚未启动' : '展开下方“配置导入”粘贴或选择 YAML');
+    const scope = isGlobal() ? '全局系统代理' : '选中应用';
+    ui.statusDetail.textContent = state.imported ? scope + '  ·  按配置规则分流' : '从「配置」导入 YAML 或通过「同步」拉取配置';
     if (ui.activeNodePill) {
       ui.activeNodePill.hidden = !state.selected_node;
       ui.activeNodePill.textContent = state.selected_node ? `当前节点：${state.selected_node}` : '';
@@ -858,9 +882,9 @@
     const supported = !!protection.supported;
     if (ui.captureMode) ui.captureMode.value = state.capture_mode || 'applications';
     if (ui.captureModeDetail) ui.captureModeDetail.textContent = isGlobal()
-      ? '全局把系统代理指向本机核心，不安装 TUN、不改防火墙和 DNS；停止、核心退出或下次打开面板时恢复原系统代理。'
-      : (isWindows() ? '兼容模式按程序及辅助路径代理。'
-                      : '从面板启动的应用进入独立隔离；其他应用继续使用原网络。');
+      ? '全局只接管遵循系统代理的应用。停止、核心退出或下次打开面板时恢复原系统代理。'
+      : (isWindows() ? '按所选程序及辅助路径接管。同一路径的其他窗口也可能受影响。'
+                      : '从面板启动的应用进入独立隔离，其他应用继续使用原网络。');
     ui.stop.textContent = needsRecovery(state) ? '重试恢复网络与清理'
       : (isGlobal() ? '停止全局代理并恢复系统代理' : (isWindows() ? '关闭本工具启动的应用并停止' : '关闭受保护应用并停止'));
     ui.protectionCard.className = `protection-card ${supported ? 'is-supported' : 'is-unsupported'}`;
@@ -1106,34 +1130,55 @@
     }
   });
 
-  for (const action of ['save', 'pull', 'push', 'merge', 'forget']) {
-    $('dav-' + action)?.addEventListener('click', async () => {
-      if (syncing || !state?.token) return;
-      const warning = {push: '用本机配置覆盖云端？', pull: '用云端配置替换本机配置？', forget: '清除本机凭据和合并记录？'}[action];
-      if (warning && !window.confirm(warning)) return;
-      const body = {action};
-      if (action === 'save') Object.assign(body, {
-        url: $('dav-url').value.trim(), user: $('dav-user').value, password: $('dav-password').value,
-        dns: $('dav-dns').checked, selection: $('dav-selection').checked,
-      });
-      syncing = true;
-      $('dav-status').textContent = '正在同步…';
-      try {
-        const response = await fetch('/api/webdav', {
-          method: 'POST', headers: {'Content-Type': 'application/json', 'X-RuleProxy-Token': state.token},
-          body: JSON.stringify(body)
-        });
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.error);
-        if (action === 'save' || action === 'forget') {
-          for (const key of ['url', 'user', 'password']) $('dav-' + key).value = '';
-        }
-        syncing = false;
-        await readState({quiet: true});
-      } catch (error) {
-        $('dav-status').textContent = error.message || 'WebDAV 不可用';
-      } finally { syncing = false; }
+  function editDav(editing) {
+    editingDav = editing;
+    for (const field of davFields) $('dav-' + field).value = '';
+    renderDav(state);
+    $(editing ? 'dav-url' : 'dav-edit').focus();
+  }
+
+  async function syncDav(action) {
+    if (syncing || !state?.token) return;
+    const warning = {push: '用本机配置覆盖云端？', pull: state.imported ? '用云端配置替换当前配置？' : '拉取云端配置？',
+      forget: '清除本机凭据和合并记录？'}[action];
+    if (warning && !window.confirm(warning)) return;
+    const body = {action};
+    if (action === 'save') Object.assign(body, {
+      url: $('dav-url').value.trim(), user: $('dav-user').value.trim(), password: $('dav-password').value,
     });
+    if (action==='options' || action==='save') Object.assign(body, {
+      dns: $('dav-dns').checked, selection: $('dav-selection').checked,
+    });
+    syncing = true;
+    renderDav(state);
+    $('dav-status').classList.remove('is-error');
+    $('dav-status').textContent = {check:'正在测试连接…',options:'正在保存范围…',save:'正在保存设置…'}[action] || '正在同步…';
+    try {
+      const response = await fetch('/api/webdav', {
+        method: 'POST', headers: {'Content-Type': 'application/json', 'X-RuleProxy-Token': state.token},
+        body: JSON.stringify(body)
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error);
+      if (action==='save' || action==='forget') {
+        editingDav = false;
+        for (const field of davFields) $('dav-' + field).value = '';
+      }
+      syncing = false;
+      render(result);
+    } catch (error) {
+      syncing = false;
+      renderDav(state);
+      $('dav-status').textContent = error.message || 'WebDAV 不可用';
+      $('dav-status').classList.add('is-error');
+    }
+  }
+  for (const action of davActions) $('dav-' + action)?.addEventListener('click', () => syncDav(action));
+  for (const field of ['dns', 'selection']) $('dav-' + field)?.addEventListener('change', () => syncDav('options'));
+  $('dav-edit')?.addEventListener('click', () => editDav(true));
+  $('dav-cancel')?.addEventListener('click', () => editDav(false));
+  for (const key of ['sync', 'config']) {
+    $('open-' + key)?.addEventListener('click', () => { $(key + '-drawer').open = true; });
   }
 
   ui.testNodes.addEventListener('click', testAllNodes);

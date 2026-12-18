@@ -4,6 +4,8 @@ from __future__ import annotations
 import base64
 import http.client
 import json
+import ssl
+import socket
 import threading
 from urllib.parse import quote, urlsplit
 
@@ -18,12 +20,18 @@ CONFLICT = "同步冲突。请检查两端配置，选择上传覆盖云端或�
 
 class Dav:
     def __init__(self, settings):
-        url = urlsplit(settings["url"])
-        if (url.scheme != "https" or not url.hostname or url.username is not None
-                or url.query or url.fragment or "\\" in url.netloc):
-            raise ValueError("请填写不含凭据、参数或片段的 HTTPS WebDAV 目录。")
-        self.host, self.port = url.hostname, url.port
-        self.path = quote(url.path.rstrip("/"), safe="/%:@") + "/ruleproxy.json"
+        try:
+            raw = settings["url"].strip()
+            url = urlsplit(raw)
+            if (url.scheme != "https" or not url.hostname or url.username is not None
+                    or "?" in raw or "#" in raw or "\\" in raw or url.port == 0
+                    or url.path.rstrip("/").split("/")[-1] in {"ruleproxy.json", "ruleproxy_android_apps.json"}):
+                raise ValueError()
+            self.host, self.port = url.hostname, url.port
+        except (ValueError, TypeError, AttributeError, KeyError):
+            raise ValueError("请填写 HTTPS 目录地址，不含文件名、账号或参数。") from None
+        self.collection = quote(url.path.rstrip("/"), safe="/%:@") + "/"
+        self.path = self.collection + "ruleproxy.json"
         auth = (settings["user"] + ":" + settings["password"]).encode()
         self.headers = {"Authorization": "Basic " + base64.b64encode(auth).decode(),
                         "Cache-Control": "no-cache, no-store", "Accept-Encoding": "identity"}
@@ -31,22 +39,49 @@ class Dav:
     def request(self, method, body=None, headers=None):
         conn = http.client.HTTPSConnection(self.host, self.port, timeout=12)
         try:
-            conn.request(method, self.path, body, {**self.headers, **(headers or {})})
+            path = self.collection if method == "PROPFIND" else self.path
+            conn.request(method, path, body, {**self.headers, **(headers or {})})
             response = conn.getresponse()
             if method == "GET" and response.status == 404:
                 return None, None
-            if response.status == 412:
-                raise ValueError(CONFLICT)
-            if response.status not in ((200,) if method == "GET" else (200, 201, 204)):
-                raise ValueError(f"WebDAV HTTP {response.status}，请检查目录和权限。")
+            expected = {"GET": (200,), "PUT": (200, 201, 204), "PROPFIND": (207,)}
+            if response.status not in expected[method]:
+                code = response.status
+                reason = {
+                    401: "请检查用户名和应用密码", 403: "当前账号无权访问，请检查目录权限",
+                    404: "请确认 WebDAV 目录已存在", 409: "请确认 WebDAV 目录已存在",
+                    405: "该地址不支持此 WebDAV 操作", 501: "该地址不支持此 WebDAV 操作",
+                    412: "云端已变更，请重新拉取或合并", 413: "文件超过服务器限制",
+                    423: "文件已锁定，请稍后再试", 429: "请求过于频繁，请稍后再试", 507: "云端空间不足",
+                }.get(code, "服务暂不可用，请稍后重试" if code>=500 else "请检查目录与权限")
+                if 300 <= code < 400:
+                    reason = "请填写重定向后的 HTTPS 目录"
+                raise ValueError(f"WebDAV {code} · {reason}")
+            if method == "PROPFIND":
+                return None, None
             data = response.read(LIMIT + 1)
             if len(data) > LIMIT:
                 raise ValueError("云端文件超过 4 MiB。")
             return data, response.getheader("ETag")
+        except ssl.SSLError:
+            raise ValueError("WebDAV 证书或 TLS 验证失败。") from None
+        except socket.gaierror:
+            raise ValueError("无法解析 WebDAV 域名，请检查地址与 DNS。") from None
+        except TimeoutError:
+            raise ValueError("WebDAV 连接超时，请稍后再试。") from None
         except (OSError, http.client.HTTPException, UnicodeError):
             raise ValueError("WebDAV 暂时不可用，请检查网络与证书。") from None
         finally:
             conn.close()
+
+    def check(self):
+        # Do not treat a missing file as proof that the directory exists.
+        raw, _ = self.request("GET")
+        if raw is None:
+            self.request("PROPFIND", b"", {"Depth": "0"})
+            return "连接成功 · 目录中暂无配置"
+        decode(raw)
+        return "连接成功 · 云端配置有效"
 
     def write(self, doc, old, etag):
         body = json.dumps(doc, ensure_ascii=False, allow_nan=False).encode()
@@ -156,6 +191,7 @@ class Sync:
         self.manager = manager
         self.path = manager.directory / "webdav.json"
         self.gate = threading.Lock()
+        self.failed = False
         self.status = "尚未同步"
         try:
             self.options = json.loads(self.path.read_text(encoding="utf-8"))
@@ -165,8 +201,9 @@ class Sync:
             self.options = {}
 
     def public(self):
-        return {"configured": bool(self.options.get("url")), "status": self.status,
-                "dns": self.options.get("dns", False), "selection": self.options.get("selection", False)}
+        configured = bool(self.options.get("url"))
+        return {"configured": configured, "status": self.status, "failed": self.failed,
+                "dns": self.options.get("dns", not configured), "selection": self.options.get("selection", not configured)}
 
     def save(self, options):
         from .manager import write_private
@@ -178,7 +215,9 @@ class Sync:
             raise ValueError("另一次同步仍在进行。")
         try:
             self.execute(payload)
+            self.failed = False
         except ValueError as exc:
+            self.failed = True
             self.status = str(exc)
             raise
         finally:
@@ -186,30 +225,46 @@ class Sync:
 
     def execute(self, payload):
         action = payload.get("action")
+        if action == "options":
+            if not self.options.get("url"):
+                raise ValueError("请先保存 WebDAV 设置。")
+            if set(payload) != {"action", "dns", "selection"} or any(
+                    type(payload[k]) is not bool for k in ("dns", "selection")):
+                raise ValueError("同步范围无效。")
+            self.save({**self.options, "dns": payload["dns"], "selection": payload["selection"]})
+            self.status = "同步范围已保存"
+            return
         if action == "save":
+            previous = self.public()
             opts = dict(self.options)
             if any(payload.get(k) for k in ("url", "user", "password")):
                 fields = {k: payload.get(k) for k in ("url", "user", "password")}
                 if (not all(isinstance(s, str) and s and len(s) < 4096 for s in fields.values())
-                        or ":" in fields["user"]):
+                        or not fields["user"].strip() or ":" in fields["user"]):
                     raise ValueError("更换账户时请同时填写目录、用户名和密码。")
+                fields["user"] = fields["user"].strip()
+                fields["url"] = fields["url"].strip()
                 if any(opts.get(k) != fields[k] for k in ("url", "user")):
                     opts.pop("base", None)
                 opts.update(fields)
             if not opts.get("url"):
                 raise ValueError("请先配置 WebDAV。")
             Dav(opts)
-            self.save({**opts, "dns": payload.get("dns") is True, "selection": payload.get("selection") is True})
+            self.save({**opts, "dns": payload.get("dns", previous["dns"]) is True,
+                       "selection": payload.get("selection", previous["selection"]) is True})
             self.status = "连接设置已保存"
             return
         if action == "forget":
             self.save({})
             self.status = "已清除本机同步设置"
             return
-        if action not in ("push", "pull", "merge") or not self.options.get("url"):
+        if action not in ("push", "pull", "merge", "check") or not self.options.get("url"):
             raise ValueError("请先保存 WebDAV 设置。")
         opts, m = self.options, self.manager
         dav = Dav(opts)
+        if action == "check":
+            self.status = dav.check()
+            return
         with m.lock:
             if action != "push" and m.core and m.core.poll() is None:
                 raise ValueError("拉取和合并前请先停止核心。")
@@ -219,7 +274,7 @@ class Sync:
         old, etag = dav.request("GET")
         remote = decode(old) if old is not None else {}
         if not remote and action == "pull":
-            raise ValueError("云端还没有配置。")
+            raise ValueError("目录中没有 ruleproxy.json，请先从另一端上传。")
         if not local and (action == "push" or not remote):
             raise ValueError("请先导入配置。")
         left = local.copy()
@@ -242,10 +297,12 @@ class Sync:
             target = portable.get("selected") if opts.get("selection") else selected
             new_source = dump(applied)
             compile_config(new_source, secret="validation")
-        if action != "pull":
+        if action != "pull" and local:
             dav.write(doc, old, etag)
         with m.lock:
             if action != "push":
+                if m.core and m.core.poll() is None:
+                    raise ValueError("核心已启动，请停止后重新同步。")
                 if snapshot != (m.source, m.settings.get("selected_node"), m.node_order):
                     raise ValueError("本机配置已变更，请重新同步。")
                 m.import_yaml(new_source, order=doc["order"], selected=target)

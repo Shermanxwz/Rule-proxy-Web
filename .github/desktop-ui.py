@@ -23,6 +23,7 @@ from ruleproxy.server import PanelServer
 profile = json.loads((ROOT/"sync/profile.json").read_text(encoding="utf8"))
 docs = {}
 events = []
+blocked = None
 
 
 class Collection(BaseHTTPRequestHandler):
@@ -31,11 +32,19 @@ class Collection(BaseHTTPRequestHandler):
 
     def authenticate(self):
         assert self.headers.get("Authorization") == "Basic " + base64.b64encode(b"ci:fixture").decode()
-        assert self.path == "/collection/ruleproxy.json"
+        assert self.path == ("/collection/" if self.command == "PROPFIND" else "/collection/ruleproxy.json")
         events.append(self.command)
+
+    def do_PROPFIND(self):
+        self.authenticate()
+        assert self.headers["Depth"] == "0"
+        self.send_response(207)
+        self.end_headers()
 
     def do_GET(self):
         self.authenticate()
+        if blocked:
+            return self.send_error(blocked)
         body = docs.get(self.path)
         if not body:
             return self.send_error(404)
@@ -59,6 +68,7 @@ class Collection(BaseHTTPRequestHandler):
 
 
 def main():
+    global blocked
     with ExitStack() as stack:
         temp = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         cert, key = temp/"dav.crt", temp/"dav.key"
@@ -72,12 +82,12 @@ def main():
         panel = stack.enter_context(PanelServer(0))
         manager = panel.manager = Manager(temp/"panel",panel.server_port)
         stack.callback(manager.close)
-        manager.import_yaml(profile["yaml"])
         for server in (remote,panel):
             threading.Thread(target=server.serve_forever,daemon=True).start()
             stack.callback(server.shutdown)
         pw = stack.enter_context(sync_playwright())
-        browser = pw.chromium.launch(channel="chrome",headless=True)
+        channel = "msedge" if os.name == "nt" else "chrome"
+        browser = pw.chromium.launch(channel=channel, headless=True)
         stack.callback(browser.close)
         page = browser.new_page(viewport={"width":1440,"height":1024})
         page.set_default_timeout(12000)
@@ -85,6 +95,39 @@ def main():
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.on("dialog", lambda dialog: dialog.accept())
         page.goto(f"http://127.0.0.1:{panel.server_port}/")
+        status = page.locator("#dav-status")
+        expect(page.locator("#status-title")).to_have_text("等待导入配置")
+        page.click("#open-sync")
+        expect(page.locator("#dav-connected")).to_be_hidden()
+        page.locator("#sync-drawer").screenshot(path="desktop-setup.png")
+        page.fill("#dav-url",f"https://127.0.0.1:{remote.server_port}/collection")
+        page.fill("#dav-user","ci")
+        page.fill("#dav-password","fixture")
+
+
+        def sync(action, result):
+            page.click("#dav-"+action)
+            expect(status).to_have_text(result,timeout=10000)
+
+        sync("save","连接设置已保存")
+        expect(page.locator("#dav-password")).to_have_value("")
+        expect(page.locator("#dav-selection")).to_be_checked()
+        expect(page.locator("#dav-dns")).to_be_checked()
+        expect(page.locator("#dav-push")).to_be_disabled()
+        expect(page.locator("#dav-hint")).to_contain_text("导入配置")
+        assert not events
+        sync("check","连接成功 · 目录中暂无配置")
+        assert events == ["GET","PROPFIND"] and not docs
+        blocked = 401
+        sync("check","WebDAV 401 · 请检查用户名和应用密码")
+        blocked = None
+        page.click("#dav-edit")
+        for field in ("user","password","url"):
+            expect(page.locator("#dav-"+field)).to_have_value("")
+        page.click("#dav-cancel")
+        page.click("#open-config")
+        page.fill("#yaml-input",profile["yaml"])
+        page.click("#import-button")
         names = page.locator(".node-card-select strong")
         expect(names).to_have_text(["A","B"])
         page.locator(".node-card-select").nth(1).press("Alt+ArrowUp")
@@ -93,36 +136,77 @@ def main():
             page.select_option("#node-sort",sort)
         page.reload()
         expect(names).to_have_text(["B","A"])
-        page.locator("summary",has_text="WebDAV").click()
-        page.fill("#dav-url",f"https://127.0.0.1:{remote.server_port}/collection")
-        page.fill("#dav-user","ci")
-        page.fill("#dav-password","fixture")
-        page.check("#dav-selection")
-        page.check("#dav-dns")
-        status = page.locator("#dav-status")
-
-        def sync(action, result):
-            page.click("#dav-"+action)
-            expect(status).to_have_text(result,timeout=10000)
-
-        sync("save","连接设置已保存")
-        expect(page.locator("#dav-password")).to_have_value("")
+        page.click("#open-sync")
         sync("push","上传并回读校验成功")
         key = "/collection/ruleproxy.json"
         doc = json.loads(docs[key])
         assert doc["order"] == ["B","A"] and doc["selected"] == "A"
         assert yaml.safe_load(doc["yaml"])["dns"]["enable"]
+        sync("check","连接成功 · 云端配置有效")
+        other = dict(doc, selected="B", yaml=doc["yaml"].replace("1.1.1.1", "8.8.8.8"))
+        for field, selection, dns in (("selection",False,True), ("dns",False,False),
+                                      ("selection",True,False), ("dns",True,True)):
+            docs[key] = json.dumps(other).encode().ljust(16384)
+            before = list(events)
+            page.locator("label", has=page.locator("#dav-"+field)).click()
+            expect(status).to_have_text("同步范围已保存")
+            assert events == before, "toggling scope must not contact the server"
+            page.reload()
+            page.click("#open-sync")
+            expect(page.locator("#dav-selection")).to_be_checked(checked=selection)
+            expect(page.locator("#dav-dns")).to_be_checked(checked=dns)
+            sync("push","上传并回读校验成功")
+            result = json.loads(docs[key])
+            assert result["selected"] == ("A" if selection else "B")
+            assert ("1.1.1.1" if dns else "8.8.8.8") in result["yaml"]
+            assert len(docs[key]) == 16384 and events[-3:] == ["GET","PUT","GET"]
+            print("PASS",channel,"persisted DAV scope",selection,dns)
         doc["selected"] = "B"
         docs[key] = json.dumps(doc).encode().ljust(16384)
         sync("merge","合并并校验成功")
         assert len(docs[key]) == 16384 and events[-2:] == ["PUT","GET"]
         expect(page.locator(".is-selected .node-card-select strong")).to_have_text("B")
         sync("pull","已拉取并验证")
-        page.locator("details",has=page.locator("#dav-status")).screenshot(path="desktop-sync.png")
+        page.locator("#sync-drawer").screenshot(path="desktop-sync.png")
         page.locator(".nodes-panel").screenshot(path="desktop-nodes.png")
+        def capture(name, width, height, scheme, anchor):
+            page.emulate_media(color_scheme=scheme, reduced_motion="reduce")
+            page.set_viewport_size({"width":width,"height":height})
+            page.evaluate("window.scrollTo({top:0,behavior:'instant'})")
+            if anchor:
+                page.locator(anchor).evaluate("el=>el.scrollIntoView({behavior:'instant',block:'start'})")
+            page.screenshot(path=f"desktop-{name}.png",animations="disabled")
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), (name,width)
+            for selector in ("#capture-mode","#dav-connected",".node-card-select","#dav-check","#dav-merge"):
+                box = page.locator(selector).first.bounding_box()
+                assert box and box["x"] >= 0 and box["x"] + box["width"] <= width, (name,selector,box)
+
+        capture("home",1440,1024,"light",None)
+        capture("narrow",390,844,"light","#sync-drawer")
+        capture("night",960,860,"dark","#sync-drawer")
+        if os.name == "nt":
+            from ruleproxy.system_proxy import _win_read
+            before_proxy = _win_read()
+            page.select_option("#capture-mode","global")
+            expect(page.locator("#capture-mode-detail")).to_contain_text("遵循系统代理")
+            page.click("#start-button")
+            expect(page.locator("#status-title")).to_have_text("核心正在运行",timeout=30000)
+            expect(page.locator("#capture-mode")).to_be_disabled()
+            expect(page.locator("#dav-pull")).to_be_disabled()
+            expect(page.locator("#dav-merge")).to_be_disabled()
+            assert _win_read()["ProxyEnable"][0] == 1
+            assert str(manager.mixed_port) in _win_read()["ProxyServer"][0]
+            capture("running",1440,1024,"dark",None)
+            page.click("#stop-button")
+            expect(page.locator("#status-title")).to_have_text("配置已就绪",timeout=30000)
+            assert _win_read() == before_proxy
+            page.select_option("#capture-mode","applications")
+            expect(page.locator("#capture-mode-detail")).to_contain_text("辅助路径")
+            print("PASS Edge global start / lock / stop / exact WinINet restoration")
         sync("forget","已清除本机同步设置")
+        expect(page.locator("#dav-account")).to_be_visible()
         assert not errors,errors
-        print("PASS Chrome reorder, reload, all sort modes, HTTPS save / push / merge / pull / forget", events)
+        print("PASS",channel,"reorder, reload, all sort modes, HTTPS save / push / merge / pull / forget", events)
 
 
 if __name__ == "__main__":

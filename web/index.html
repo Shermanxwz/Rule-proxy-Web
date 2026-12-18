@@ -20,6 +20,10 @@
         <span class="brand-name">RuleProxy</span>
         <span class="brand-caption">本机代理</span>
       </a>
+      <nav class="section-nav" aria-label="面板导航">
+        <a href="#nodes">节点</a><a href="#apps">应用</a>
+        <a href="#sync-drawer" id="open-sync">同步</a><a href="#config-drawer" id="open-config">配置</a>
+      </nav>
       <div class="topbar-meta">
         <span class="local-tag"><span class="local-dot" aria-hidden="true"></span>仅限本机</span>
         <span id="platform-label" class="platform-label">正在连接…</span>
@@ -62,7 +66,7 @@
         <div class="telemetry-item telemetry-scope">
           <label class="telemetry-label" for="capture-mode">接管范围</label>
           <select id="capture-mode" class="compact-select" aria-label="选择接管范围">
-            <option value="applications">按应用接管</option>
+            <option value="applications">选中应用</option>
             <option value="global">全局（系统代理）</option>
           </select>
         </div>
@@ -85,7 +89,7 @@
         </div>
       </div>
 
-      <p id="capture-mode-detail" class="deck-subnote">切换范围前需关闭本工具启动的应用并停止核心；应用清单和节点选择会保留。</p>
+      <p id="capture-mode-detail" class="deck-subnote">停止核心并关闭本工具启动的应用后可切换范围，应用清单和节点选择会保留。</p>
 
       <details id="protection-drawer" class="protection-drawer">
         <summary class="sr-only">展开代理与隔离能力说明</summary>
@@ -106,7 +110,7 @@
       </details>
     </section>
 
-    <section class="panel nodes-panel" aria-labelledby="nodes-heading-title">
+    <section id="nodes" class="panel nodes-panel" aria-labelledby="nodes-heading-title">
       <div class="section-header">
         <div class="section-title-group">
           <h2 id="nodes-heading-title">代理节点</h2>
@@ -135,7 +139,7 @@
       <p id="node-hint" class="section-footnote">可用节点会显示在这里。</p>
     </section>
 
-    <section class="panel apps-panel" aria-labelledby="apps-heading-title">
+    <section id="apps" class="panel apps-panel" aria-labelledby="apps-heading-title">
       <div class="section-header">
         <div class="section-title-group">
           <h2 id="apps-heading-title">应用启动台</h2>
@@ -146,7 +150,7 @@
         </div>
       </div>
 
-      <p id="apps-intro" class="section-subtitle">添加应用并选择是否启用；实际代理范围与当前平台和接管模式有关。</p>
+      <p id="apps-intro" class="section-subtitle">选择要代理的应用。实际接管范围取决于平台和模式。</p>
       <p id="files-note" class="files-note" hidden></p>
 
       <div id="apps-list" class="apps-list" aria-live="polite">
@@ -208,23 +212,58 @@
       </div>
     </section>
 
-    <details class="panel config-drawer">
-      <summary class="config-drawer-summary"><strong>WebDAV 同步</strong><span class="pill" id="dav-status" role="status">尚未配置</span></summary>
-      <div class="config-panel-body">
-        <p class="field-hint">仅使用可信的私有 HTTPS 目录。源配置含节点凭据，以明文保存。更换账户请填写全部三项。</p>
-        <div class="dav-fields">
-          <input id="dav-url" type="url" placeholder="https://…/RuleProxy/" aria-label="WebDAV 目录">
-          <input id="dav-user" autocomplete="off" placeholder="用户名" aria-label="WebDAV 用户名">
-          <input id="dav-password" type="password" autocomplete="new-password" placeholder="应用密码" aria-label="WebDAV 密码">
+    <details id="sync-drawer" class="panel config-drawer">
+      <summary class="config-drawer-summary">
+        <div class="config-drawer-title"><h2>WebDAV 同步</h2>
+          <span class="config-drawer-sub">在电脑和手机之间手动同步配置</span>
         </div>
-        <div class="dav-actions">
-          <label><input type="checkbox" id="dav-selection"> 同步当前节点</label>
-          <label><input type="checkbox" id="dav-dns"> 同步源 DNS</label>
-          <button id="dav-save" class="button button-secondary">保存设置</button>
-          <button id="dav-merge" class="button button-primary">智能合并</button>
-          <button id="dav-push" class="button button-secondary">上传</button>
-          <button id="dav-pull" class="button button-secondary">拉取</button>
-          <button id="dav-forget" class="button button-secondary">清除设置</button>
+        <div class="config-drawer-right">
+          <span class="pill" id="dav-status" role="status">尚未配置</span>
+          <span class="disclosure-cue" aria-hidden="true"></span>
+        </div>
+      </summary>
+      <div class="config-panel-body dav-body">
+        <div id="dav-account">
+          <p class="field-hint">请使用已有的私有 HTTPS 目录。配置包含明文节点凭据。更换账号时请填写全部三项。</p>
+          <div class="dav-fields">
+            <label>HTTPS 目录<input id="dav-url" type="url" placeholder="https://…/RuleProxy/" aria-label="WebDAV 目录" autocomplete="off" spellcheck="false"></label>
+            <label>用户名<input id="dav-user" autocomplete="off" placeholder="用户名" aria-label="WebDAV 用户名" spellcheck="false"></label>
+            <label>应用密码<input id="dav-password" type="password" autocomplete="new-password" placeholder="应用密码" aria-label="WebDAV 密码"></label>
+          </div>
+          <div class="dav-actions">
+            <button type="button" id="dav-save" class="button button-primary">保存设置</button>
+            <button type="button" id="dav-cancel" class="button button-secondary" hidden>取消</button>
+            <span id="dav-first" class="field-hint">保存后可测试连接并选择同步内容。</span>
+          </div>
+        </div>
+        <div id="dav-connected" hidden>
+          <div class="dav-row">
+            <div>
+              <strong>私有目录</strong>
+              <p class="field-hint">测试连接只读取目录或配置，不写入文件。</p>
+            </div>
+            <div class="dav-actions">
+              <button type="button" id="dav-check" class="button button-secondary">测试连接</button>
+              <button type="button" id="dav-edit" class="button button-secondary">更换账号</button>
+              <button type="button" id="dav-forget" class="button button-danger-subtle">清除设置</button>
+            </div>
+          </div>
+          <div class="dav-row">
+            <div>
+              <strong>同步范围</strong>
+              <p class="field-hint">节点、代理组、规则与排序始终同步。关闭下方选项可保留各设备自己的设置。</p>
+              <div class="dav-options">
+                <label class="switch-field"><input id="dav-selection" type="checkbox"><span class="switch-track" aria-hidden="true"></span><span>同步当前节点</span></label>
+                <label class="switch-field"><input id="dav-dns" type="checkbox"><span class="switch-track" aria-hidden="true"></span><span>同步源 DNS</span></label>
+              </div>
+            </div>
+            <div class="dav-actions">
+              <button type="button" id="dav-merge" class="button button-primary">智能合并</button>
+              <button type="button" id="dav-pull" class="button button-secondary">拉取</button>
+              <button type="button" id="dav-push" class="button button-secondary">上传</button>
+            </div>
+          </div>
+          <p id="dav-hint" class="field-hint" hidden></p>
         </div>
       </div>
     </details>
