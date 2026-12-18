@@ -23,7 +23,7 @@ class DefaultWorkflowTests(unittest.TestCase):
         trigger = self.workflow.get("on", self.workflow.get(True))
         self.assertEqual(set(trigger), {"push", "pull_request", "workflow_dispatch"})
         self.assertIsNone(trigger["workflow_dispatch"])
-        self.assertEqual(set(self.workflow["jobs"]), {"linux", "linux-system", "unit"})
+        self.assertEqual(set(self.workflow["jobs"]), {"linux", "linux-system", "unit", "desktop", "live"})
         self.assertEqual(self.workflow["permissions"], {"contents": "read"})
         for name, job in self.workflow["jobs"].items():
             with self.subTest(job=name):
@@ -35,7 +35,29 @@ class DefaultWorkflowTests(unittest.TestCase):
                     for retired_operation in ("gh release", "windows_vm_test.py",
                                                "build_windows_package.py", "mxc", "psec"):
                         self.assertNotIn(retired_operation, command)
-                    self.assertNotIn("install_runtime.py", command)
+                    if name != "live":
+                        self.assertNotIn("install_runtime.py", command)
+
+    def test_live_core_and_archives_have_no_publication_or_mobile_side_effects(self):
+        jobs = self.workflow["jobs"]
+        live = jobs["live"]
+        self.assertEqual(set(live["strategy"]["matrix"]["os"]), {"windows-2025", "ubuntu-24.04"})
+        commands = [step["run"] for step in live["steps"] if "run" in step]
+        self.assertLess(commands.index("python -B install_runtime.py"), commands.index("python -B .github/live_proxy.py"))
+        self.assertEqual(jobs["desktop"]["runs-on"], "ubuntu-24.04")
+        package = (ROOT / ".github/desktop-packages.sh").read_text(encoding="utf-8")
+        for required in ("privacy.py", "smoke_panel.py", "sha256sum", "build_windows_online_package.py"):
+            self.assertIn(required, package)
+        for retired in ("gh release", "build_windows_package.py", "windows_vm_test.py", "gradlew"):
+            self.assertNotIn(retired, package)
+        trigger = self.workflow.get("on", self.workflow.get(True))
+        mobile = read_workflow(ROOT / ".github/workflows/android.yml")
+        mobile_trigger = mobile.get("on", mobile.get(True))
+        for event in ("push", "pull_request"):
+            ignored = trigger[event]["paths-ignore"]
+            self.assertIn("android/**", ignored)
+            self.assertNotIn("sync/**", ignored)
+            self.assertEqual(set(mobile_trigger[event]["paths"]), set(ignored) | {"sync/**"})
 
     def test_original_four_linux_combinations_keep_their_full_checks(self):
         archived = read_workflow(ARCHIVE)

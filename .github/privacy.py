@@ -27,7 +27,11 @@ def check(path, data):
     if (name.endswith((".pem",".p12",".jks",".keystore",".key",".pk8",".env",".sqlite",".log"))
             or name in {"source.yaml","webdav.json","local.properties","ruleproxy_android_apps.json"}):
         failed.add((path,"private file"))
+    # GEO databases are official, digest-verified lists of public sites and private DNS suffixes.
+    geo = path in ("assets/geoip.dat", "assets/geosite.dat", "assets/country.mmdb", "assets/GeoLite2-ASN.mmdb")
     for kind, pattern in patterns.items():
+        if geo and kind == "private hostname":
+            continue
         if kind == "private hostname" and not any(t in data for t in (b".xyz",b".cn",b".com",b".net",b".lan",b".arpa")):
             continue
         if re.search(pattern,data):
@@ -49,7 +53,7 @@ def git(*args):
 if len(sys.argv)==1:
     for commit in git("rev-list",base+"..HEAD").decode().split():
         check("commit/"+commit,git("show","-s","--format=%an %ae %cn %ce %B",commit))
-        filenames = git("diff-tree","--no-commit-id","--diff-filter=ACMRT","--name-only","-rz",commit)
+        filenames = git("diff-tree","--no-commit-id","--diff-filter=ACMRT","--name-only","-r","-z",commit,"--")
         for raw in filenames.split(b"\0"):
             if not raw:
                 continue
