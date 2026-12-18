@@ -4,7 +4,7 @@ This candidate pins a prebuilt MXC executor byte-for-byte. It does not claim
 that native product acceptance has passed.
 """
 
-MIHOMO_VERSION = "v1.19.32"
+MIHOMO_VERSION = "v1.19.35"
 MXC_VERSION = "1.0.0"
 MXC_VARIANTS = ("stock", "g-patched")
 DEFAULT_MXC_VARIANT = "g-patched"

@@ -560,8 +560,39 @@
     }
   }
 
+  let measurementEpoch = 0;
+  function clearMeasurements() {
+    measurementEpoch++;
+    nodeResults.clear();
+    nodeSpeedResults.clear();
+    cancelSpeedtestAll = true;
+  }
+  for (const event of ['offline', 'online']) window.addEventListener?.(event, () => {
+    clearMeasurements();
+    renderNodes();
+  });
+  if (typeof navigator !== 'undefined') navigator.connection?.addEventListener?.('change', () => {
+    clearMeasurements();
+    renderNodes();
+  });
+
+  const nodeName = node => typeof node === 'string' ? node : node.name;
+  function sortedNodes() {
+    const sort = $('node-sort')?.value;
+    const order = new Map((state?.node_order || []).map((key, i) => [key, i]));
+    const rank = node => {
+      const name = nodeName(node);
+      if (sort === 'delay') return nodeResults.get(name) ?? Infinity;
+      if (sort === 'download' || sort === 'upload') {
+        return -(nodeSpeedResults.get(name)?.[sort + '_peak_mbps'] ?? -Infinity);
+      }
+      return order.get(name) ?? Infinity;
+    };
+    return [...(state?.nodes || [])].sort((a, b) => rank(a) - rank(b));
+  }
+
   function renderNodes() {
-    const nodes = Array.isArray(state?.nodes) ? state.nodes : [];
+    const nodes = sortedNodes();
     const signature = JSON.stringify([nodes, state?.selected_node, state?.running,
       Array.from(nodeResults), Array.from(testingNodes), testingAllNodes,
       Array.from(nodeSpeedResults), Array.from(speedtestingNodes), speedtestingAllNodes]);
@@ -619,6 +650,7 @@
 
   async function testNode(name) {
     if (!state?.running || testingNodes.has(name) || speedtestingNodes.has(name) || !state.token) return;
+    const epoch = measurementEpoch;
     testingNodes.add(name);
     renderNodes();
     renderControls();
@@ -627,9 +659,11 @@
         headers: { 'Content-Type': 'application/json', 'X-RuleProxy-Token': state.token },
         body: JSON.stringify({ name }) });
       const result = await response.json();
+      if (epoch !== measurementEpoch) return;
       if (!response.ok) throw new Error(result.error || '节点测试失败');
       nodeResults.set(name, result.reachable ? result.delay : null);
     } catch (error) {
+      if (epoch !== measurementEpoch) return;
       nodeResults.set(name, null);
       showError(error.message || '节点测试失败');
     } finally {
@@ -641,6 +675,7 @@
 
   async function speedtestNode(name) {
     if (!state?.running || speedtestingNodes.size > 0 || !state.token) return;
+    const epoch = measurementEpoch;
     speedtestingNodes.add(name);
     renderNodes();
     renderControls();
@@ -649,11 +684,13 @@
         headers: { 'Content-Type': 'application/json', 'X-RuleProxy-Token': state.token },
         body: JSON.stringify({ name }) });
       const result = await response.json();
+      if (epoch !== measurementEpoch) return;
       if (!response.ok) throw new Error(result.error || '节点峰值测速失败');
       if (Number.isInteger(result.delay)) nodeResults.set(name, result.delay);
       else if (result.reachable === false) nodeResults.set(name, null);
       nodeSpeedResults.set(name, result);
     } catch (error) {
+      if (epoch !== measurementEpoch) return;
       nodeSpeedResults.set(name, { reachable: false, download_peak_mbps: null, upload_peak_mbps: null });
       showError(error.message || '节点峰值测速失败');
     } finally {
@@ -666,14 +703,15 @@
   async function testAllNodes() {
     if (!state?.running || testingAllNodes || speedtestingAllNodes) return;
     const names = (state.nodes || []).map((node) => typeof node === 'string' ? node : node.name);
+    const epoch = measurementEpoch;
     testingAllNodes = true;
     batchProgress = { active: names.length > 0, label: '正在并发测试全部节点延迟…', done: 0, total: names.length };
     renderBatchProgress();
     renderControls();
     let next = 0;
     try {
-      await Promise.all(Array.from({ length: Math.min(4, names.length) }, async () => {
-        while (next < names.length && state?.running) {
+      await Promise.all(Array.from({ length: Math.min(8, names.length) }, async () => {
+        while (next < names.length && state?.running && epoch === measurementEpoch) {
           const target = names[next++];
           await testNode(target);
           batchProgress.done += 1;
@@ -723,7 +761,17 @@
     }
   }
 
+  let syncing = false;
   function render(stateValue) {
+    if (state?.measurement_id !== stateValue?.measurement_id || state?.running !== stateValue?.running) clearMeasurements();
+    const sync = stateValue?.webdav;
+    if (sync && $('dav-status')) {
+      if (!syncing) $('dav-status').textContent = sync.status;
+      if (!state || state.webdav?.configured !== sync.configured) {
+        $('dav-selection').checked = sync.selection;
+        $('dav-dns').checked = sync.dns;
+      }
+    }
     state = stateValue;
     if (!state) return;
     const linux = /linux/i.test(String(state.platform || ''));
@@ -1016,6 +1064,46 @@
   }
 
   ui.saveCore.addEventListener('click', () => mutate('/api/settings', { body: settingsBody() }));
+  $('node-sort')?.addEventListener('change', () => { renderNodes(); renderControls(); });
+  $('save-order')?.addEventListener('click', async () => {
+    const order = sortedNodes().map(nodeName);
+    if (await mutate('/api/node-order', {body: {order}})) {
+      $('node-sort').value = 'custom';
+      renderNodes();
+      setNotice('已保存节点顺序。');
+    }
+  });
+
+  for (const action of ['save', 'pull', 'push', 'merge', 'forget']) {
+    $('dav-' + action)?.addEventListener('click', async () => {
+      if (syncing || !state?.token) return;
+      const warning = {push: '用本机配置覆盖云端？', pull: '用云端配置替换本机配置？', forget: '清除本机凭据和合并记录？'}[action];
+      if (warning && !window.confirm(warning)) return;
+      const body = {action};
+      if (action === 'save') Object.assign(body, {
+        url: $('dav-url').value.trim(), user: $('dav-user').value, password: $('dav-password').value,
+        dns: $('dav-dns').checked, selection: $('dav-selection').checked,
+      });
+      syncing = true;
+      $('dav-status').textContent = '正在同步…';
+      try {
+        const response = await fetch('/api/webdav', {
+          method: 'POST', headers: {'Content-Type': 'application/json', 'X-RuleProxy-Token': state.token},
+          body: JSON.stringify(body)
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error);
+        if (action === 'save' || action === 'forget') {
+          for (const key of ['url', 'user', 'password']) $('dav-' + key).value = '';
+        }
+        syncing = false;
+        await readState({quiet: true});
+      } catch (error) {
+        $('dav-status').textContent = error.message || 'WebDAV 不可用';
+      } finally { syncing = false; }
+    });
+  }
+
   ui.testNodes.addEventListener('click', testAllNodes);
   ui.speedtestNodes?.addEventListener('click', speedtestAllNodes);
   ui.start.addEventListener('click', () => mutate('/api/start'));

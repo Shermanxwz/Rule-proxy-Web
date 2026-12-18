@@ -1590,3 +1590,9 @@ details[open] > .disclosure-summary { border-bottom: 1px solid var(--divider); }
   .background-row { grid-template-columns: 1fr; gap: 12px; }
   .page-footer { flex-direction: column; align-items: flex-start; }
 }
+
+.dav-fields, .dav-actions { display:flex; flex-wrap:wrap; gap:12px; align-items:center; margin-top:14px }
+.dav-fields input { min-width:0; flex:1 1 180px; padding:10px; border:1px solid var(--border-strong); border-radius:10px; background:var(--surface-well); color:var(--ink) }
+.dav-fields #dav-url { flex-grow:2 }
+#dav-status { white-space:normal; overflow-wrap:anywhere }
+.node-heading-actions { flex-wrap:wrap }

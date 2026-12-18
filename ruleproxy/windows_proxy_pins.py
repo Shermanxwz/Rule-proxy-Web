@@ -17,7 +17,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 
 PROXIFYRE_VERSION = "2.6.4"
-MIHOMO_VERSION = "v1.19.32"
+MIHOMO_VERSION = "v1.19.35"
 SERVICE_NAME = "RuleProxyControl"
 PROXIFYRE_SERVICE_NAME = "ProxiFyreService"
 PIPE_PREFIX = "RuleProxyControl-v1-"
@@ -49,11 +49,11 @@ ASSETS = {
     "pyyaml": {"name": "pyyaml-6.0.3-cp314-cp314-win_amd64.whl",
         "url": "https://files.pythonhosted.org/packages/23/20/bb6982b26a40bb43951265ba29d4c246ef0ff59c9fdcdf0ed04e0687de4d/pyyaml-6.0.3-cp314-cp314-win_amd64.whl",
         "sha256": "4a2e8cebe2ff6ab7d1050ecd59c25d4c8bd7e6f400f5f82b96557ac0abafd0ac"},
-    "mihomo": {"name": "mihomo-windows-amd64-compatible-v1.19.32.zip", "size": 22525067,
-        "url": "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.32/mihomo-windows-amd64-compatible-v1.19.32.zip",
-        "sha256": "974a4d7ad69aed27aa2e8f91d61113573c14dadb14562c63e58effabf59816f0"},
+    "mihomo": {"name": "mihomo-windows-amd64-compatible-v1.19.35.zip", "size": 22436776,
+        "url": "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.35/mihomo-windows-amd64-compatible-v1.19.35.zip",
+        "sha256": "ef7dd4dfd66a3c0f89325b6a69a946ca0962f5419c2e35df70d64647cde5dc6a"},
     "mihomo_license": {"name": "MIHOMO-LICENSE",
-        "url": "https://raw.githubusercontent.com/MetaCubeX/mihomo/v1.19.32/LICENSE",
+        "url": "https://raw.githubusercontent.com/MetaCubeX/mihomo/v1.19.35/LICENSE",
         "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"},
     "proxifyre_license": {"name": "PROXIFYRE-LICENSE", "size": 34523,
         "url": "https://raw.githubusercontent.com/wiresock/proxifyre/v2.6.4/LICENSE",

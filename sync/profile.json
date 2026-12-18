@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "yaml": "proxies:\n  - {name: A, type: http, server: a.example.org, port: 443}\n  - {name: B, type: socks5, server: b.example.org, port: 1080}\nproxy-groups:\n  - {name: Route, type: select, proxies: [A, B]}\nrules: ['DOMAIN-SUFFIX,example.org,DIRECT', 'MATCH,Route']\ndns: {enable: true, nameserver: ['https://1.1.1.1/dns-query']}\n",
+  "order": ["B", "A"],
+  "selected": "A"
+}

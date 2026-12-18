@@ -496,7 +496,11 @@ def compile_config(
         if imported.get(provider_key):
             raise ValueError(f"此版本不支持 {provider_key}。")
 
+    unified = imported.get("unified-delay", True)
+    if not isinstance(unified, bool):
+        raise ValueError("unified-delay 必须为布尔值。")
     known_top = {
+        "unified-delay",
         "proxies",
         "proxy-groups",
         "rules",
@@ -606,6 +610,7 @@ def compile_config(
         )
     proxy_groups.append(app_group)
     config: dict[str, Any] = {
+        "unified-delay": unified,
         "mixed-port": 0,
         "allow-lan": False,
         "bind-address": "127.0.0.1",

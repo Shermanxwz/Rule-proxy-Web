@@ -2,9 +2,14 @@ name: Check
 
 on:
   push:
+    paths-ignore: &mobile
+      - android/**
+      - .gitmodules
+      - .github/workflows/android.yml
     branches-ignore:
       - 'dot/windows-isolation-proof'
   pull_request:
+    paths-ignore: *mobile
   workflow_dispatch:
 
 permissions:

@@ -25,8 +25,8 @@ ROOT = Path(__file__).resolve().parent
 MIHOMO_VERSION = runtime_pins.MIHOMO_VERSION
 MIHOMO_LICENSE_SHA256 = "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
 MIHOMO = {
-    "linux-amd64": ("mihomo-linux-amd64-compatible-v1.19.32.gz", "ba3ce607747a07f948fc35780e108a4a7c7f552a38b9bd4d115f313ebcb89c20"),
-    "windows-amd64": ("mihomo-windows-amd64-compatible-v1.19.32.zip", "974a4d7ad69aed27aa2e8f91d61113573c14dadb14562c63e58effabf59816f0"),
+    "linux-amd64": ("mihomo-linux-amd64-compatible-v1.19.35.gz", "798912cbd19709af3851cfa774870c60750f6475d78dbf3379b56c68cd81ed6f"),
+    "windows-amd64": ("mihomo-windows-amd64-compatible-v1.19.35.zip", "ef7dd4dfd66a3c0f89325b6a69a946ca0962f5419c2e35df70d64647cde5dc6a"),
 }
 MXC_VERSION = runtime_pins.MXC_VERSION
 MXC_URL = "https://registry.npmjs.org/@microsoft/mxc-sdk/-/mxc-sdk-1.0.0.tgz"

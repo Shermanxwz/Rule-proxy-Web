@@ -188,6 +188,10 @@ class Handler(BaseHTTPRequestHandler):
                 if not path.startswith("/api/apps/") or len(path.split("/")) != 4:
                     return self.reply(404, {"error": "不存在。"})
                 manager.change_app(path.split("/")[3], delete=True)
+            elif path == "/api/webdav":
+                manager.sync.run(data)
+            elif path == "/api/node-order":
+                manager.reorder(data.get("order"))
             elif path == "/api/import":
                 manager.import_yaml(data.get("yaml"))
             elif path == "/api/settings":

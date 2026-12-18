@@ -113,6 +113,11 @@
           <span id="node-count-badge" class="count-pill">0 个节点</span>
         </div>
         <div class="node-heading-actions">
+          <select id="node-sort" aria-label="节点排序" class="button button-secondary">
+            <option value="custom">自定义顺序</option><option value="delay">延迟最低</option>
+            <option value="download">下载最快</option><option value="upload">上传最快</option>
+          </select>
+          <button id="save-order" class="button button-secondary" type="button">保存顺序</button>
           <button id="test-nodes-button" class="button button-secondary" type="button" disabled>测试全部延迟</button>
           <button id="speedtest-nodes-button" class="button button-accent" type="button" disabled>一键测速</button>
         </div>
@@ -203,11 +208,32 @@
       </div>
     </section>
 
+    <details class="panel config-drawer">
+      <summary class="config-drawer-summary"><strong>WebDAV 同步</strong><span class="pill" id="dav-status" role="status">尚未配置</span></summary>
+      <div class="config-panel-body">
+        <p class="field-hint">仅使用可信的私有 HTTPS 目录。源配置含节点凭据，以明文保存。更换账户请填写全部三项。</p>
+        <div class="dav-fields">
+          <input id="dav-url" type="url" placeholder="https://…/RuleProxy/" aria-label="WebDAV 目录">
+          <input id="dav-user" autocomplete="off" placeholder="用户名" aria-label="WebDAV 用户名">
+          <input id="dav-password" type="password" autocomplete="new-password" placeholder="应用密码" aria-label="WebDAV 密码">
+        </div>
+        <div class="dav-actions">
+          <label><input type="checkbox" id="dav-selection"> 同步当前节点</label>
+          <label><input type="checkbox" id="dav-dns"> 同步源 DNS</label>
+          <button id="dav-save" class="button button-secondary">保存设置</button>
+          <button id="dav-merge" class="button button-primary">智能合并</button>
+          <button id="dav-push" class="button button-secondary">上传</button>
+          <button id="dav-pull" class="button button-secondary">拉取</button>
+          <button id="dav-forget" class="button button-secondary">清除设置</button>
+        </div>
+      </div>
+    </details>
+
     <details id="config-drawer" class="panel config-drawer">
       <summary class="config-drawer-summary">
         <div class="config-drawer-title">
           <h2>配置导入与核心路径</h2>
-          <span class="config-drawer-sub">导入或更新 Mihomo YAML 配置文件，仅保存在本机</span>
+          <span class="config-drawer-sub">导入或更新 Mihomo YAML 配置文件，默认仅保存在本机</span>
         </div>
         <div class="config-drawer-right">
           <span id="config-state" class="pill">尚未导入</span>

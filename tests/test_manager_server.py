@@ -94,7 +94,8 @@ class ManagerTests(unittest.TestCase):
         self.assertEqual(self.manager.compiled.selected_node, original)
         self.assertIn('/delay?', controller.call_args.args[1])
         self.assertIn('www.gstatic.com', controller.call_args.args[1])
-        self.assertEqual(controller.call_args.kwargs['timeout'], 9)
+        self.assertIn('timeout=5000', controller.call_args.args[1])
+        self.assertEqual(controller.call_args.kwargs['timeout'], 6)
         self.manager.core = None
 
     def test_node_delay_rejects_unconfigured_nodes_and_reports_failed_probe(self):

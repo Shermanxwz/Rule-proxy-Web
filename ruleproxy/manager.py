@@ -21,6 +21,7 @@ import urllib.request
 import uuid
 
 from . import __version__, autostart
+from .webdav import Sync
 from .config import CAPTURE_MODES, MAX_SOURCE_BYTES, compile_config
 from .launcher import app_identity, app_profile_directory, discover_apps, validate_app, prepare_app
 from .shortcuts import create_shortcut_files, remove_shortcut_files
@@ -175,6 +176,9 @@ class Manager:
         self.storage_warnings = []
         self._settings_need_backup = False
         self._restore_settings()
+        self.sync = Sync(self)
+        self.measurement_id = uuid.uuid4().hex
+        self._network = None
         try:
             self.source = read_saved_text(self.directory / "source.yaml", MAX_SOURCE_BYTES)
         except (OSError, ValueError, UnicodeError):
@@ -302,6 +306,9 @@ class Manager:
                 self.settings[key] = value
             else:
                 invalid = True
+        order = data.get("node_order")
+        if isinstance(order, list) and all(valid_text(k, 200) for k in order):
+            self.settings["node_order"] = order
         mode = data.get("capture_mode", "applications")
         if isinstance(mode, str) and mode in CAPTURE_MODES:
             self.settings["capture_mode"] = mode
@@ -684,6 +691,37 @@ class Manager:
             scanning = self._apps_scan is not None and self._apps_scan.is_alive()
             return list(self._apps or []), scanning
 
+    @property
+    def node_order(self):
+        names = [n["name"] for n in self.compiled.nodes] if self.compiled else []
+        existing = set(names)
+        saved = [k for k in self.settings.get("node_order", []) if k in existing]
+        return list(dict.fromkeys(saved + names))
+
+    def reorder(self, names):
+        with self.lock:
+            if (not isinstance(names, list) or not all(isinstance(k, str) for k in names)
+                    or sorted(names) != sorted(self.node_order)):
+                raise ValueError("排序必须包含所有节点各一次。")
+            self.settings["node_order"] = names
+            self._save()
+
+    def measurement_epoch(self, running):
+        # UDP connect only looks up the route. It does not transmit a probe.
+        network = []
+        if running:
+            for family, address in ((socket.AF_INET, "192.0.2.1"), (socket.AF_INET6, "2001:db8::1")):
+                try:
+                    with socket.socket(family, socket.SOCK_DGRAM) as route:
+                        route.connect((address, 443))
+                        network.append(route.getsockname()[0])
+                except OSError:
+                    network.append(None)
+        if self._network != network:
+            self._network = network
+            self.measurement_id = uuid.uuid4().hex
+        return self.measurement_id
+
     def state(self, *, refresh_apps=False):
         # Both reads below touch the disk, so they stay outside the manager lock.
         available, scanning = self.available_apps(refresh=refresh_apps)
@@ -736,6 +774,9 @@ class Manager:
                 "runtime_path": self.settings["runtime_path"] if sys.platform != "win32" else "",
                 "selected_node": compiled.selected_node if compiled else "",
                 "nodes": compiled.nodes if compiled else [],
+                "node_order": self.node_order,
+                "measurement_id": self.measurement_epoch(running),
+                "webdav": self.sync.public(),
                 "primary_group": compiled.primary_group if compiled else "",
                 "apps": apps,
                 "available_apps": available,
@@ -748,12 +789,16 @@ class Manager:
                 "warnings": [*self.storage_warnings, *(compiled.warnings if compiled else [])],
             }
 
-    def import_yaml(self, source):
+    def import_yaml(self, source, *, order=None, selected=None):
         with self.lock:
             if self.core and self.core.poll() is None:
                 raise ValueError("请先停止代理，再导入新配置。")
             compiled = compile_config(source, secret=self.secret, mixed_port=self.mixed_port, controller_port=self.controller_port, allow_udp=sys.platform == "win32", capture_mode=self.capture_mode)
+            if selected in {n["name"] for n in compiled.nodes}:
+                compiled = self._compile(source, selected)
             write_private(self.directory / "source.yaml", source)
+            self.measurement_id = uuid.uuid4().hex
+            self.settings["node_order"] = order or []
             self.source, self.compiled = source, compiled
             self.settings["selected_node"] = compiled.selected_node
             self.error = ""
@@ -852,6 +897,7 @@ class Manager:
                 self._speedtest_port = None
                 self._speedtest_auth = None
             self.compiled = self._compile(self.source)
+            self.measurement_id = uuid.uuid4().hex
             core = self.core_path()
             config = self.directory / "core/config.yaml"
             write_private(config, self.compiled.text)
@@ -969,9 +1015,9 @@ class Manager:
             core = self.core
         path = '/proxies/' + urllib.parse.quote(name, safe='') + '/delay?'
         path += urllib.parse.urlencode({'url': 'https://www.gstatic.com/generate_204',
-                                       'timeout': 7000, 'expected': '204'})
+                                       'timeout': 5000, 'expected': '204'})
         try:
-            result = self._controller('GET', path, timeout=9)
+            result = self._controller('GET', path, timeout=6)
         except (OSError, ValueError, RuntimeError):
             return {'name': name, 'reachable': False, 'delay': None}
         with self.lock:
