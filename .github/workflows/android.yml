@@ -47,10 +47,15 @@ jobs:
           "${sdk[@]}" install platform-tools "$base" platforms/android-37.2 build-tools/37.0.0 ndk/30.0.16248370
       - name: Verify bundled runtime and GEO digests
         run: bash ci/prepare.sh
+      - name: Trust ephemeral WebDAV certificate in Debug only
+        run: bash ci/trust.sh
       - name: Kotlin tests and Release APK
         run: ./gradlew --no-daemon --no-configuration-cache --max-workers=3 -Pfixture=true test :app:assembleRelease :app:assembleDebug
       - name: Check native alignment
         run: bash ci/verify.sh app/build/outputs/apk/release/app-release-unsigned.apk
+      - name: Android 35 VPN, UI, isolation and desktop WebDAV round trip
+        timeout-minutes: 14
+        run: bash ci/emulator.sh
       - name: Sign and verify
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:

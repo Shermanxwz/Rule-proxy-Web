@@ -1,0 +1,314 @@
+"""Drive an unprivileged VPN with two distinct HTTP gateways and a real TLS WebDAV collection."""
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import xml.etree.ElementTree as ET
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+from ruleproxy.manager import Manager
+from ruleproxy.webdav import decode
+import yaml
+
+PKG = "org.ruleproxy.android.debug"
+OUT = Path("ci/screens")
+dav = {}
+events = []
+traffic = []
+snap = {}
+errors = []
+stop = threading.Event()
+
+
+def tag(data):
+    return '"' + hashlib.sha256(data).hexdigest() + '"'
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *_):
+        pass
+
+    def reply(self, code, data=b"", etag=None):
+        self.send_response(code)
+        self.send_header("Content-Length", str(len(data)))
+        if etag:
+            self.send_header("ETag", etag)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(data)
+
+    def check(self):
+        assert self.path in ("/ruleproxy.json", "/ruleproxy_android_apps.json")
+        assert self.headers.get("Authorization") == "Basic " + base64.b64encode(b"ci:fixture").decode()
+        events.append((self.command, self.path))
+
+    def do_PUT(self):
+        self.check()
+        old = dav.get(self.path, b"")
+        assert self.headers.get("If-Match" if old else "If-None-Match") == (tag(old) if old else "*")
+        data = self.rfile.read(int(self.headers["Content-Length"]))
+        json.loads(data)
+        # Deliberately reproduce a storage provider that leaves the old tail in place.
+        dav[self.path] = data + old[len(data):]
+        self.reply(204)
+
+    def do_CONNECT(self):
+        # No external forwarding. Read the tunneled HTTP request on this connection.
+        assert self.server.server_port in (18880, 18881)
+        self.reply(200)
+        self.close_connection = False
+
+    def proxy(self):
+        port = self.server.server_port
+        method = self.command
+        path = self.path
+        traffic.append((port, method, path))
+        print("gateway",port,method,path,flush=True)
+        if path.endswith("/generate_204"):
+            time.sleep(.06)
+            self.reply(204)
+        elif path.endswith("/down"):
+            time.sleep(.45)
+            self.reply(200,b"r" * 8388608)
+        elif path.endswith("/up"):
+            assert len(self.rfile.read(int(self.headers["Content-Length"]))) == 2097152
+            self.reply(200,b"ok")
+        elif path.endswith("/live"):
+            self.reply(200, b"online-A" if port == 18880 else b"wrong-node")
+        else:
+            self.reply(404)
+
+    do_HEAD = do_POST = proxy
+
+    def do_GET(self):
+        if self.server.server_port != 18443:
+            return self.proxy()
+        self.check()
+        if self.path not in dav:
+            return self.reply(404)
+        data=dav[self.path]
+        self.reply(200,data,tag(data))
+
+
+def start_hosts():
+    for port in (18880,18881,18443):
+        server = ThreadingHTTPServer(("127.0.0.1",port),Handler)
+        if port==18443:
+            temp=Path(os.environ["RUNNER_TEMP"])
+            ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.load_cert_chain(temp/"dav.crt",temp/"dav.key")
+            server.socket=ctx.wrap_socket(server.socket,server_side=True)
+        threading.Thread(target=server.serve_forever,daemon=True).start()
+
+
+def adb(*args):
+    return subprocess.check_output(["adb",*map(str,args)],timeout=25).decode(errors="replace").strip()
+
+
+def screenshot(name):
+    (OUT/(name+".png")).write_bytes(subprocess.check_output(["adb","exec-out","screencap","-p"],timeout=20))
+
+
+def tree():
+    xml=adb("exec-out","uiautomator","dump","/dev/tty")
+    if "<hierarchy" not in xml:
+        return []
+    root=ET.fromstring(xml[xml.index("<hierarchy"):xml.index("</hierarchy>")+12])
+    nodes=[x.attrib for x in root.iter("node")]
+    snap["ui"]=[x["text"] for x in nodes if x["text"] and x.get("password")!="true"]
+    return nodes
+
+
+def wait(predicate, label, timeout=32):
+    end=time.time()+timeout
+    while time.time()<end:
+        nodes=tree()
+        found=predicate(nodes)
+        if found:
+            return found
+        time.sleep(.4)
+    raise AssertionError((label,snap.get("ui")))
+
+
+def find(label, index=0):
+    def match(nodes):
+        choices=[n for n in nodes if n["text"]==label or n["content-desc"]==label]
+        return choices[index] if len(choices)>index else None
+    return wait(match,label)
+
+
+def press(node):
+    x,y,a,b=map(int,re.findall(r'\d+',node["bounds"]))
+    adb("shell","input","tap",(x+a)//2,(y+b)//2)
+    time.sleep(.35)
+
+
+def tap(label,index=0):
+    print("tap",label)
+    press(find(label,index))
+
+
+def enter(index,value):
+    node=wait(lambda ns: [n for n in ns if n["class"].endswith("EditText")],"input")[index]
+    press(node)
+    adb("shell","input","text",value)
+    time.sleep(.25)
+    adb("shell","input","keyevent","BACK")
+    time.sleep(.3)
+
+
+def live():
+    while not stop.is_set():
+        try:
+            value=adb("shell",r"""printf 'GET /live HTTP/1.1\r\nHost: check.example.org\r\nConnection: close\r\n\r\n' | toybox nc -w 4 192.0.2.10 8080""")
+            assert "online-A" in value, value[:120]
+        except BaseException as exc:
+            errors.append(str(exc))
+            break
+        stop.wait(.55)
+
+
+def accept(m):
+    assert adb("shell","id","-u")=="2000"
+    adb("shell","am","start","-W","-n",PKG+"/org.ruleproxy.MainActivity")
+    tap("设置")
+    find("TPROXY ROOT")
+    assert not any(any(s in value for s in ["Logcat","BPF","黑名单","覆写脚本","广播控制","UID:","强调色","搜索"]) for value in snap["ui"])
+    screenshot("01-settings")
+    tap("VPN Service")
+    tap("分应用代理")
+    enter(0,"com.android.shell")
+    tap("com.android.shell")
+    screenshot("02-selected")
+    tap("‹  返回")
+    find("1 项")
+    tap("配置")
+    tap("WebDAV")
+    enter(0,"https://10.0.2.2:18443")
+    enter(1,"ci")
+    enter(2,"fixture")
+    tap("保存设置")
+    find("已保存")
+    for name in ("同步当前节点","同步 DNS"):
+        node=find(name)
+        y1,y2=list(map(int,re.findall(r'\d+',node["bounds"])))[1::2]
+        adb("shell","input","tap",930,(y1+y2)//2)
+    tap("拉取")
+    tap("确认")
+    find("已验证 · pull")
+    screenshot("03-sync")
+    adb("shell","input","swipe",600,1970,600,580,350)
+    tap("备份选中应用")
+    tap("确认")
+    find("已验证 · backup")
+    assert json.loads(dav["/ruleproxy_android_apps.json"])["packages"]==["com.android.shell"]
+    tap("恢复选中应用")
+    tap("确认")
+    find("已验证 · restore")
+    tap("‹  返回")
+    tap("首页")
+    find("A")
+    assert "订阅用量" not in snap["ui"]
+    tap("启动")
+    consent=wait(lambda ns: next((x for x in ns if x["resource-id"]=="android:id/button1" or x["text"] in ("OK","Allow","允许","确定")),None),"VPN consent")
+    press(consent)
+    find("停止")
+    screenshot("04-tunnel")
+    net=adb("shell","dumpsys","connectivity")
+    assert "VPN" in net
+    worker=threading.Thread(target=live,daemon=True)
+    worker.start()
+    tap("代理")
+    tap("测试全部延迟")
+    wait(lambda ns: sum(bool(re.fullmatch(r"\d+ ms",x["text"])) for x in ns)==2,"two delay readings")
+    screenshot("05-latency")
+    tap("测速",1)
+    wait(lambda ns:any(re.search(r"↓ [0-9.]+  ↑ [0-9.]+",x["text"]) for x in ns),"single-node rates")
+    tap("一键测速")
+    wait(lambda ns:sum(bool(re.search(r"↓ [0-9.]+  ↑ [0-9.]+",x["text"])) for x in ns)==2,"two speed readings")
+    find("一键测速")
+    screenshot("06-rates")
+    stop.set()
+    worker.join(10)
+    assert not errors, errors
+    online=[p for p,meth,path in traffic if path.endswith("/live")]
+    assert len(online)>=3 and set(online)=={18880},online
+    for port in (18880,18881):
+        for endpoint in ("/generate_204","/down","/up"):
+            assert any(p==port and path.endswith(endpoint) for p,_,path in traffic),(port,endpoint)
+    # Verify the live generated config and query both selectors on the real core.
+    raw=adb("exec-out","run-as",PKG,"cat","files/core/config.yaml")
+    cfg=json.loads(raw)
+    assert cfg["unified-delay"] and cfg["sniffer"]["enable"]
+    test=next(l for l in cfg["listeners"] if l["name"]=="RuleProxySpeedtest")
+    assert test["listen"]=="127.0.0.1" and test["users"][0]["password"]
+    assert any(x["name"]=="RuleProxySpeedtest" and x["hidden"] for x in cfg["proxy-groups"])
+    import urllib.request
+    api_port=cfg["external-controller"].split(":")[-1]
+    forwarded=adb("forward","tcp:0","tcp:"+api_port)
+    try:
+        for group, expected in [("RuleProxySelected","A"),("RuleProxySpeedtest","B")]:
+            req=urllib.request.Request(f"http://127.0.0.1:{forwarded}/proxies/{group}",headers={"Authorization":"Bearer "+cfg["secret"]})
+            with urllib.request.urlopen(req,timeout=5) as response:
+                assert json.load(response)["now"]==expected,group
+    finally:
+        adb("forward","--remove","tcp:"+forwarded)
+    tap("首页")
+    find("A")
+    tap("停止")
+    find("启动")
+    tap("代理")
+    tap("B")
+    tap("首页")
+    find("B")
+    tap("配置")
+    tap("WebDAV")
+    tap("上传")
+    tap("确认")
+    find("已验证 · push")
+    assert events[-2:]==[("PUT","/ruleproxy.json"),("GET","/ruleproxy.json")]
+    assert len(dav["/ruleproxy.json"])==16384
+    m.sync.run({"action":"pull"})
+    assert m.compiled.selected_node=="B" and m.node_order==["B","A"]
+    assert yaml.safe_load(m.source)["rules"][0].endswith(",DIRECT")
+    print("PASS desktop → Android → desktop, selected UID VPN, stable A during B probes, verified WebDAV",len(online),"live requests")
+
+
+def main():
+    start_hosts()
+    profile=json.loads((ROOT/"sync/profile.json").read_text())
+    data=yaml.safe_load(profile["yaml"])
+    for i,node in enumerate(data["proxies"]):
+        node.update(type="http",port=18880+i)
+    with tempfile.TemporaryDirectory() as folder:
+        m=Manager(Path(folder),18879)
+        try:
+            m.import_yaml(yaml.safe_dump(data),order=profile["order"],selected="A")
+            m.sync.run(dict(action="save",url="https://127.0.0.1:18443",user="ci",password="fixture",dns=True,selection=True))
+            m.sync.run({"action":"push"})
+            dav["/ruleproxy.json"]=dav["/ruleproxy.json"].ljust(16384)
+            assert decode(dav["/ruleproxy.json"])["selected"]=="A"
+            accept(m)
+        except BaseException:
+            screenshot("failure")
+            print("UI",snap.get("ui"),"DAV",events,"live errors",errors)
+            raise
+        finally:
+            stop.set()
+            m.close()
+
+
+if __name__=="__main__":
+    main()
