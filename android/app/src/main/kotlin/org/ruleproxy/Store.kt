@@ -157,15 +157,20 @@ internal object Store {
         }
     }
 
+    var accountRevision by mutableIntStateOf(0)
+        private set
+
     fun saveDav(url: String, user: String, pass: String) {
         Dav(url,user,pass)
         if (url!=pref("url") || user!=pref("user")) baseline.delete()
         prefs.edit().putString("url",url).putString("user",user).putString("pass",pass).apply()
+        accountRevision++
         status=text("已保存","Saved")
     }
     fun forget() {
         prefs.edit().remove("url").remove("user").remove("pass").apply()
         baseline.delete()
+        accountRevision++
         status=text("已清除","Cleared")
     }
     fun sync(action: String) = task {

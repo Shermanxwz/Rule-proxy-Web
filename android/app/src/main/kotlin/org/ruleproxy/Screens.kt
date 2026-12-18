@@ -78,7 +78,9 @@ internal fun DAV() {
     var user by remember { mutableStateOf(Store.pref("user")) }
     var pass by remember { mutableStateOf(Store.pref("pass")) }
     var confirm by remember { mutableStateOf("") }
-    val saved=Store.pref("url").isNotEmpty() && url==Store.pref("url") && user==Store.pref("user") && pass==Store.pref("pass")
+    val saved=remember(url,user,pass,Store.accountRevision) {
+        url.isNotEmpty() && url.trim()==Store.pref("url") && user==Store.pref("user") && pass==Store.pref("pass")
+    }
     Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=gap) {
         Panel {
             Text(text("私有 HTTPS 目录 · 配置含明文节点凭据","Private HTTPS folder · includes plaintext proxy secrets"),

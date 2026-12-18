@@ -3,6 +3,16 @@ set -euo pipefail
 dest=app/build/generated/runtime
 mkdir -p "$dest/assets"
 cp LICENSE NOTICE.md "$dest/assets/"
+hev=hevtun/src/main/jni/hev-socks5-tunnel
+for part in "$hev" "$hev/src/core" "$hev"/third-part/{hev-task-system,yaml,lwip}; do
+  for license in "$part"/{LICENSE,LICENSE.txt,LICENSE.md,COPYING,COPYING.txt}; do
+    if [[ -f "$license" ]]; then
+      printf '\n## %s\n\n' "$(basename "$part")" >> "$dest/assets/NOTICE.md"
+      cat "$license" >> "$dest/assets/NOTICE.md"
+      break
+    fi
+  done
+done
 fetch_core() {
   local abi="$1" arch="$2" sha="$3" file="$dest/$1.gz"
   mkdir -p "$dest/jni/$abi"

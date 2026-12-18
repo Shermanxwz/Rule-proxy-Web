@@ -156,7 +156,7 @@ def press(node):
 
 
 def tap(label,index=0):
-    print("tap",label)
+    print("tap",label,index)
     press(find(label,index))
 
 
@@ -201,6 +201,7 @@ def accept(m):
     enter(2,"fixture")
     tap("保存设置")
     find("已保存")
+    find("清除")
     for name in ("同步当前节点","同步 DNS"):
         node=find(name)
         y1,y2=list(map(int,re.findall(r'\d+',node["bounds"])))[1::2]
@@ -209,7 +210,8 @@ def accept(m):
     tap("确认")
     find("已验证 · pull")
     screenshot("03-sync")
-    adb("shell","input","swipe",600,1970,600,580,350)
+    if "恢复选中应用" not in snap.get("ui",[]):
+        adb("shell","input","swipe",600,1970,600,580,350)
     tap("备份选中应用")
     tap("确认")
     find("已验证 · backup")
@@ -307,6 +309,7 @@ def main():
         except BaseException:
             screenshot("failure")
             print("UI",snap.get("ui"),"DAV",events,"live errors",errors)
+            subprocess.run(["adb","shell","run-as",PKG,"tail","-n","20","files/error.log"],timeout=5)
             raise
         finally:
             stop.set()
