@@ -170,14 +170,11 @@ internal fun Profile.runtime(p: Ports, policy: Policy): Fields {
             val inbound = if (policy.mode == Mode.VPN) "IN-TYPE,SOCKS5" else "IN-NAME,RPTransparent"
             for (protocol in listOf("TCP","UDP")) add("AND,(($inbound),(NETWORK,$protocol),(DST-PORT,53)),$DNS")
         }
-        // In Root modes, Android 13+ DnsResolver defaults to OPPORTUNISTIC Private DNS and
-        // upgrades DHCP DNS servers (e.g. 223.5.5.5 or 8.8.8.8) to DoT (:853) or DoH3 (UDP :443),
-        // bypassing port-53 DNS hijacking. Rejecting opportunistic DoT/DoH3 from system resolver
-        // UIDs forces immediate fallback to port 53 while preserving Strict Private DNS ("hostname").
+        // Defence-in-depth for Root modes: reject stray opportunistic DoT (:853) without
+        // NETLINK_SOCK_DIAG UID lookups (which fail on unconnected dual-stack resolver sockets)
+        // while preserving explicit Strict Private DNS ("hostname").
         if (policy.mode != Mode.VPN && !policy.strictPrivateDns && dns["enable"] != false) {
-            val resolverUids = "OR,((UID,0),(UID,$AID_DNS),(UID,$AID_DNS_TETHER))"
-            add("AND,(($resolverUids),(DST-PORT,853)),REJECT")
-            add("AND,(($resolverUids),(NETWORK,UDP),(DST-PORT,443)),REJECT")
+            add("DST-PORT,853,REJECT")
         }
         for (rule in rules) {
             val fields = rule.split(',').map { it.trim() }.toMutableList()

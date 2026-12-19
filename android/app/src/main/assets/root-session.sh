@@ -7,6 +7,7 @@ dir=$1
 libs=$2
 home=$3
 daemon="$dir/asteriskd"
+pdns_file="$dir/private_dns.orig"
 [ "$(id -u)" = 0 ] || exit 1
 echo RP_AUTH
 IFS= read -r request && [ "$request" = start ] || exit 1
@@ -16,6 +17,32 @@ flush_dns() {
         service call dnsresolver 11 i32 "$net" >/dev/null 2>&1 || true
         ndc resolver clearnetdns "$net" >/dev/null 2>&1 || true
     done
+}
+
+# Android 13+ DnsResolver defaults to OPPORTUNISTIC Private DNS (DoH3/DoT),
+# bypassing port-53 DNS hijacking on public resolvers. Temporarily switch
+# opportunistic mode to off while preserving explicit Strict ("hostname") DNS.
+disable_opportunistic_dns() {
+    cur=$(settings get global private_dns_mode 2>/dev/null || true)
+    case "$cur" in
+        hostname|off) ;;
+        *)
+            [ -f "$pdns_file" ] || printf '%s\n' "$cur" > "$pdns_file"
+            settings put global private_dns_mode off >/dev/null 2>&1 || true
+            ;;
+    esac
+}
+
+restore_opportunistic_dns() {
+    [ -f "$pdns_file" ] || return 0
+    orig=$(cat "$pdns_file" 2>/dev/null || true)
+    rm -f "$pdns_file"
+    [ "$(settings get global private_dns_mode 2>/dev/null || true)" = off ] || return 0
+    if [ -z "$orig" ] || [ "$orig" = null ]; then
+        settings delete global private_dns_mode >/dev/null 2>&1 || true
+    else
+        settings put global private_dns_mode "$orig" >/dev/null 2>&1 || true
+    fi
 }
 
 # AsteriskMETA and RuleProxy share the abstract control socket. Never address a
@@ -84,6 +111,7 @@ for tick in $(seq 1 110); do
     if same_owner "$pid"; then
         case "$snapshot" in
             *'"phase":"running"'*)
+                disable_opportunistic_dns
                 flush_dns
                 # Wait for either the parent's flush/stop/EOF or the supervisor,
                 # even with the display asleep and statistics disabled.
@@ -122,6 +150,7 @@ if [ -z "$listener" ]; then
     wait "$pid"
     result=$?
 fi
+restore_opportunistic_dns
 if [ ! -e "/proc/$pid/exe" ] && ! socket_busy; then
     rm -f config.yaml daemon.json
     if [ "$4" != TUN ] || tun_free "$5" "$6"; then

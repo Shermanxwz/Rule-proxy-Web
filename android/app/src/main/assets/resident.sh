@@ -9,6 +9,7 @@ export PATH
 pkg=__PACKAGE__
 case "$pkg" in org.ruleproxy.android|org.ruleproxy.android.debug) ;; *) exit 1 ;; esac
 base="/data/adb/$pkg.resident"
+pdns_file="$base/private_dns.orig"
 entry="/data/adb/service.d/$pkg.sh"
 flag="/data/user_de/0/$pkg/no_backup/root-generation"
 permit="/data/user_de/0/$pkg/no_backup/root-enabled"
@@ -21,6 +22,29 @@ flush_dns() {
         service call dnsresolver 11 i32 "$net" >/dev/null 2>&1 || true
         ndc resolver clearnetdns "$net" >/dev/null 2>&1 || true
     done
+}
+
+disable_opportunistic_dns() {
+    cur=$(settings get global private_dns_mode 2>/dev/null || true)
+    case "$cur" in
+        hostname|off) ;;
+        *)
+            [ -f "$pdns_file" ] || printf '%s\n' "$cur" > "$pdns_file"
+            settings put global private_dns_mode off >/dev/null 2>&1 || true
+            ;;
+    esac
+}
+
+restore_opportunistic_dns() {
+    [ -f "$pdns_file" ] || return 0
+    orig=$(cat "$pdns_file" 2>/dev/null || true)
+    rm -f "$pdns_file"
+    [ "$(settings get global private_dns_mode 2>/dev/null || true)" = off ] || return 0
+    if [ -z "$orig" ] || [ "$orig" = null ]; then
+        settings delete global private_dns_mode >/dev/null 2>&1 || true
+    else
+        settings put global private_dns_mode "$orig" >/dev/null 2>&1 || true
+    fi
 }
 
 fail() { echo "$1"; exit 1; }
@@ -115,7 +139,14 @@ watch_session() {
     command -v inotifyd >/dev/null || reject RP_FILES
     inotifyd "$base/manager.sh" "$permit:DM" </dev/null 9>&- &
     observer=$!
-    trap 'if [ "$(readlink "/proc/$observer/exe" 2>/dev/null)" = "$(readlink -f /system/bin/inotifyd)" ]; then kill -TERM "$observer" 2>/dev/null; fi' EXIT
+    cleanup_watch() {
+        if [ "$(readlink "/proc/$observer/exe" 2>/dev/null)" = "$(readlink -f /system/bin/inotifyd)" ]; then
+            kill -TERM "$observer" 2>/dev/null
+        fi
+        restore_opportunistic_dns
+        flush_dns
+    }
+    trap cleanup_watch EXIT
     backoff=1
     while allowed; do
         generation=$id
@@ -134,6 +165,7 @@ watch_session() {
         for n in $(seq 1 125); do
             [ -e "/proc/$child/exe" ] || break
             if running && [ "$pid" = "$child" ]; then
+                disable_opportunistic_dns
                 flush_dns
                 ready=yes
                 break
@@ -233,6 +265,7 @@ shutdown_session() {
     if read_slot active && [ "$(cat "$base/$id/mode")" = TUN ] && ! tun_free; then
         fail RP_UNCONFIRMED
     fi
+    restore_opportunistic_dns
     flush_dns
     rm -f "$base/failure"
     echo RP_STOPPED

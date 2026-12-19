@@ -378,11 +378,11 @@ def recent_task():
 def swipe_away():
     assert recent_task(),"No task to swipe"
     adb("shell","input","keyevent","KEYCODE_APP_SWITCH")
-    time.sleep(2)
+    time.sleep(2.5)
     screenshot("14-recents")
-    for _ in range(2):
-        adb("shell","input","swipe",540,1450,540,75,230)
-        time.sleep(1.5)
+    for y1, y2, duration in ((1820, 40, 110), (1820, 40, 170), (1650, 50, 230), (1880, 20, 340)):
+        adb("shell","input","swipe",540,y1,540,y2,duration)
+        time.sleep(1.8)
         if not recent_task():
             break
     assert not recent_task(),"RuleProxy still in recents"

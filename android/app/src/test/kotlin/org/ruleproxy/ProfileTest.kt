@@ -65,10 +65,10 @@ class ProfileTest {
             compiledDetour["nameserver"]
         )
         val opportunisticRules = (compiledDetourRuntime.getValue("rules") as List<*>).filterIsInstance<String>()
-        assertTrue(opportunisticRules.any { "DST-PORT,853)),REJECT" in it })
-        assertTrue(opportunisticRules.any { "(NETWORK,UDP),(DST-PORT,443)),REJECT" in it })
+        assertTrue(opportunisticRules.contains("DST-PORT,853,REJECT"))
+        assertFalse(opportunisticRules.any { "UID," in it })
         val strictRules = (detoured.runtime(Ports(), globalPolicy.copy(strictPrivateDns=true)).getValue("rules") as List<*>).filterIsInstance<String>()
-        assertFalse(strictRules.any { "DST-PORT,853)),REJECT" in it })
+        assertFalse(strictRules.contains("DST-PORT,853,REJECT"))
 
         assertTrue(rootFailure("RP_SPAWN","invalid runtime configuration").zh.contains("校验"))
         System.getProperty("ruleproxy.ciInputs")?.let { output ->
