@@ -165,7 +165,10 @@ internal object Store {
         }
         val sharing = if (mode == Mode.TUN) NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
             .map { it.name }.filter { n -> prefixes.any { n.startsWith(it) } } else prefixes.map { "$it+" }
-        return Policy(mode,"ipv6" in options,"prefer" in options,selected,uids,Process.myUid(),sharing)
+        val strictPrivateDns = runCatching {
+            android.provider.Settings.Global.getString(app.contentResolver,"private_dns_mode")
+        }.getOrNull().equals("hostname",ignoreCase=true)
+        return Policy(mode,"ipv6" in options,"prefer" in options,selected,uids,Process.myUid(),sharing,strictPrivateDns)
     }
 
     private fun install(data: Profile, id: String, name: String, subscription: String="") {

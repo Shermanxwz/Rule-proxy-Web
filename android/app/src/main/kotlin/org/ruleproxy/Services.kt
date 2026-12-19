@@ -201,8 +201,44 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
     private fun trackNetwork() {
         val links=UplinkState<Network>()
         val main=Handler(Looper.getMainLooper())
+        val readyPhysical=linkedMapOf<Network,NetworkCapabilities>()
+        fun changed() {
+            if (Store.stopping) return
+            uplink.value=links.current
+            Store.clear()
+            reporter.invalidate()
+            if (vpn!=null) {
+                Store.waiting=links.current==null
+                if (descriptor!=null) updateUnderlying()
+            }
+            if (links.generation>1) {
+                val core=Store.core
+                val root=daemon
+                if (core!=null || root!=null) {
+                    flush?.cancel()
+                    flush=Store.scope.launch(Dispatchers.IO) {
+                        root?.flushDns()
+                        val reset=core?.resetUplink()==true
+                        if (BuildConfig.DEBUG) android.util.Log.i("RuleProxy","Network reset ok=$reset")
+                    }
+                }
+            }
+            notification()
+            pulse.trySend(Unit)
+            reporter.publish()
+        }
         val callback=object : ConnectivityManager.NetworkCallback() {
             private var candidate: Network?=null
+            fun promoteFallback() {
+                if (changes!==this || links.current!=null) return
+                val active=connectivity.activeNetwork
+                val chosen=if (active!=null && active in readyPhysical) active to readyPhysical.getValue(active)
+                    else readyPhysical.entries.firstOrNull()?.toPair()
+                if (chosen!=null) {
+                    candidate=chosen.first
+                    onCapabilitiesChanged(chosen.first,chosen.second)
+                }
+            }
             override fun onAvailable(network: Network) {
                 // Android 8+ immediately follows this with capabilities. Do
                 // not synchronously query connectivity inside onAvailable.
@@ -210,54 +246,53 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
                 if (BuildConfig.DEBUG) android.util.Log.i("RuleProxy","Default available=$network")
             }
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                if (candidate!=network) return
-                val direct=caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                    !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
-                if (if (direct) links.available(network) else links.lost(network)) changed()
+                if (changes!==this) return
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                    if (candidate==network) candidate=links.current
+                    if (links.lost(network)) changed()
+                    return
+                }
+                if (candidate!=network && links.current!=network) return
+                val direct=caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                if (direct) candidate=network
+                val updated=if (direct) links.available(network) else links.lost(network)
+                if (updated) changed()
+                if (!direct && links.current==null) main.post { promoteFallback() }
             }
             override fun onLost(network: Network) {
+                if (changes!==this) return
                 if (BuildConfig.DEBUG) android.util.Log.i("RuleProxy","Uplink lost=$network current=${links.current}")
+                readyPhysical.remove(network)
                 if (network==candidate) candidate=null
                 if (links.lost(network)) changed()
-            }
-            private fun changed() {
-                if (changes!==this || Store.stopping) return
-                uplink.value=links.current
-                Store.clear()
-                reporter.invalidate()
-                if (vpn!=null) {
-                    Store.waiting=links.current==null
-                    if (descriptor!=null) updateUnderlying()
-                    if (links.generation>1) Store.core?.let { core ->
-                        flush?.cancel()
-                        flush=Store.scope.launch(Dispatchers.IO) {
-                            val reset=core.resetUplink()
-                            if (BuildConfig.DEBUG) android.util.Log.i("RuleProxy","Network reset ok=$reset")
-                        }
-                    }
-                    notification()
-                }
-                pulse.trySend(Unit)
-                reporter.publish()
+                if (links.current==null) main.post { promoteFallback() }
             }
         }
         changes=callback
         connectivity.registerDefaultNetworkCallback(callback,main)
-        if (vpn==null) return
-        // The system default may change to a VPN before the old radio goes
-        // away. A default callback alone can then miss that physical loss.
+        // Track non-VPN internet networks across both VPN and Root modes so a
+        // Wi-Fi <-> cellular handover flushes stale sockets/DNS and never stalls
+        // when the fallback radio was already connected before the old radio dropped.
         val transport=object : ConnectivityManager.NetworkCallback() {
             override fun onLost(network: Network) {
-                if (physical===this && links.current==network) callback.onLost(network)
+                if (physical!==this) return
+                readyPhysical.remove(network)
+                if (links.current==network) callback.onLost(network)
             }
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                if (physical!==this || links.current!=null) return
+                if (physical!==this) return
+                if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                    readyPhysical[network]=caps
+                } else {
+                    readyPhysical.remove(network)
+                }
+                if (links.current!=null) return
                 main.post {
-                    // Never choose a secondary network solely because it is
-                    // available. Only Android's current default is eligible.
-                    if (physical===this && links.current==null && connectivity.activeNetwork==network) {
-                        callback.onAvailable(network)
-                        callback.onCapabilitiesChanged(network,caps)
+                    if (physical===this && links.current==null) {
+                        if (connectivity.activeNetwork==network || network in readyPhysical) {
+                            callback.promoteFallback()
+                        }
                     }
                 }
             }

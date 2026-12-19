@@ -2,6 +2,7 @@
 package org.ruleproxy
 
 import android.net.ConnectivityManager
+import android.net.Network
 import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -286,6 +287,7 @@ internal object Resident {
         var time=0L
         var nextSave=0L
         val connectivity=Store.app.getSystemService(ConnectivityManager::class.java)
+        var lastNetwork: Network?=connectivity.activeNetwork
         var stream: okhttp3.Call?=null
         var failed=0
         fun save() {
@@ -297,6 +299,11 @@ internal object Resident {
                 val visible=EngineLink.visible
                 if (visible && stream==null) stream=core.watchMemory()
                 if (!visible) { stream?.cancel(); stream=null }
+                val activeNetwork=connectivity.activeNetwork
+                if (activeNetwork!=null && lastNetwork!=null && activeNetwork!=lastNetwork) {
+                    runCatching { core.resetUplink() }
+                }
+                if (activeNetwork!=null) lastNetwork=activeNetwork
                 val data=runCatching { core.info("connections") }.getOrNull()
                 if (data==null) {
                     if (++failed>=2) return
@@ -313,7 +320,7 @@ internal object Resident {
                 val rx=if (down>=lastDown) down-lastDown else down
                 val tx=if (up>=lastUp) up-lastUp else up
                 total+=rx+tx
-                val addresses=connectivity.getLinkProperties(connectivity.activeNetwork)?.linkAddresses.orEmpty()
+                val addresses=connectivity.getLinkProperties(activeNetwork)?.linkAddresses.orEmpty()
                     .map { it.address }.filterNot { it.isLinkLocalAddress }
                 val stats=Stats(if (time==0L) 0 else rx*1000/elapsed,if (time==0L) 0 else tx*1000/elapsed,
                     data.optJSONArray("connections")?.length() ?: 0,total,core.memoryBytes,

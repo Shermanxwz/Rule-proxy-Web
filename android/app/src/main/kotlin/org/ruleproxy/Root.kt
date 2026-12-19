@@ -33,7 +33,9 @@ internal fun fakeDnsPool(value: Any?): String {
 internal fun daemonConfig(dir: String, policy: Policy, ports: Ports, dns: Map<*,*>): JSONObject {
     require(policy.mode != Mode.VPN)
     val tproxy = policy.mode == Mode.TPROXY
-    val fake = tproxy && dns["enable"]!=false && dns["enhanced-mode"]=="fake-ip"
+    val whitelist = tproxy && policy.apps != null
+    val fake = tproxy && !whitelist && dns["enable"]!=false &&
+        (dns["enhanced-mode"] as? String).equals("fake-ip", ignoreCase = true)
     val rule = mapOf("enabled" to false,"ssids" to emptyList<String>(),"bssids" to emptyList<String>())
     val control = mapOf("enabled" to false,
         "schedule" to mapOf("enabled" to false,"startCron" to "","stopCron" to ""),
@@ -41,9 +43,13 @@ internal fun daemonConfig(dir: String, policy: Policy, ports: Ports, dns: Map<*,
             "disconnectStart" to rule,"disconnectStop" to rule),
         "keyguard" to mapOf("enabled" to false,"lockStart" to false,"lockStop" to false,
             "unlockStart" to false,"unlockStop" to false))
-    val whitelist = tproxy && policy.apps != null
+    // asteriskd appends UIDs 0 and 1052 (AID_DNS_TETHER) internally in whitelist mode;
+    // include 1051 (AID_DNS) so netd/DnsResolver queries (including DoT 853) never bypass TPROXY.
+    val uids = if (whitelist) {
+        (policy.uids + AID_DNS - setOf(0, AID_DNS_TETHER, policy.self)).distinct().sorted()
+    } else emptyList()
     val appPolicy = mapOf("mode" to if (whitelist) "whitelist" else "global",
-        "uids" to if (whitelist) policy.uids else emptyList(),
+        "uids" to uids,
         "bypassUids" to if (tproxy) listOf(policy.self) else emptyList(),
         "directCidrPathV4" to JSONObject.NULL,"directCidrPathV6" to JSONObject.NULL)
     val network = mapOf("enableIpv6" to policy.ipv6,"disableSystemIpv6" to false,
@@ -91,10 +97,11 @@ internal fun rootFailure(stage: String, log: String = ""): UserError = when {
     else -> UserError("未找到可用的 su，请检查 Root 环境或使用 VPN Service", "No usable su. Check root setup or choose VPN Service.",stage)
 }
 
-// No second su request on rejection, shutdown or failure. Only a fixed start/stop
+// No second su request on rejection, shutdown or failure. Only a fixed start/flush/stop
 // handshake crosses stdin. Database fields and YAML never enter shell commands.
 internal class RootSession(private val app: RootService) {
     private val dir = "/data/adb/${app.packageName}"
+    private val stdinLock = Any()
     private var process: Process? = null
     val supervisorShell get() = process
     private var reader: Thread? = null
@@ -109,7 +116,7 @@ internal class RootSession(private val app: RootService) {
                 when (val line = input.readLine() ?: break) {
                     "RP_AUTH", "RP_FILES", "RP_BUSY", "RP_CONFLICT", "RP_READY" -> stage = line
                     "RP_SPAWN" -> { launched = true; stage = line }
-                    "RP_CHILD_EXIT" -> runCatching { p.outputStream.close() }
+                    "RP_CHILD_EXIT" -> synchronized(stdinLock) { runCatching { p.outputStream.close() } }
                     "RP_EXIT" -> exited = true
                     "RP_LOG" -> { log = input.readText().takeLast(16000); break }
                 }
@@ -139,7 +146,18 @@ internal class RootSession(private val app: RootService) {
             if (android.os.SystemClock.elapsedRealtime() >= deadline) throw rootFailure("timeout")
             kotlinx.coroutines.delay(80)
         }
-        p.outputStream.apply { write("start\n".toByteArray()); flush() }
+        synchronized(stdinLock) {
+            p.outputStream.apply { write("start\n".toByteArray()); flush() }
+        }
+    }
+
+    fun flushDns(): Boolean = synchronized(stdinLock) {
+        val p = process ?: return false
+        if (!p.isAlive || exited || stage != "RP_READY") return false
+        runCatching {
+            p.outputStream.apply { write("flush\n".toByteArray()); flush() }
+            true
+        }.getOrDefault(false)
     }
 
     fun ensureAlive() {
@@ -158,7 +176,7 @@ internal class RootSession(private val app: RootService) {
 
     fun stop() {
         val p = process ?: return
-        runCatching { p.outputStream.close() }
+        synchronized(stdinLock) { runCatching { p.outputStream.close() } }
         if (!p.waitFor(if (launched) 32L else 5L,TimeUnit.SECONDS) && !launched) p.destroy()
         reader?.join(1000)
         if (launched) {

@@ -88,13 +88,18 @@ class SyncDiagnosticsTest {
                     .getJSONObject("network").getJSONObject("appPolicy")
                 if (mode==Mode.TPROXY) {
                     assertEquals(if(policy.apps==null) "global" else "whitelist",appPolicy.getString("mode"))
-                    assertEquals(policy.uids.size,appPolicy.getJSONArray("uids").length())
+                    val uids=appPolicy.getJSONArray("uids")
+                    val expectedUids=if (policy.apps==null) emptyList() else listOf(AID_DNS,10010)
+                    assertEquals(expectedUids,List(uids.length()) { uids.getInt(it) })
                     assertEquals(selected.self,appPolicy.getJSONArray("bypassUids").getInt(0))
                 } else {
                     val tun=runtime.getValue("tun") as Map<*,*>
                     assertEquals(TUN_RULE_PRIORITY,tun["iproute2-rule-index"])
                     assertEquals(TUN_ROUTE_TABLE,tun["iproute2-table-index"])
                     assertEquals(policy.apps!=null,tun.containsKey("include-uid"))
+                    if (policy.apps!=null) {
+                        assertEquals(listOf(0,AID_DNS,AID_DNS_TETHER,10010),tun["include-uid"])
+                    }
                     assertEquals(listOf(policy.self),tun["exclude-uid"])
                 }
             }

@@ -16,6 +16,13 @@ owner="RuleProxy independent root v1 $pkg"
 [ "$(id -u)" = 0 ] || exit 1
 action=${1:-status}
 
+flush_dns() {
+    for net in $(dumpsys dnsresolver 2>/dev/null | awk '/^[[:space:]]*NetId:[[:space:]]*[0-9]+/{print $2}'); do
+        service call dnsresolver 11 i32 "$net" >/dev/null 2>&1 || true
+        ndc resolver clearnetdns "$net" >/dev/null 2>&1 || true
+    done
+}
+
 fail() { echo "$1"; exit 1; }
 safe_slot() {
     case "$1" in *[!a-f0-9]*|'') return 1 ;; esac
@@ -126,7 +133,11 @@ watch_session() {
         ready=no
         for n in $(seq 1 125); do
             [ -e "/proc/$child/exe" ] || break
-            if running && [ "$pid" = "$child" ]; then ready=yes; break; fi
+            if running && [ "$pid" = "$child" ]; then
+                flush_dns
+                ready=yes
+                break
+            fi
             [ ! -f "$base/stopped" ] || break
             sleep .2
         done
@@ -138,6 +149,7 @@ watch_session() {
         since=$(date +%s)
         wait "$child"
         rm -f "$base/pid"
+        flush_dns
         [ ! -e "$base/stopped" ] || exit 0
         [ "$ready" = yes ] || reject RP_SPAWN
         [ $(( $(date +%s) - since )) -lt 60 ] || backoff=1
@@ -221,6 +233,7 @@ shutdown_session() {
     if read_slot active && [ "$(cat "$base/$id/mode")" = TUN ] && ! tun_free; then
         fail RP_UNCONFIRMED
     fi
+    flush_dns
     rm -f "$base/failure"
     echo RP_STOPPED
 }

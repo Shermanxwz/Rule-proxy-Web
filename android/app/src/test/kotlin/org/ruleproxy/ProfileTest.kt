@@ -9,27 +9,72 @@ class ProfileTest {
     private val fixture = javaClass.getResourceAsStream("/ruleproxy.json")!!.bufferedReader().readText()
     private val base = Profile.decode(fixture)
 
-    @Test fun rootNormalizesOnlyTheDaemonPool() {
+    @Test fun rootNormalizesDaemonPoolAndDowngradesPerAppFakeIp() {
         assertEquals("198.18.0.0/16", fakeDnsPool(null))
         assertEquals("198.18.0.0/16", fakeDnsPool("198.18.0.1/16"))
         assertEquals("198.18.16.0/20", fakeDnsPool("198.18.31.254/20"))
         assertEquals("198.18.1.252/30", fakeDnsPool("198.18.1.253/30"))
         for (bad in listOf("198.18.0.1/0","198.18.0.1/31","bad/8","999.1.1.1/24","::1/64","198.18.0.1"))
             assertThrows(UserError::class.java) { fakeDnsPool(bad) }
-        val dns = mapOf("enable" to true, "enhanced-mode" to "fake-ip", "fake-ip-range" to "198.19.0.1/16")
+        val dns = mapOf(
+            "enable" to true,
+            "enhanced-mode" to "fake-ip",
+            "fake-ip-range" to "198.19.0.1/16",
+            "nameserver" to listOf("223.5.5.5", "119.29.29.29")
+        )
         val profile = base.copy(source=base.source + ("dns" to dns))
         val ports = Ports()
-        val policy = Policy(Mode.TPROXY,true,false,setOf("com.android.shell"),listOf(2000),10321,emptyList())
-        val runtime = profile.runtime(ports,policy)
-        val root = daemonConfig("/data/local/tmp/rp-accept/active",policy,ports,runtime.getValue("dns") as Map<*,*>)
-        assertEquals("198.19.0.0/16",root.getJSONObject("network").getString("fakeDnsIpv4Pool"))
+        // Global Root TPROXY retains fake-ip and publishes canonical CIDR to asteriskd.
+        val globalPolicy = Policy(Mode.TPROXY,true,false,null,emptyList(),10321,emptyList())
+        val globalRuntime = profile.runtime(ports,globalPolicy)
+        val globalDns = globalRuntime.getValue("dns") as Map<*,*>
+        val globalRoot = daemonConfig("/data/local/tmp/rp-accept/active",globalPolicy,ports,globalDns)
+        assertEquals("fake-ip",globalDns["enhanced-mode"])
+        assertEquals("198.19.0.1/16",globalDns["fake-ip-range"])
+        assertEquals(true,globalDns["respect-rules"])
+        assertEquals("198.19.0.0/16",globalRoot.getJSONObject("network").getString("fakeDnsIpv4Pool"))
+        assertTrue(globalRoot.getJSONObject("network").getBoolean("enableFakeDns"))
         assertEquals(dns,profile.source["dns"])
-        assertEquals(dns,runtime["dns"])
+
+        // Per-app Root (TPROXY and TUN) downgrades fake-ip to redir-host with proxied DoH so
+        // shared netd cache never blackholes unselected apps or Android NetworkMonitor.
+        for (mode in listOf(Mode.TPROXY, Mode.TUN)) {
+            val perApp = Policy(mode,true,false,setOf("com.android.shell"),listOf(2000),10321,emptyList())
+            val perAppRuntime = profile.runtime(Ports(),perApp)
+            val perAppDns = perAppRuntime.getValue("dns") as Map<*,*>
+            val perAppRoot = daemonConfig("/data/local/tmp/rp-accept/active",perApp,ports,perAppDns)
+            assertEquals("redir-host",perAppDns["enhanced-mode"])
+            assertFalse(perAppDns.containsKey("fake-ip-range"))
+            val ns = (perAppDns["nameserver"] as List<*>).filterIsInstance<String>()
+            assertTrue(ns.isNotEmpty() && ns.all { it.endsWith("#$SELECT") })
+            assertFalse(perAppRoot.getJSONObject("network").getBoolean("enableFakeDns"))
+            assertTrue(perAppRoot.getJSONObject("network").isNull("fakeDnsIpv4Pool"))
+        }
+        assertEquals(dns,profile.source["dns"])
+
+        // Stale proxy-group detours in user DNS are rewritten to RuleProxySelected while DIRECT is kept.
+        val detoured = base.copy(source=base.source + ("dns" to mapOf(
+            "enable" to true,
+            "enhanced-mode" to "redir-host",
+            "nameserver" to listOf("https://1.1.1.1/dns-query#Route&h3=true", "https://223.5.5.5/dns-query#DIRECT")
+        )))
+        val compiledDetourRuntime = detoured.runtime(Ports(), globalPolicy)
+        val compiledDetour = compiledDetourRuntime.getValue("dns") as Map<*,*>
+        assertEquals(
+            listOf("https://1.1.1.1/dns-query#$SELECT&h3=true", "https://223.5.5.5/dns-query#DIRECT"),
+            compiledDetour["nameserver"]
+        )
+        val opportunisticRules = (compiledDetourRuntime.getValue("rules") as List<*>).filterIsInstance<String>()
+        assertTrue(opportunisticRules.any { "DST-PORT,853)),REJECT" in it })
+        assertTrue(opportunisticRules.any { "(NETWORK,UDP),(DST-PORT,443)),REJECT" in it })
+        val strictRules = (detoured.runtime(Ports(), globalPolicy.copy(strictPrivateDns=true)).getValue("rules") as List<*>).filterIsInstance<String>()
+        assertFalse(strictRules.any { "DST-PORT,853)),REJECT" in it })
+
         assertTrue(rootFailure("RP_SPAWN","invalid runtime configuration").zh.contains("校验"))
         System.getProperty("ruleproxy.ciInputs")?.let { output ->
             val dir = java.io.File(output).apply { mkdirs() }
-            java.io.File(dir,"FAKE.json").writeText(JSONObject(runtime).toString().yamlText())
-            java.io.File(dir,"FAKE.root.json").writeText(root.toString())
+            java.io.File(dir,"FAKE.json").writeText(JSONObject(globalRuntime).toString().yamlText())
+            java.io.File(dir,"FAKE.root.json").writeText(globalRoot.toString())
         }
     }
 
@@ -169,6 +214,8 @@ class SyncTest {
         val t=network(Mode.TPROXY)
         assertTrue(t.getJSONArray("bypassPrivateCidrs").strings().containsAll(listOf("10.0.0.0/8","fc00::/7")))
         assertEquals("whitelist",t.getJSONObject("appPolicy").getString("mode"))
+        val tproxyUids=t.getJSONObject("appPolicy").getJSONArray("uids")
+        assertEquals(listOf(AID_DNS,12001),List(tproxyUids.length()) { tproxyUids.getInt(it) })
         assertEquals("global",network(Mode.TUN).getJSONObject("appPolicy").getString("mode"))
         assertThrows(IllegalArgumentException::class.java) { network(Mode.VPN) }
         assertTrue(bridgeConfig(p,true).contains(p.bridge))

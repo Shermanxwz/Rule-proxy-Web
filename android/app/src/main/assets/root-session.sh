@@ -11,6 +11,13 @@ daemon="$dir/asteriskd"
 echo RP_AUTH
 IFS= read -r request && [ "$request" = start ] || exit 1
 
+flush_dns() {
+    for net in $(dumpsys dnsresolver 2>/dev/null | awk '/^[[:space:]]*NetId:[[:space:]]*[0-9]+/{print $2}'); do
+        service call dnsresolver 11 i32 "$net" >/dev/null 2>&1 || true
+        ndc resolver clearnetdns "$net" >/dev/null 2>&1 || true
+    done
+}
+
 # AsteriskMETA and RuleProxy share the abstract control socket. Never address a
 # supervisor until both its executable and the PID in its snapshot match.
 same_owner() {
@@ -77,11 +84,15 @@ for tick in $(seq 1 110); do
     if same_owner "$pid"; then
         case "$snapshot" in
             *'"phase":"running"'*)
-                # Wait for either the parent's stop/EOF or the supervisor,
+                flush_dns
+                # Wait for either the parent's flush/stop/EOF or the supervisor,
                 # even with the display asleep and statistics disabled.
                 exec 3<&0
                 (
-                    IFS= read -r request <&3
+                    while IFS= read -r request <&3; do
+                        [ "$request" = flush ] || break
+                        flush_dns
+                    done
                     if same_owner "$pid"; then "$daemon" shutdown >/dev/null 2>&1; fi
                 ) &
                 listener=$!
@@ -113,7 +124,10 @@ if [ -z "$listener" ]; then
 fi
 if [ ! -e "/proc/$pid/exe" ] && ! socket_busy; then
     rm -f config.yaml daemon.json
-    if [ "$4" != TUN ] || tun_free "$5" "$6"; then echo RP_EXIT; fi
+    if [ "$4" != TUN ] || tun_free "$5" "$6"; then
+        flush_dns
+        echo RP_EXIT
+    fi
 fi
 echo RP_LOG
 echo "supervisor exit=$result"
