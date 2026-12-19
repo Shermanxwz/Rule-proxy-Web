@@ -1,10 +1,10 @@
-# RuleProxy Android 0.5.4 与 AsteriskMETA 1.3.5
+# RuleProxy Android 0.5.5 与 AsteriskMETA 1.3.5
 
 本文对照 [AsteriskMETA v1.3.5 的源代码](https://github.com/Asterisk4Magisk/AsteriskMETA/tree/158b2e22ea4fb60cd4f0f6b0ccc4ce21e4ba597b)。如果使用内联 YAML、单一当前节点和应用白名单，三种接管方式都可用。如果配置依赖外部 provider、多策略组分别选路或定时订阅更新，迁移后会失去相应能力。
 
 ## 三个容易混淆的设置
 
-| 设置 | AsteriskMETA 1.3.5 | RuleProxy 0.5.4 |
+| 设置 | AsteriskMETA 1.3.5 | RuleProxy 0.5.5 |
 | --- | --- | --- |
 | 代理引擎 | [默认 VPN Service](https://github.com/Asterisk4Magisk/AsteriskMETA/blob/v1.3.5/app/src/main/kotlin/app/AppState.kt)，另有多种 Root 模式 | [默认 TPROXY ROOT](app/src/main/kotlin/org/ruleproxy/Store.kt)，也可选 TUN ROOT 或 VPN Service。无 Root 时选择 VPN Service 即可 |
 | 接管范围 | 默认全局，也有白名单、黑名单 | [设置 → 接管范围](app/src/main/kotlin/org/ruleproxy/Screens.kt)默认选中应用。切到「全部应用 · 全局」会保留原名单。空名单会提示选择应用，避免意外接管所有应用 |
@@ -16,7 +16,7 @@
 
 ## 后台运行与恢复
 
-| 场景 | AsteriskMETA 1.3.5 | RuleProxy 0.5.4 |
+| 场景 | AsteriskMETA 1.3.5 | RuleProxy 0.5.5 |
 | --- | --- | --- |
 | 划掉最近任务 | [独立 :service 进程](https://github.com/Asterisk4Magisk/AsteriskMETA/blob/v1.3.5/app/src/main/AndroidManifest.xml)，连接后依靠系统 VPN 绑定 | VPN 使用 `:vpn` 进程、前台服务与系统 VPN 绑定。两种 Root 引擎默认使用 `:root` 进程。独立守护模式由 Root 管理器运行，应用仅作控制台。界面只在可见时接收状态，关闭界面不会发出停止命令 |
 | 系统回收进程 | [服务返回 START_NOT_STICKY](https://github.com/Asterisk4Magisk/AsteriskMETA/blob/v1.3.5/app/src/main/kotlin/engine/vpn/AsteriskVpnService.kt)，响应系统始终开启请求 | [三种引擎请求 START_STICKY](app/src/main/kotlin/org/ruleproxy/Services.kt)，只恢复尚未停止且仍获授权的会话。系统决定重建时机。受控 Root 仅在第一次接管成功后允许系统重建，仍需 su 授权 |

@@ -4,13 +4,13 @@
 
 在 Windows 或 Linux 桌面上，用本地网页管理 Mihomo。导入自己的 YAML 配置后，可以只让选中的应用使用代理，也可以切换当前用户的系统代理。两种模式都无需 TUN。安装包不提供节点或订阅。
 
-**[v0.5.4 发布说明](https://github.com/Shermanxwz/Rule-proxy-Web/releases/tag/v0.5.4)** · [最新版本](https://github.com/Shermanxwz/Rule-proxy-Web/releases/latest)
+**[v0.5.5 发布说明](https://github.com/Shermanxwz/Rule-proxy-Web/releases/tag/v0.5.5)** · [最新版本](https://github.com/Shermanxwz/Rule-proxy-Web/releases/latest)
 
 | 平台 | 下载 | 第一次启动 |
 | --- | --- | --- |
-| Windows x64 | [联网安装包](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.4/RuleProxy-Web-0.5.4-windows-x64-online-setup.zip) · [SHA-256](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.4/SHA256SUMS.txt) | 校验并完整解压，运行 `Setup-Windows.cmd`，再运行 `Start-Windows.cmd`。首次安装需要联网下载依赖。 |
-| Linux x86-64 桌面 | [本版源码 ZIP](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.4/RuleProxy-Web-0.5.4-linux-x64.zip) | 解压后在项目目录用当前桌面用户运行 `sh setup-linux.sh` 和 `sh start-linux.sh`。 |
-| Android 8+ · arm64-v8a / x86_64 | [正式签名 APK](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.4/RuleProxy-0.5.4-android.apk) · [SHA-256](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.4/RuleProxy-0.5.4-android.apk.sha256) | 安装后导入 YAML 或 HTTPS 订阅，选择应用。无 Root 设备请选择 VPN Service。 |
+| Windows x64 | [联网安装包](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.5/RuleProxy-Web-0.5.5-windows-x64-online-setup.zip) · [SHA-256](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.5/SHA256SUMS.txt) | 校验并完整解压，运行 `Setup-Windows.cmd`，再运行 `Start-Windows.cmd`。首次安装需要联网下载依赖。 |
+| Linux x86-64 桌面 | [本版源码 ZIP](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.5/RuleProxy-Web-0.5.5-linux-x64.zip) | 解压后在项目目录用当前桌面用户运行 `sh setup-linux.sh` 和 `sh start-linux.sh`。 |
+| Android 8+ · arm64-v8a / x86_64 | [正式签名 APK](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.5/RuleProxy-0.5.5-android.apk) · [SHA-256](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.5/RuleProxy-0.5.5-android.apk.sha256) | 安装后导入 YAML 或 HTTPS 订阅，选择应用。无 Root 设备请选择 VPN Service。 |
 
 ## Android 与私有同步
 

@@ -1,5 +1,13 @@
 # 更新记录
 
+## 0.5.5
+
+- 修复 Android 13+ 在 Root 分应用代理模式下偶发无网、切到全局后才恢复的问题：分应用 Root 会话自动使用 `redir-host` 与经代理的加密 DNS，接管系统 DNS 解析 UID（`AID_DNS` / `AID_DNS_TETHER`），会话期间临时关闭自动私人 DNS（保留显式严格模式）并在停止或退出时自动还原并刷新 DNS 缓存。
+- 重写源配置 DNS `detour` 至当前节点，补全 `default-nameserver` / `proxy-server-nameserver` 与 `respect-rules`，并在启停与网络切换时清理 Root/VPN 失效连接与解析缓存。
+- Fixed intermittent Android 13+ Root per-app proxy outages: per-app Root sessions now use `redir-host` with proxied encrypted DNS, intercept system DNS resolver UIDs (`AID_DNS` / `AID_DNS_TETHER`), temporarily disable opportunistic Private DNS (preserving explicit Strict mode) and restore it on stop/exit while flushing system DNS caches.
+- Rewrote DNS `detour` rules to the active node, populated `default-nameserver`, `proxy-server-nameserver`, and `respect-rules`, and flushed stale connections and DNS caches on Root/VPN uplink handover.
+- 桌面端仅同步版本号和文档。Desktop changes are limited to versioning and documentation.
+
 ## 0.5.4
 
 - Android 设置页精简「界面与体验」分组，保留通知栏统计、外观和语言。WebDAV 从「配置」页进入，RuleProxy 磁贴可在系统控制中心编辑添加。原有同步设置、代理和后台运行逻辑保持不变。
