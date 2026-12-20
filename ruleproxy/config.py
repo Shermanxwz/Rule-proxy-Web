@@ -672,7 +672,7 @@ def compile_config(
     }
     if sub_rules:
         config["sub-rules"] = sub_rules
-    if allow_udp and (capture_mode == "applications" or node_ports):
+    if allow_udp:
         # ProxiFyre sees the IP Windows resolved, even when that answer is
         # unusable. Recover the web hostname from the request before dialing.
         # No TLS interception, system DNS changes, or rewriting named CONNECTs.

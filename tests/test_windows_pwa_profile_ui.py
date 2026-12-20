@@ -274,7 +274,7 @@ assert.equal(session.document.activeElement, session.profile());
     def test_active_cleanup_and_preparation_disable_changes_and_show_close_instruction(self):
         self.run_case(r'''
 for (const platform of ['Windows', 'Linux']) {
-for (const [field, status] of [['active', platform === 'Windows' ? '已启动 · 规则已启用' : '隔离中运行'], ['cleanup_pending', '清理待完成'],
+for (const [field, status] of [['active', platform === 'Windows' ? '运行中' : '隔离中运行'], ['cleanup_pending', '清理待完成'],
                               ['profile_preparing', '检查应用资料…']]) {
   for (const original of [false, true]) {
     const session = await mount(makeState(platform, [pwa({[field]: true, use_original_data: original})]));

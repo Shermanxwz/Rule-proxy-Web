@@ -59,30 +59,22 @@ class Dashboard:
             if flags & 128:
                 return json.loads(message)
 
-    def call(self, method, params=None, *, accept=None):
+    def call(self, method, params=None):
         ident = self.send(method, params or {})
-        prompt = None
         while True:
             event = self.receive()
             if event.get("method") == "Page.javascriptDialogOpening":
-                message = event["params"]["message"]
-                valid = accept is not None and event["params"]["type"] == "confirm" and all(
-                    word in message for word in ("短暂重启", "现有连接", "已退出父进程", "Info"))
-                self.send("Page.handleJavaScriptDialog", {"accept": bool(valid and accept)})
-                if not valid:
-                    raise RuntimeError("Unexpected or incomplete sampling confirmation")
-                prompt = message
+                self.send("Page.handleJavaScriptDialog", {"accept": False})
+                raise RuntimeError("Unexpected prompt during dashboard qualification")
             if event.get("id") == ident:
                 if "error" in event or "exceptionDetails" in event.get("result", {}):
                     error = event.get("error", {})
                     details = event.get("result", {}).get("exceptionDetails", {})
                     reason = error.get("message") or details.get("exception", {}).get("description", "")
                     # Initial navigation may swap out the empty document.
-                    if method == "Runtime.evaluate" and accept is None and "context" in reason.lower():
+                    if method == "Runtime.evaluate" and "context" in reason.lower():
                         raise ValueError("Dashboard navigation in progress")
                     raise RuntimeError("Edge dashboard action failed: " + method + " " + reason.split("\n")[0][:130])
-                if accept is not None and not prompt:
-                    raise RuntimeError("No real Edge confirmation dialog")
                 return event["result"]
 
     def evaluate(self, expression, **kwargs):
@@ -132,88 +124,64 @@ def verify(url, root, check, wait_for, status, config, phase, main, external, ne
             except TimeoutError as exc:
                 raise RuntimeError("Edge UI timeout at " + label) from exc
         expect("edge_document_ready",
-               "document.readyState==='complete' && !!el('#capture-mode') && !!el('#app-guard-toggle')"
-               " && !!el('#advanced-network-settings') && !!el('#dns-proxy-toggle')")
-        expect("edge_live_two_modes_closed",
-               "el('#capture-mode').options.length===2 && el('#capture-mode').textContent.includes('WinINet')"
-               " && el('.route-scope') && !el('.route-scope').open && !el('#advanced-network-settings').open"
-               " && !el('#app-guard-toggle').checked && !el('#dns-proxy-toggle').checked")
-        before = status()["engine_pid"]
-        js("el('#advanced-network-settings > summary').click()")
-        js("el('#route-diagnostics > summary').click()")
-        expect("edge_live_etw_and_four_states",
-               "['ETW 已启动','Info','已走代理','存在直连外联','被阻断','无法确认'].every("
-               "s=>el('#diagnostic-summary').textContent.includes(s)) && !el('#start-sample').disabled")
-        js("el('#start-sample').click()", accept=False)
-        check("edge_decline_keeps_engine", status()["engine_pid"] == before and config()["logLevel"] == "Info")
-        js("el('#start-sample').click()", accept=True)
-        expect("edge_debug_visible",
-               "el('#diagnostic-summary').textContent.includes('Debug') && !el('#cancel-sample').hidden")
-        expect("edge_sampling_disclosure", "el('#advanced-network-summary').textContent.includes('Debug 采样中')")
-        check("edge_debug_service", status()["engine_pid"] != before and config()["logLevel"] == "Debug")
-        phase("edge_sampling_actor", main, "B")
-        expect("edge_cancel_ready", "!el('#cancel-sample').disabled && !el('#cancel-sample').hidden")
-        js("el('#cancel-sample').click()")
-        expect("edge_cancel_info_with_decisions",
-               "el('#diagnostic-summary').textContent.includes('已取消采样') && "
-               "el('#diagnostic-summary').textContent.includes('Info') && el('#diagnostic-events li')!==null")
-        check("edge_live_info_restored", config()["logLevel"] == "Info" and not status()["sample"]["active"])
-        js("el('#route-diagnostics > summary').click()")
-        selector = "el('select[aria-label=\"Orbit 的接管范围\"]')"
-        js(selector + ".closest('details').querySelector('summary').click()")
+               "document.readyState==='complete' && !!el('#capture-mode') && !!el('#ipv6-policy') && !!el('.app-node')")
+        expect("edge_live_two_modes",
+               "el('#capture-mode').querySelectorAll('input').length===2 && "
+               "el('#ipv6-policy').querySelectorAll('input').length===3 && "
+               "!el('#app-guard-toggle') && !el('#advanced-network-settings') && !el('#dns-proxy-toggle')")
+        selector = "el('.route-scope[aria-label^=\"Orbit \"]')"
+        node = "el('.app-node[aria-label^=\"Orbit \"]')"
+        expect("edge_visible_scopes", selector + ".querySelectorAll('input').length===4 && "
+               + selector + ".getBoundingClientRect().width>0 && !" + node + ".disabled")
 
         def scope(value):
             previous = status()
-            js("(() => {const control=" + selector + ";control.value=" + json.dumps(value) +
-               ";control.dispatchEvent(new Event('change',{bubbles:true}));return true})()")
-            expect("edge_scope_control_" + value,
-                   selector + ".value===" + json.dumps(value) + " && !" + selector + ".disabled")
+            radio = selector + ".querySelector('input[value=" + value + "]')"
+            js(radio + ".click()")
+            expect("edge_scope_control_" + value, radio + ".checked && !" + radio + ".disabled")
             current = status()
             check("edge_scope_engine_" + value, current["running"] and previous["engine_pid"] != current["engine_pid"]
                   and previous["generation"] + 1 == current["generation"])
 
         scope("exact")
-        expect("edge_policy_change_clears_decisions",
-               "el('#diagnostic-events li')===null && el('#diagnostic-decisions').hidden"
-               " && el('#diagnostic-summary').textContent.includes('重新检查')")
         phase("edge_exact_outside_child_direct", external, None, parent=main)
         scope("directory")
         phase("edge_directory_updated_helper", newer, "B")
         scope("children")
         phase("edge_children_outside_child", external, "B", parent=main)
-        previous = status()
-        js("(() => {el('#direct-excludes').value='cmd.exe';el('#save-windows-network').click()})()")
-        expect("edge_rejected_shell_control",
-               "el('#network-feedback').textContent.includes('未保存') && el('#direct-excludes').value===''")
-        check("edge_rejected_shell_keeps_service", status()["engine_pid"] == previous["engine_pid"])
 
-        def save_network(enable):
-            desired = "dual" if enable else "auto"
-            exclude = "RdpSync" if enable else ""
+        def pin(label, active):
+            js(node + ".click()")
+            choice = "Array.from(document.querySelectorAll('.picker-option')).find(b=>b.querySelector('.picker-name').textContent===" + json.dumps(label) + ")"
+            expect("edge_pick_" + str(active), "el('#node-picker').open && !!" + choice)
+            js(choice + ".click()")
+            expect("edge_saved_" + str(active), "!el('#node-picker').open && !" + node + ".disabled && "
+                   + node + ".classList.contains('pinned')===" + json.dumps(active))
+            endpoints = {r["socks5ProxyEndpoint"] for r in config()["proxies"]}
+            check("edge_pin_routes_" + str(active), status()["running"] and len(endpoints) == (2 if active else 1))
+
+        pin("A", True)
+        phase("edge_pinned_child", external, "A", parent=main)
+        phase("edge_unchanged_main", "selected", "B")
+        pin("跟随主节点", False)
+        phase("edge_follow_child", external, "B", parent=main)
+
+        def save_network(desired):
             previous = status()
-            js("(() => {el('#direct-excludes').value=" + json.dumps(exclude) +
-                ";el('#ipv6-policy').value=" + json.dumps(desired) +
-                ";el('#dns-proxy-toggle').click();el('#dns-server-override').value='1.1.1.1:39017';"
-                "el('#save-windows-network').click()})()")
-            expect("edge_network_saved_" + desired, "el('#network-feedback').textContent.includes('已保存')"
-                   " && !el('#save-windows-network').disabled && el('#ipv6-policy').value===" + json.dumps(desired))
-            expect("edge_machine_dns_label_" + desired,
-                   "el('#advanced-network-summary').textContent.includes('全机 DNS 代理已启用')===" + json.dumps(enable))
+            radio = "el('#ipv6-policy input[value=" + desired + "]')"
+            js(radio + ".click()")
+            expect("edge_network_saved_" + desired,
+                   "!el('#ipv6-policy').disabled && " + radio + ".checked")
             after = status()
             data = config()
             check("edge_network_applied_" + desired, after["running"] and after["engine_pid"] != previous["engine_pid"]
                   and after["generation"] == previous["generation"] + 1 and data["logLevel"] == "Info"
-                  and data["dns"]["mode"] == ("Proxy" if enable else "Direct")
-                  and (r"**\RdpSync.exe" in data["excludes"]) == enable
-                  and all(("IPv6" in item["supportedAddressFamilies"]) == enable for item in data["proxies"]))
-        try:
-            save_network(True)
-            phase("edge_excluded_child_direct", external, None, parent=main)
-            phase("edge_system_dns_override", external, "B", "system_dns", dns_override=True)
-            phase("edge_activated_ipv6", main, "B", family="ipv6")
-        finally:
-            if config()["dns"]["mode"] == "Proxy":
-                save_network(False)
+                  and data["dns"] == {"mode": "Direct"}
+                  and all(("IPv6" in item["supportedAddressFamilies"]) == (desired == "dual")
+                          for item in data["proxies"]))
+        save_network("dual")
+        phase("edge_activated_ipv6", main, "B", family="ipv6")
+        save_network("auto")
         phase("edge_reenabled_child", external, "B", parent=main)
         page.send("Browser.close", {})
         process.wait(timeout=20)

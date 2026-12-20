@@ -740,7 +740,7 @@ def ordinary_suite(spec_path, result_path):
               count=2, udp_port=39017, try_ipv6_first=False, exit_launcher=False):
         ident = secrets.token_hex(8)
         actor_spec = {"nonce": spec["nonce"], "token": ident, "role": name, "count": count,
-            "try_ipv6_first": try_ipv6_first, "wait_for_launcher_exit": exit_launcher,
+            "try_ipv6_first": try_ipv6_first, "wait_for_launcher_exit": exit_launcher, "literal_host": True,
             "target": target or ("2001:db8:211::2" if family == "ipv6" else "1.1.1.1"),
             "protocol": protocol, "family": family, "connected_udp": connected, "decline": decline,
             "udp_ports": [udp_port] if protocol == "udp" else []}
@@ -997,8 +997,7 @@ print(os.getpid(), child.pid)
         api("/api/start", {})
         holder = launch_holder(selected_id)
         check("capture_core_before_crash", action("capture_core")["ok"])
-        sample = api("/api/windows/diagnostics", {"action": "start", "confirmed": True})
-        check("panel_crash_during_debug", sample["sample"]["active"])
+        check("panel_precrash_running", api("/api/windows/diagnostics", {"action": "inspect"})["running"])
         panel.kill()
         panel.wait(timeout=10)
         check("panel_crash_closes_owned_job", wait_for(lambda: not alive(holder["pid"]) and not alive(holder["child_pid"])))
@@ -1017,9 +1016,8 @@ print(os.getpid(), child.pid)
               state["apps"][0].get("related_paths") == selected["related_paths"])
         api("/api/start", {})
         phase("restart_saved_node", node="B")
-        sample = api("/api/windows/diagnostics", {"action": "start", "confirmed": True})
-        check("controller_crash_during_debug", sample["sample"]["active"])
-        check("scm_recovers_controller", action("interrupt_sample_controller")["ok"])
+        check("controller_precrash_running", api("/api/windows/diagnostics", {"action": "inspect"})["running"])
+        check("scm_recovers_controller", action("interrupt_active_controller")["ok"])
         check("controller_crash_restores_info", wait_for(clean_info))
         wait_for(lambda: not api()["running"])
         api("/api/stop", {})
@@ -1029,6 +1027,25 @@ print(os.getpid(), child.pid)
         if spec.get("visible_gui_required"):
             visible_browser_phase()
         api("/api/stop", {})
+        from ruleproxy import system_proxy
+        before = system_proxy._win_read()
+        api("/api/mode", {"capture_mode": "global"})
+        pin = "/api/apps/" + selected_id + "/node"
+        api(pin, {"node": "A"})
+        state = api("/api/start", {})
+        check("wininet_and_pin", state["selected_node"] == "B" and state["system_proxy_managed"]
+              and system_proxy._win_is_ours(spec["proxy_port"]))
+        phase("global_pin_a", "selected", "A")
+        phase("global_helper_a", "helper", "A")
+        phase("global_other_raw_unchanged", "outside", None)
+        api(pin, {"node": None})
+        phase("global_unpinned_raw_direct", "selected", None)
+        check("wininet_still_active", system_proxy._win_is_ours(spec["proxy_port"]))
+        api("/api/stop", {})
+        after = system_proxy._win_read()
+        check("wininet_restored", all(before.get(k) == after.get(k) for k in ("ProxyServer", "ProxyOverride"))
+              and (before.get("ProxyEnable") or [0])[0] == (after.get("ProxyEnable") or [0])[0])
+        api("/api/mode", {"capture_mode": "applications"})
         api("/api/quit", {})
         panel.wait(timeout=10)
         start_cmd_phase()
@@ -1173,7 +1190,8 @@ def controller(package_dir, output):
         compared = ["manager.py", "server.py", "launcher.py", "windows_proxy_service.py", "windows_proxy_policy.py",
                     "windows_proxy_client.py", "windows_proxy_runtime.py", "windows_proxy_pins.py",
                     "windows_proxy_selection.py", "windows_proxy_diagnostics.py", "windows_proxy_sample.py",
-                    "windows_app_process.py", "windows_core_process.py", "windows_appcontainer.py"]
+                    "windows_app_process.py", "windows_core_process.py", "windows_appcontainer.py",
+                    "app_routes.py", "config.py", "windows_app_guard.py", "windows_gemini.py"]
         report["source_matches_bundle"] = {name: digest(source_root / "ruleproxy" / name) == digest(bundle / "ruleproxy" / name)
                                              for name in compared}
         if not all(report["source_matches_bundle"].values()):
@@ -1273,15 +1291,16 @@ def controller(package_dir, output):
                     operation = request["op"]
                     action_evidence = None
                     actions = {"stop_broker": "Stop-Service RuleProxyControl; 'ok'",
-                        "interrupt_sample_controller": r"""
+                        "interrupt_active_controller": r"""
                             $svc = Get-CimInstance Win32_Service -Filter "Name='RuleProxyControl'"
                             $expected = Join-Path $env:ProgramFiles 'RuleProxy-Web\python\python.exe'
                             $cfg = Join-Path $env:ProgramFiles 'ProxiFyre\app-config.json'
                             $capture = Join-Path $env:ProgramFiles 'ProxiFyre\proxifyre_log.pcap'
                             if (!$svc.ProcessId -or $svc.State -ne 'Running' -or
                                 (Get-Process -Id $svc.ProcessId).Path -ne $expected -or
-                                (Get-Content -Raw $cfg | ConvertFrom-Json).logLevel -ne 'Debug' -or
-                                !(Test-Path $capture)) { throw 'No verified disposable sampling service' }
+                                (Get-Content -Raw $cfg | ConvertFrom-Json).logLevel -ne 'Info' -or
+                                (Get-Service ProxiFyreService).Status -ne 'Running' -or
+                                (Test-Path $capture)) { throw 'No verified ordinary service' }
                             Stop-Process -Id $svc.ProcessId -Force
                             for ($n=0; $n -lt 60; $n++) {
                                 Start-Sleep -Milliseconds 250
@@ -1291,7 +1310,7 @@ def controller(package_dir, output):
                                     (Get-Content -Raw $cfg | ConvertFrom-Json).logLevel -eq 'Info' -and
                                     !(Test-Path $capture)) { 'ok'; exit 0 }
                             }
-                            throw 'SCM did not restore an interrupted sample'
+                            throw 'SCM did not recover the controller'
                         """,
                         "start_broker": "Start-Service RuleProxyControl; (Get-Service RuleProxyControl).WaitForStatus('Running',[TimeSpan]::FromSeconds(30)); 'ok'",
                         "wait_engine_stopped": "(Get-Service ProxiFyreService).WaitForStatus('Stopped',[TimeSpan]::FromSeconds(20)); 'ok'",

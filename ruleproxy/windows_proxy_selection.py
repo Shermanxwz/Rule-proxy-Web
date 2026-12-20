@@ -130,21 +130,24 @@ def ipv6_available(compiled, controller) -> bool:
 
 
 def routed_apps(manager):
-    # Global mode keeps the system proxy. Only explicitly pinned native
-    # applications also need transparent fallback for proxy-unaware traffic.
+    # Global mode retains WinINet. Add transparent rules only for a fixed
+    # native route or an explicit choice of image / folder / child scope.
+    # A web card never chooses an image-wide node for its browser.
     return [app for app in manager.settings["apps"] if app["enabled"] and
-            (getattr(manager, "capture_mode", "applications") != "global" or
-             (app.get("proxy_node") and not app.get("web_app")))]
+            (getattr(manager, "capture_mode", "applications") != "global" or app.get("windows_scope")
+             or (app.get("proxy_node") and not app.get("web_app")))]
 
 
 def system_routes(manager):
     images = {}
-    for app in routed_apps(manager):
-        if app.get("adapter") == "chromium":
+    groups = getattr(manager, "_windows_path_groups", ())
+    for index, app in enumerate(routed_apps(manager)):
+        if not app.get("proxy_node") or app.get("web_app") or app.get("adapter") == "chromium":
             # Chromium cards specify their own native listener. An image rule
             # here would swallow other PWAs that follow the main node.
             continue
-        for image in (app["path"], *app.get("related_paths", ())):
+        paths = groups[index] if index < len(groups) else (app["path"], *app.get("related_paths", ()))
+        for image in paths:
             images[image] = app["proxy_node"]
     return images
 

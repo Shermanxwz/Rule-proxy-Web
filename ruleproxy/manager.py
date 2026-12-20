@@ -567,9 +567,16 @@ class Manager:
         if sys.platform != "win32" or not self.core or self.core.poll() is not None:
             return
         from .windows_proxy_selection import routed_apps
-        if self.uses_system_proxy and not self._windows_paths and not routed_apps(self):
-            return
-        paths = self._selected_windows_paths()
+        if self.uses_system_proxy and not routed_apps(self):
+            if not self._windows_paths:
+                return
+            # Last override removed. Retire any prior image rules without
+            # rebuilding the application selection or touching WinINet.
+            paths = []
+            self._windows_path_groups = []
+            self._windows_family_paths = {}
+        else:
+            paths = self._selected_windows_paths()
         backend = self.windows_backend()
         if paths:
             from .windows_proxy_selection import routing_options
@@ -624,9 +631,10 @@ class Manager:
             import ntpath
             for other in self.settings["apps"]:
                 if ntpath.normcase(other["path"]) == ntpath.normcase(app["path"]):
-                    other.pop("windows_scope", None)
-            if scope is not None:
-                app["windows_scope"] = scope
+                    if scope is None:
+                        other.pop("windows_scope", None)
+                    else:
+                        other["windows_scope"] = scope
             self._save_app_changes(previous)
 
     def set_windows_network(self, value):
@@ -646,7 +654,7 @@ class Manager:
                 try:
                     self._sync_windows_policy()
                 except Exception:
-                    self.error = "旧网络策略未能恢复，请停止核心并检查高级设置。"
+                    self.error = "无法恢复原 IPv6 策略，请停止核心后重试。"
                     self.stop()
                 raise
 
@@ -1253,6 +1261,15 @@ class Manager:
                 raise ValueError("这个应用已在列表中。")
             if "proxy_node" in normalized:
                 self._validate_pin(normalized["proxy_node"])
+            if sys.platform == "win32":
+                import ntpath
+                for other in self.settings["apps"]:
+                    if (ntpath.normcase(other["path"]) == ntpath.normcase(normalized["path"])
+                            and other.get("windows_scope")):
+                        if normalized.get("windows_scope", other["windows_scope"]) != other["windows_scope"]:
+                            raise ValueError("同一程序的接管范围需要一致，请在应用卡片上调整。")
+                        normalized["windows_scope"] = other["windows_scope"]
+                        break
             normalized.update(id=uuid.uuid4().hex, enabled=data.get("enabled", True) is True)
             previous = copy.deepcopy(self.settings["apps"])
             self.settings["apps"].append(normalized)
@@ -1399,7 +1416,7 @@ class Manager:
 
             if ident in self.active and self.active[ident][0].poll() is None:
                 if getattr(self.active[ident][1], "failed_process", None) is not None:
-                    raise ValueError("上次启动的隔离守卫尚未完成清理，请先点击关闭守卫。")
+                    raise ValueError("上次启动的隔离实例尚未完成清理，请先点击重试清理。")
                 auto_relaunch_web_app = (
                     sys.platform == 'win32' or (sys.platform == 'linux' and not global_mode)
                 ) and bool(app.get('web_app'))
@@ -1634,13 +1651,13 @@ class Manager:
                     self._global_fault = True
                     try:
                         self.stop()
-                        self.error = '系统代理独立恢复进程未就绪，原系统代理已恢复；故障清理未请求撤销出站守卫。'
+                        self.error = '系统代理独立恢复进程未就绪，原系统代理已恢复。'
                     except Exception as exc:
                         self.error = f'系统代理独立恢复进程未就绪；恢复尚未完成：{exc}'
                 if self.core and self.core.poll() is not None:
                     try:
                         self.stop()
-                        self.error = '代理核心已退出，原系统代理已恢复；本工具启动的应用已关闭，未请求撤销出站守卫。'
+                        self.error = '代理核心已退出，原系统代理已恢复；本工具启动的应用已关闭。'
                     except Exception as exc:
                         self.error = f'代理核心已退出；网络或应用恢复尚未完成：{exc}'
                 if self._restore_pending and time.monotonic() >= self._restore_retry_at:

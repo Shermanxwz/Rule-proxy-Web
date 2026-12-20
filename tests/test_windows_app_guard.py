@@ -17,7 +17,7 @@ class LegacyApplicationCleanup(unittest.TestCase):
         for name in ("Filter", "SubLayer", "Provider"):
             getattr(self.engine.api, "Fwpm" + name + "DeleteByKey0").return_value = 0
         for patcher in (patch.object(legacy, "_Engine", return_value=nullcontext(self.engine)),
-                        patch.object(legacy.AppGuard, "_restore_authority")):
+                        patch.object(legacy._shared.Guard, "_restore_authority")):
             patcher.start()
             self.addCleanup(patcher.stop)
 

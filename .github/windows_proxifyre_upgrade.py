@@ -77,7 +77,7 @@ def check_upgrade(harness, bundle, spec, username, password, owner, report, fixt
         test = lab / (token + ".json")
         output = lab / "actors" / (token + ".json")
         harness.write(test, {"role": stage, "nonce": fixture.nonce, "token": token, "count": 2,
-                             "target": "1.1.1.1", "family": "ipv4", "protocol": "tcp"})
+                             "target": "1.1.1.1", "family": "ipv4", "protocol": "tcp", "literal_host": True})
         exe = lab / "runtime" / (image + ".exe")
         process = harness.launch_user([exe, "-I", "-S", lab / "actor.py", "--actor", test,
                                        "--actor-result", output], username, password, owner)
@@ -132,7 +132,7 @@ def check_upgrade(harness, bundle, spec, username, password, owner, report, fixt
             if previous is None:
                 if "policy_protocol" in status or "windows_network" in running:
                     raise RuntimeError("v0.5.6 control fixture unexpectedly uses the new protocol")
-            elif (ident != previous or status["policy_protocol"] != 2 or running["windows_app_guard"]
+            elif (ident != previous or status["policy_protocol"] != 3 or "windows_app_guard" in running
                     or running["windows_network"] != {"dns": {"mode": "Direct"}, "ipv6": "auto", "excludes": []}):
                 raise RuntimeError("The upgraded controller changed an application or network default")
             for image in ("selected", "helper"):
@@ -152,8 +152,6 @@ def check_upgrade(harness, bundle, spec, username, password, owner, report, fixt
         program = """
 import ctypes, json, os, sys
 from pathlib import Path
-from ruleproxy.windows_gemini_native_proxy import require_idle
-from ruleproxy.windows_gemini_preferences import acquire
 if ctypes.windll.shell32.IsUserAnAdmin():
     raise RuntimeError("Expected a disposable ordinary user")
 profile = Path(os.environ["APPDATA"]) / "Gemini"
@@ -161,6 +159,8 @@ receipt = profile / ".ruleproxy-proxy-recovery.json"
 target = profile / "Preferences"
 original = {"proxy": {"mode": "direct"}, "fixture": {"preserved": 42}}
 if sys.argv[1] == "create":
+    from ruleproxy.windows_gemini_native_proxy import require_idle
+    from ruleproxy.windows_gemini_preferences import acquire
     profile.mkdir(exist_ok=False)
     target.write_text(json.dumps(original), encoding="ascii")
     lease = acquire(profile, receipt, 21809, require_idle)

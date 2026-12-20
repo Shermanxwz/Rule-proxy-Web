@@ -30,7 +30,7 @@ def held_socket(port, ready, release, marker):
                 raise RuntimeError("Mihomo CONNECT failed")
         if marker != "-":
             path = b"/diagnostics/" + marker.encode("ascii")
-            stream.sendall(b"GET " + path + b" HTTP/1.1\r\nHost: example.com\r\n"
+            stream.sendall(b"GET " + path + b" HTTP/1.1\r\nHost: 1.1.1.1\r\n"
                            b"Expect: 100-continue\r\nContent-Length: 1\r\n\r\n")
             received = b""
             while b"\r\n\r\n" not in received and len(received) < 4096:
@@ -152,8 +152,8 @@ def qualify(lab, spec, result, api, phase, check, wait_for, edge, url):
         evidence["reloads"] += int(moved)
         return state
 
-    def network(name, *, excludes=(), ipv6="ipv4", dns=None, changed=True):
-        value = {"excludes": list(excludes), "ipv6": ipv6, "dns": dns or {"mode": "Direct"}}
+    def network(name, *, ipv6="ipv4", changed=True):
+        value = {"ipv6": ipv6}
         state = reload(name, "/api/windows/network", value, changed=changed)
         evidence["families"].append(config()["proxies"][0]["supportedAddressFamilies"])
         return state
@@ -198,22 +198,6 @@ def qualify(lab, spec, result, api, phase, check, wait_for, edge, url):
                     "controller": report["controller_available"],
                     "tcp": any(r.get("protocol") == "TCP" and r.get("port") == ports["tcp"] for r in rows),
                     "udp": any(r.get("protocol") == "UDP" and r.get("port") == ports["udp"] for r in rows)}
-                if transparent and state == "proxied":
-                    from ruleproxy.windows_proxy_service import _tcp_connections
-                    native = _tcp_connections(socket.AF_INET)
-                    sockets = [r for r in native if r["pid"] == ports["pid"] and r["local_port"] == ports["tcp"]]
-                    traces = [item for item in report["decisions"] if item.get("network") == "tcp"]
-                    service_pid = status()["engine_pid"]
-                    facts = evidence.setdefault("join", {"attempts": 0})
-                    facts.update(attempts=facts["attempts"] + 1, active=report["sample"]["active"],
-                        connected=bool(sockets and sockets[0]["state"] == 5), controller=report["controller_available"],
-                        target=any(r["remote"] == "1.1.1.1" and r["remote_port"] == 80 for r in sockets),
-                        redirects=len(traces), port_seen=any(t["local_port"] == ports["tcp"] for t in traces),
-                        tuple_seen=any(all(t.get(k) == r[k] for k in ("local", "local_port", "remote", "remote_port"))
-                                       for t in traces for r in sockets),
-                        loopbacks=sum(r["pid"] == service_pid and r["remote_port"] == spec["proxy_port"]
-                                      and r["state"] == 5 for r in native),
-                        warnings=len(report["warnings"]))
                 return (report["controller_available"] and
                         any(row["state"] == state and row["port"] == ports["tcp"] and
                             row["protocol"] == "TCP" and row["depth"] == int(bool(parent)) for row in rows) and
@@ -230,7 +214,7 @@ def qualify(lab, spec, result, api, phase, check, wait_for, edge, url):
                                      "expected_node": "B", "actor": {"rows": [{"token": marker}]}})
 
     initial = api()
-    check("v2_service_direct_defaults", status()["policy_protocol"] == 2 and not initial["windows_app_guard"]
+    check("v3_service_direct_defaults", status()["policy_protocol"] == 3 and "windows_app_guard" not in initial
           and initial["windows_network"] == {"dns": {"mode": "Direct"}, "excludes": [], "ipv6": "auto"}
           and config()["dns"] == {"mode": "Direct"} and config()["logLevel"] == "Info")
     check("auto_fails_closed_for_fixture", initial["ipv6_available"] is False and all(
@@ -243,8 +227,9 @@ def qualify(lab, spec, result, api, phase, check, wait_for, edge, url):
         external = copy_image(root / "Separate", "RdpSync.exe")
         sibling = main.with_name("Orbit.exe.other.exe")
         duplicate = external.with_name("Orbit.exe")
-        near_exclude = external.with_name("RdpSync.exe.other.exe")
-        for dest in (sibling, duplicate, near_exclude):
+        excluded = external.with_name("ProxiFyreUI.exe")
+        near_exclude = external.with_name("ProxiFyreUI.exe.other.exe")
+        for dest in (sibling, duplicate, excluded, near_exclude):
             shutil.copyfile(main, dest)
         parent = add(main)
         check("unknown_program_defaults_exact", parent["effective_scope"] == "exact")
@@ -282,59 +267,61 @@ def qualify(lab, spec, result, api, phase, check, wait_for, edge, url):
         evidence["etw"] = probe.get("etw")
         check("etw_tracking_running", probe["etw"]["state"] == "running" and
               not probe["etw"]["events_lost"] and not probe["etw"]["buffers_lost"])
-        network("exclusion_alone_restarter", excludes=["RdpSync"])
-        check("default_and_user_excludes", {r"**\RdpSync.exe", r"**\mihomo.exe", r"**\ProxiFyre.exe"}.issubset(
+        check("protected_excludes", {r"**\mihomo.exe", r"**\ProxiFyre.exe", r"**\ProxiFyreUI.exe"}.issubset(
               config()["excludes"]))
-        phase("excluded_etw_child_direct", external, None, parent=main)
-        phase("excluded_ancestor_breaks_chain", inner, None, parent=[main, external])
-        network("same_policy_no_restart", excludes=["RDPSYNC.exe"], changed=False)
-        rejected = api("/api/windows/network", {"excludes": ["pwsh.exe"], "ipv6": "ipv4",
-                                               "dns": {"mode": "Direct"}}, expected=400)
-        check("shell_exclusion_refused", "shell" in rejected["error"])
+        phase("excluded_etw_child_direct", excluded, None, parent=main)
+        phase("excluded_ancestor_breaks_chain", inner, None, parent=[main, excluded])
+        phase("prefix_exclusion_does_not_cut_chain", near_exclude, "B", parent=main)
+        network("same_policy_no_restart", ipv6="auto", changed=False)
         stable = status()
-        held(external, "direct", parent=main)
+        for field, value in (("excludes", ["pwsh.exe"]), ("dns", {"mode": "Proxy"})):
+            rejected = api("/api/windows/network", {"ipv6": "ipv4", field: value}, expected=400)
+            check("reject_legacy_" + field, bool(rejected["error"]) and status()["engine_pid"] == stable["engine_pid"])
+        held(excluded, "direct", parent=main)
         held(main, "proxied")
         # Prove via the receiver that this socket crossed the proxy. With no
         # engine four-tuple yet the panel must still report it as unknown.
         held(main, "unknown", transparent=True)
         for _ in range(3):
-            check("inspect_does_not_restart", diagnostic()["sample"]["log_level"] == "Info" and
+            check("inspect_does_not_restart", diagnostic()["running"] and config()["logLevel"] == "Info" and
                   status()["engine_pid"] == stable["engine_pid"] and status()["generation"] == stable["generation"])
-        network("absolute_path_exclusion", excludes=[str(external)])
-        phase("excluded_by_path_direct", external, None, parent=main)
-        phase("prefix_exclusion_does_not_cut_chain", near_exclude, "B", parent=main)
-        network("remove_exclusion_reload")
+
+        # Network actors never receive a proxy flag or environment. Prove
+        # simultaneous routes, inheritance and rebinding by receiver tokens.
+        pin_url = "/api/apps/" + parent["id"] + "/node"
+        rejected = api(pin_url, {"node": "not-in-list"}, expected=400)
+        check("invalid_node_no_restart", bool(rejected["error"]) and status()["engine_pid"] == stable["engine_pid"])
+        fixed = reload("pin_separate_endpoint", pin_url, {"node": "A"})
+        endpoints = {item["socks5ProxyEndpoint"] for item in config()["proxies"]}
+        check("two_local_endpoints", len(endpoints) == 2 and all(p.startswith("127.0.0.1:") for p in endpoints)
+              and fixed["selected_node"] == "B" and any(a["id"] == parent["id"] and
+                  a.get("proxy_node") == "A" for a in fixed["apps"]))
+        phase("pinned_main_a", main, "A")
+        phase("pinned_udp_a", main, "A", "udp", connected=True)
+        phase("pinned_child_a", external, "A", parent=main)
+        phase("default_still_b", "selected", "B")
+        api("/api/node", {"name": "A"})
+        phase("changed_main_a", "selected", "A")
+        api("/api/node", {"name": "B"})
+        phase("pinned_after_switch", main, "A")
+        phase("changed_main_b", "helper", "B")
+        scope(parent["id"], "directory")
+        phase("pinned_directory_a", newer, "A")
+        scope(parent["id"], "exact")
+        phase("pinned_exact_a", main, "A")
+        phase("pinned_exact_child_direct", external, None, parent=main)
+        scope(parent["id"], "children")
+        reload("restore_follow", pin_url, {"node": None})
         phase("etw_restored_child", external, "B", parent=main)
+        check("one_local_endpoint", len({r["socks5ProxyEndpoint"] for r in config()["proxies"]}) == 1)
 
         # Change one field each time, verifying SCM process identity as well
         # as the policy file and the independently received connection token.
         resolver = discover_resolver(spec["resolvers"])
         phase("selected_direct_tcp_53", main, None, "tcp_dns", target=resolver)
         phase("selected_direct_udp_53", main, None, "udp", target=resolver, udp_port=53, connected=True)
-        phase("node_b_before_dns_override", main, "B")
-        network("dns_only_reload", dns={"mode": "Proxy"})
-        try:
-            check("dns_default_destination", "serverOverride" not in config()["dns"])
-            phase("proxy_tcp_original_dns", external, "B", "tcp_dns", target="1.1.1.1", dns_original=True)
-            phase("proxy_udp_original_dns", external, "B", "udp", target="1.1.1.1", dns_original=True,
-                  udp_port=53, connected=True)
-            network("dns_override_only_reload", dns={"mode": "Proxy", "serverOverride": "1.1.1.1:39017"})
-            policy = config()
-            check("global_dns_bound_to_enabled_rule", policy["dns"]["proxyId"] == policy["proxies"][0]["id"])
-            phase("unselected_proxy_tcp_53", external, "B", "tcp_dns", target=resolver, dns_override=True)
-            phase("unselected_proxy_udp_53", external, "B", "udp", target=resolver, dns_override=True,
-                  udp_port=53, connected=True)
-            phase("system_dns_client", external, "B", "system_dns", dns_override=True)
-            phase("dns_does_not_fallback", external, "B", "tcp_dns", target=resolver, dns_override=True,
-                  decline=True, count=1)
-            phase("udp_dns_does_not_fallback", external, "B", "udp", target=resolver, dns_override=True,
-                  udp_port=53, connected=True, decline=True, count=1)
-        finally:
-            network("dns_direct_restored")
-        phase("direct_tcp_53_after_dns_error", main, None, "tcp_dns", target=resolver)
-        phase("direct_udp_53_after_dns_error", main, None, "udp", target=resolver, udp_port=53, connected=True)
-        result["system_dns_leak_prevention_tested"] = True
-
+        check("dns_remains_direct", config()["dns"] == {"mode": "Direct"})
+        network("family_select_ipv4")
         check("ndis_ipv6_documentation_prefix", spec["ipv6_ready"] is True)
         network("family_only_allow_both", ipv6="dual")
         phase("selected_ipv6_to_ipv4_socks", main, "B", family="ipv6")
@@ -353,7 +340,6 @@ def qualify(lab, spec, result, api, phase, check, wait_for, edge, url):
         # vendor signing, commercial account, or specific application build
         # is needed for the compatibility contract.
         from ruleproxy.windows_gemini import is_gemini
-        from ruleproxy.windows_antigravity import is_antigravity
         local = Path(os.environ["LOCALAPPDATA"]).resolve()
         google = local / "Google/Gemini"
         agy = local / "Programs/antigravity"
@@ -399,43 +385,18 @@ def qualify(lab, spec, result, api, phase, check, wait_for, edge, url):
         remove(app["id"])
         entry = copy_image(agy, "Antigravity.exe")
         other = copy_image(agy / "resources/app-3", "new_server.exe")
-        check("agy_layout_recognized", is_antigravity(entry) and not (agy / "resources/bin/language_server.exe").exists())
+        check("agy_layout_recognized", entry.is_file() and not (agy / "resources/bin/language_server.exe").exists())
         app = add(entry, args)
         launch(app, "agy_without_fixed_server_launch")
         phase("agy_moved_server", other, "B")
         phase("agy_external_descendant", external, "B", parent=entry)
         remove(app["id"])
 
-        # The service timeout must restore Info without an open browser.
         stable = status()
-        refused = api("/api/windows/diagnostics", {"action": "start", "confirmed": False}, expected=400)
-        check("deep_consent_required", bool(refused["error"]) and stable["engine_pid"] == status()["engine_pid"])
-        sample = diagnostic("start", confirmed=True)
-        check("deep_debug_on_demand", sample["sample"]["active"] and config()["logLevel"] == "Debug"
-              and status()["engine_pid"] != stable["engine_pid"])
-        phase("deep_capture_selected", main, "B")
-        held(main, "proxied", transparent=True)
-        packet_file = file.parent / "proxifyre_log.pcap"
-        def inaccessible(path):
-            try:
-                with path.open("rb"):
-                    return False
-            except PermissionError:
-                return True
-        check("deep_captures_private", inaccessible(packet_file) and inaccessible(file.parent / "logs/logfile.txt"))
-        sampled = diagnostic("cancel")
-        check("deep_capture_removed", not packet_file.exists() and (file.parent / "logs/logfile.txt").exists())
-        evidence["decisions"] = len(sampled["decisions"])
-        check("deep_connection_snapshot", any(row.get("network") == "tcp" and row.get("remote") == "1.1.1.1"
-              and row.get("remote_port") == 80 for row in sampled["decisions"]))
-        check("deep_cancel_restores_info", config()["logLevel"] == "Info"
-              and sampled["sample"]["state"] == "cancelled" and not sampled["sample"]["active"])
-        sample = diagnostic("start", confirmed=True)
-        check("second_sample_started", sample["sample"]["active"] and config()["logLevel"] == "Debug")
-        wait_for(lambda: config()["logLevel"] == "Info", timeout=35)
-        check("deep_automatic_info_restore", wait_for(lambda: diagnostic()["sample"]["state"] == "completed"))
-        check("automatic_capture_removal", not packet_file.exists())
-        phase("etw_after_info_restore", external, "B", parent=main)
+        refused = api("/api/windows/diagnostics", {"action": "start", "confirmed": True}, expected=400)
+        check("inspect_only", bool(refused["error"]) and stable["engine_pid"] == status()["engine_pid"]
+              and config()["logLevel"] == "Info" and not (file.parent / "proxifyre_log.pcap").exists())
+        phase("etw_after_inspect", external, "B", parent=main)
         edge.verify(url, root, check, wait_for, status, config, phase, main, external, newer)
         remove(parent["id"])
         check("scenario_cleanup", len(api()["apps"]) == 1 and config()["logLevel"] == "Info")

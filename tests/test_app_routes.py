@@ -114,6 +114,12 @@ class CardRoutingTests(unittest.TestCase):
                     m.set_windows_scope("demo", "children")
                     m.set_windows_scope("pwa", "directory")
                 self.assertEqual([a["effective_scope"] for a in m.state()["apps"]], ["directory"] * 2)
+                m._selected_windows_paths()
+                self.assertEqual(routing_options(m, live=True)["scopes"], {path: "directory"})
+                web["enabled"] = False
+                m._selected_windows_paths()
+                self.assertEqual(routing_options(m, live=True)["scopes"], {path: "directory"})
+                web["enabled"] = True
                 self.assertEqual(m.app("demo")["proxy_node"], "Alpha")
                 self.assertEqual(m.app("pwa")["proxy_node"], "B, Net")
 

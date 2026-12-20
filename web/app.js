@@ -142,7 +142,7 @@
       const canLaunch = !!(app && !app.node_missing && app.enabled && running && protectedBackend && !recoveryPending);
       control.disabled = busy || !app || !!app.profile_preparing || !!app.cleanup_pending || !canLaunch;
       control.title = app?.profile_preparing ? '正在检查应用资料，请稍候'
-        : (app?.cleanup_pending ? '请先关闭守卫并等待清理完成'
+        : (app?.cleanup_pending ? '请先完成实例清理'
         : (!app?.enabled ? '请先启用此应用'
         : (!running ? '请先启动核心'
         : (!protectedBackend ? '本机代理能力不可用'
@@ -339,8 +339,15 @@
       const toggleMark = textElement('span', 'toggle-mark');
       enabledLabel.append(enabled, toggleMark);
 
-      const statusText = app.node_missing ? '节点不可用' : app.profile_preparing ? '检查应用资料…' : (app.cleanup_pending ? '清理待完成' : (app.active ? (isGlobal() ? '全局代理中运行' : (isWindows() ? '运行中' : '隔离中运行')) : (app.routed ? (isGlobal() ? '全局接管已启用' : '已接管') : (app.enabled ? '待启动' : '未启用'))));
-      const statusClass = (app.profile_preparing || app.cleanup_pending) ? 'is-pending' : (app.active ? 'is-active' : (app.enabled ? 'is-enabled' : ''));
+      const isolated = isLinux() && (!isGlobal() || app.proxy_node);
+      const statusText = app.node_missing ? '节点不可用'
+        : app.profile_preparing ? '检查应用资料…'
+        : app.cleanup_pending ? '清理待完成'
+        : app.active ? (isolated ? '隔离中运行' : '运行中')
+        : !app.enabled ? '未启用'
+        : app.routed && !isGlobal() ? '已接管' : '待启动';
+      const statusClass = (app.node_missing || app.profile_preparing || app.cleanup_pending) ? 'is-pending'
+        : (app.active ? 'is-active' : (app.enabled ? 'is-enabled' : ''));
       const originalWebApp = (isWindows() || isLinux()) && app.web_app && app.use_original_data === true && !app.private_for_node;
       const sharedWebApp = isWindows() && originalWebApp;
       const adapter = app.web_app ? `Web 应用 · ${originalWebApp ? '原所属 Profile' : '独立资料'}` : friendlyAdapter(app.adapter, app.use_original_data === true && !app.private_for_node);
@@ -388,7 +395,7 @@
       if (isWindows() && app.effective_scope) routes.append(scopeEditor(app));
       if (app.node_missing) routes.append(textElement('span', 'node-warning', '节点已移除，请重新选择。'));
 
-      const launch = textElement('button', 'button button-launch app-action', app.profile_preparing ? '检查应用资料…' : (app.cleanup_pending ? '关闭守卫' : (app.active ? (sharedWebApp ? '关闭共享实例' : '关闭实例') : (isWindows() || isGlobal() ? '启动应用 ↗' : '启动隔离实例 ↗'))));
+      const launch = textElement('button', 'button button-launch app-action', app.profile_preparing ? '检查应用资料…' : (app.cleanup_pending ? '重试清理' : (app.active ? (sharedWebApp ? '关闭共享实例' : '关闭实例') : (isolated ? '启动隔离实例 ↗' : '启动应用 ↗'))));
       launch.type = 'button';
       launch.dataset.appId = String(app.id);
       launch.disabled = busy || !!app.profile_preparing || ((app.active || app.cleanup_pending) ? false : !(app.enabled && state.running && state.protection && state.protection.supported));
@@ -988,7 +995,7 @@
     ui.hostedNote.hidden = !state.hosted;
     ui.filesNote.hidden = !state.files_dir;
     ui.filesNote.textContent = state.files_dir
-      ? `隔离应用可以读写下载文件夹 ${state.files_dir}：下载的文件保存在这里，要上传的文件也请先放到这里。家目录里的其他文件对隔离应用不可见。`
+      ? `隔离应用通过 ${state.files_dir} 上传和下载文件，无法访问家目录中的其他文件。`
       : '';
     const protection = state.protection || {};
     const supported = !!protection.supported;
@@ -1027,8 +1034,8 @@
       ui.ipv6Row.hidden = !isWindows();
       const ipv6 = state.windows_network?.ipv6 || 'auto';
       selectSegment(ui.ipv6, ipv6);
-      const detected = state.ipv6_available == null ? '启动后检测' : (state.ipv6_available ? '双栈' : '仅 IPv4');
-      ui.ipv6Probe.textContent = ipv6 === 'auto' ? '按节点检测，主节点' + (state.ipv6_available == null ? detected : '当前使用' + detected)
+      const detected = state.ipv6_available == null ? '启动后显示结果' : (state.ipv6_available ? '双栈' : '仅 IPv4');
+      ui.ipv6Probe.textContent = ipv6 === 'auto' ? '按节点检测。主节点' + (state.ipv6_available == null ? detected : '当前使用' + detected)
         : (ipv6 === 'dual' ? '允许所选程序使用 IPv4 和 IPv6。' : '所选程序仅使用 IPv4。');
     }
     ui.coreSettings.hidden = isWindows();
