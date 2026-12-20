@@ -60,11 +60,15 @@ mkdir device
 sed -e 's|webapp.example.net/pinned|www.example.com/|g' -e 's|webapp.example.net|www.example.com|g' \
   "$src/shell.xml" > device-web.xml
 sed 's/ android:networkSecurityConfig="@xml\/web"//' "$src/AndroidManifest.xml" > device-host.xml
-for part in web host; do
+sed -e 's/org.chromium.webapk.ruleproxytest/org.chromium.webapk.ruleproxychrome/' \
+    -e 's/label="Web Notes"/label="Web Chrome Check"/' \
+    -e 's/value="org.ruleproxy.netcheck"/value="com.android.chrome"/' \
+    device-web.xml > device-chrome.xml
+for part in web host chrome; do
   "$tools/aapt2" link -I "$api" --manifest "device-$part.xml" -o device-$part-base.apk
   (cd dex && zip -q -0 ../device-$part-base.apk classes.dex)
   "$tools/zipalign" -f 4 device-$part-base.apk device-$part-aligned.apk
   "$tools/apksigner" sign --ks test.p12 --ks-pass pass:ephemeral --out "device/$part.apk" device-$part-aligned.apk
   "$tools/apksigner" verify "device/$part.apk"
 done
-(cd device && sha256sum host.apk web.apk > SHA256SUMS)
+(cd device && sha256sum host.apk web.apk chrome.apk > SHA256SUMS)

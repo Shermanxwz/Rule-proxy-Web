@@ -106,8 +106,8 @@ private val alternateDot = Regex(
     RegexOption.IGNORE_CASE
 )
 
-private fun List<String>.withRootDnsRecovery(policy: Policy): List<String> {
-    if (policy.mode != Mode.TPROXY || size != 1) return this
+private fun List<String>.withSecureDnsRecovery(): List<String> {
+    if (size != 1) return this
     val source = single()
     // Do not reinterpret DIRECT, local resolvers, nonstandard ports, transport
     // options, hostname overrides or an existing multi-resolver configuration.
@@ -135,7 +135,7 @@ internal fun compileDns(raw: Map<*, *>?, policy: Policy): Map<String, Any> {
     if (out["enable"] == false) return out
 
     for (key in listOf("nameserver", "fallback")) {
-        rewriteDnsList(out[key])?.let { out[key] = it.withRootDnsRecovery(policy) }
+        rewriteDnsList(out[key])?.let { out[key] = it.withSecureDnsRecovery() }
     }
     (out["nameserver-policy"] as? Map<*, *>)?.let { policyMap ->
         val rewritten = linkedMapOf<String, Any>()
@@ -143,10 +143,10 @@ internal fun compileDns(raw: Map<*, *>?, policy: Policy): Map<String, Any> {
             val domain = k as? String ?: continue
             when (v) {
                 is String -> {
-                    val paths = listOf(rewriteDnsDetour(v)).withRootDnsRecovery(policy)
+                    val paths = listOf(rewriteDnsDetour(v)).withSecureDnsRecovery()
                     rewritten[domain] = paths.singleOrNull() ?: paths
                 }
-                is List<*> -> rewriteDnsList(v)?.let { rewritten[domain] = it.withRootDnsRecovery(policy) }
+                is List<*> -> rewriteDnsList(v)?.let { rewritten[domain] = it.withSecureDnsRecovery() }
             }
         }
         if (rewritten.isNotEmpty()) out["nameserver-policy"] = rewritten

@@ -135,8 +135,12 @@ def assign():
     tap("RuleProxy NetCheck")
     find("已选 3 项")
     find("为 Web Notes 选择节点")
-    tap("Web Notes")
-    find("已选 2 项")
+    # A linked WebAPK can also follow the ordinary default without
+    # keeping a dedicated SOCKS listener running just for the browser.
+    tap("为 Web Notes 选择节点")
+    tap("跟随默认")
+    find("为 Web Notes 选择节点")
+    find("已选 3 项")
     tap("‹  返回")
     tap("首页")
     tap("启动")
@@ -144,6 +148,9 @@ def assign():
     probe("C")
     config = json.loads(adb("exec-out", "run-as", PKG, "cat", "files/core/config.yaml"))
     assert "sub-rules" not in config
+    check_web(lambda cmd: adb("shell", cmd), "VPN following default", b"C", b"C")
+    adb("shell","am","start","-W","-n",PKG+"/org.ruleproxy.MainActivity")
+    find("停止")
     tap("停止")
     find("启动")
     print("PASS VPN node pin, persisted scope, default change without reconnect, clear and follow")

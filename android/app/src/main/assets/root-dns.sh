@@ -87,7 +87,19 @@ tun_dns_release() {
         receipt="$pdns_file.$tool"
         [ -f "$receipt" ] || continue
         chain_id=$(cat "$receipt") || return 1
-        tun_dns_rules "$tool" "$chain_id" del && rm -f "$receipt" || return 1
+        case "$chain_id" in ''|*[!0-9_]*) return 1 ;; esac
+        # A hard reboot drops the kernel rules before the persisted receipt.
+        # Only a successful table read proves absence. Keep the receipt on
+        # permission/lock errors rather than losing our cleanup handle.
+        table=$("$tool" -w 3 -t nat -S) || return 1
+        case "
+$table
+" in
+            *"
+-N RP_TDNS_$chain_id
+"*) tun_dns_rules "$tool" "$chain_id" del || return 1 ;;
+        esac
+        rm -f "$receipt" || return 1
     done
 }
 
@@ -115,10 +127,12 @@ tun_dns_start() (
         fi
         receipt="$pdns_file.$tool"
         [ ! -e "$receipt" ] && printf '%s\n' "$chain_id" > "$receipt.tmp" || exit 1
+        # Publish the cleanup handle before enabling redirects. A crash at
+        # either edge of the atomic install is recoverable on the next start.
+        mv -f "$receipt.tmp" "$receipt" || exit 1
         if ! tun_dns_rules "$tool" "$chain_id" add "$port" "$scope" "$@"; then
-            rm -f "$receipt.tmp"
+            rm -f "$receipt"
             exit 1
         fi
-        mv -f "$receipt.tmp" "$receipt" || { tun_dns_rules "$tool" "$chain_id" del; exit 1; }
     done
 )

@@ -91,7 +91,8 @@ class ProfileTest {
         val profile = base.copy(source=base.source + mapOf("dns" to source,
             "rules" to listOf("DOMAIN-SUFFIX,example.com,A","IP-CIDR,198.18.0.0/15,A,no-resolve","MATCH,DIRECT")))
         val original = profile.json().toString()
-        for ((label,policy) in listOf("SELECTED" to scoped, "ALL" to scoped.copy(apps=null,uids=emptyList()))) {
+        for ((label,policy) in listOf("SELECTED" to scoped, "ALL" to scoped.copy(apps=null,uids=emptyList()),
+            "TUN" to scoped.copy(mode=Mode.TUN), "TUN-ALL" to scoped.copy(mode=Mode.TUN,apps=null,uids=emptyList()))) {
             val ports = Ports()
             val runtime = profile.runtime(ports, policy)
             val dns = runtime.getValue("dns") as Map<*, *>
@@ -106,6 +107,7 @@ class ProfileTest {
                 java.io.File(dir,"RESOLVER-$label.json").writeText(JSONObject(runtime).toString().yamlText())
                 val root = daemonConfig("/data/local/tmp/rp-accept/active", policy, ports, dns)
                 java.io.File(dir,"RESOLVER-$label.root.json").writeText(root.toString())
+                java.io.File(dir,"RESOLVER-$label.dns").writeText(policy.tunDnsSpec(ports,dns))
             }
         }
     }
@@ -169,7 +171,7 @@ class ProfileTest {
         assertEquals("tls://dns.google#DIRECT",rules["+.example.test"])
         assertEquals(compiled,compileDns(compiled,scoped))
         for (mode in listOf(Mode.TUN,Mode.VPN)) {
-            assertEquals(upgraded.take(1),compileDns(raw,scoped.copy(mode=mode))["nameserver"])
+            assertEquals(upgraded,compileDns(raw,scoped.copy(mode=mode))["nameserver"])
         }
         for (list in listOf(
             listOf("tls://8.8.8.8#DIRECT"), listOf("tls://8.8.8.8"),

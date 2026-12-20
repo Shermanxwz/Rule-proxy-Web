@@ -1,4 +1,5 @@
 """Isolated SOCKS peers. Never forward a connection to another host."""
+import base64
 import contextlib
 import os
 from pathlib import Path
@@ -138,13 +139,31 @@ def bind_apps(shell, mode, cfg, daemon):
     return uids
 
 
-def check_web(shell, mode):
+def check_lan_dns(as_uid, selected, outside):
+    # A direct outgoing DNS packet from a selected UID must follow the same
+    # resolver as getaddrinfo. Never send test traffic to an external resolver.
+    query = b"\x51\x49\x01\x00\x00\x01" + b"\x00"*6 + b"\x06webapp\x07example\x03net\x00\x00\x01\x00\x01"
+    for transport in ("udp", "tcp"):
+        udp = transport == "udp"
+        wire = query if udp else struct.pack("!H", len(query)) + query
+        packet = base64.b64encode(wire).decode()
+        cmd = (f"printf %s {packet} | base64 -d | timeout 5 toybox nc -4 "
+               f"{'-u ' if udp else ''}-w 2 -W 2 -q 2 10.0.2.2 53 2>/dev/null | base64")
+        for uid in (selected, outside):
+            answer = base64.b64decode(as_uid(uid, cmd))
+            body = answer if udp else answer[2:]
+            matched = body[:2] == query[:2] and b"\xc6\x12\x0a\x11" in body
+            assert matched == (uid == selected), (uid, transport, len(answer), matched)
+        print("PASS TUN local", transport, "DNS, selected UID only", flush=True)
+
+
+def check_web(shell, mode, web=b"C", browser=b"B"):
     # The shell has no INTERNET grant. Chromium WebView belongs to the same
     # real browser UID for both pages. The two HTTPS hosts must differ.
     for host, component, tag in [
-        (b"webapp.example.net", WEB + "/org.ruleproxy.netcheck.WebShell", b"C"),
-        (b"browser.example.net", "org.ruleproxy.netcheck/.WebHost -d https://browser.example.net/pinned", b"B"),
-        (b"webapp.example.net", "org.ruleproxy.netcheck/.WebHost -d https://webapp.example.net/pinned", b"C")
+        (b"webapp.example.net", WEB + "/org.ruleproxy.netcheck.WebShell", web),
+        (b"browser.example.net", "org.ruleproxy.netcheck/.WebHost -d https://browser.example.net/pinned", browser),
+        (b"webapp.example.net", "org.ruleproxy.netcheck/.WebHost -d https://webapp.example.net/pinned", web)
     ]:
         before = len(web_hits)
         queries = len(web_dns)

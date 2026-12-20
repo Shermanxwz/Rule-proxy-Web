@@ -175,12 +175,24 @@ def check_engine(mode, fixture=None, crash=False, resolver=None):
     adb("push", TEMP / "config.yaml", BASE + "/source/config.yaml")
     adb("push", TEMP / "daemon.json", BASE + "/source/daemon.json")
     spec = (FILES/(fixture+".dns")).read_text() if mode=="TUN" else "off\n"
-    if mode=="TUN" and fixture.startswith("NODES-"):
-        spec = re.sub(r"\b(10324|10328)\b", lambda m: str(assigned[int(m[1])]), spec)
+    if mode=="TUN" and "include-uid" in cfg["tun"]:
+        port, stack, scope, *owners = spec.split()
+        assert scope=="only"
+        # The runner assigns fresh UIDs to the APKs on each installation.
+        if fixture.startswith("NODES-"):
+            owners = [assigned.get(int(x),int(x)) for x in owners]
+        elif resolver is not None:
+            netcheck = int(shell(f"stat -c %u /data/user/0/{secure_dns.PKG}"))
+            owners = [netcheck if x=="10324" else int(x) for x in owners]
+        assert sorted(map(int,owners)) == sorted(cfg["tun"]["include-uid"])
+        spec = " ".join([port, stack, scope, *map(str, owners)]) + "\n"
     (TEMP / "tun-dns").write_text(spec)
     adb("push", TEMP / "tun-dns", BASE + "/source/tun-dns")
     private_dns = shell("settings get global private_dns_mode")
     before = snapshot()
+    if fixture == "NODES-TUN":
+        # Simulate a hard reboot: app state survives, iptables does not.
+        shell(f"mkdir -p {BASE}/active && echo 77777_54001 > {BASE}/active/private_dns.orig.iptables")
     command = f"sh {BASE}/root-session.sh {BASE}/active {BASE}/libs {BASE}/source {mode} 8879 28879"
     process = subprocess.Popen(["adb", "shell", "-T", command], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, text=True)
@@ -217,7 +229,12 @@ def check_engine(mode, fixture=None, crash=False, resolver=None):
                 assert sum("--dport 53" in row and "-p "+proto in row for row in gates)==1,gates
                 redirects = [row for row in gates if "-p "+proto in row and "REDIRECT" in row]
                 seen = {int(re.search(r"--uid-owner (\d+)", row)[1]) for row in redirects}
-                assert seen == set(cfg["tun"]["include-uid"]), (seen,gates)
+                if "include-uid" in cfg["tun"]:
+                    assert seen == set(cfg["tun"]["include-uid"]), (seen,gates)
+                    assert all("! --uid-owner" not in row for row in redirects)
+                else:
+                    assert seen == set(cfg["tun"]["exclude-uid"]), (seen,gates)
+                    assert all("! --uid-owner" in row for row in redirects)
             assert any("--gid-owner 3005" in row and "RETURN" in row for row in gates)
             assert any("-o lo" in row and "RETURN" in row for row in gates)
         if fixture.startswith("NODES-"):
@@ -227,6 +244,8 @@ def check_engine(mode, fixture=None, crash=False, resolver=None):
                 app_nodes.check_app(shell, mode, "org.ruleproxy.second", "C")
                 app_nodes.check_web(shell, mode)
                 app_nodes.check_app(shell, mode, "org.ruleproxy.netcheck", "B")
+                if mode=="TUN":
+                    app_nodes.check_lan_dns(as_uid, 2000, 10321)
             except AssertionError:
                 trace=shell(f"tail -140 {BASE}/active/error.log")
                 print("\n".join(line for line in trace.splitlines() if re.search("DNS|webapp|browser[.]example|error|[.]17:443",line,re.I))[-2500:])

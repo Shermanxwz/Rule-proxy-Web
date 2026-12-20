@@ -55,6 +55,7 @@ jobs:
           path: |
             ${{ runner.temp }}/netcheck/device/host.apk
             ${{ runner.temp }}/netcheck/device/web.apk
+            ${{ runner.temp }}/netcheck/device/chrome.apk
             ${{ runner.temp }}/netcheck/device/SHA256SUMS
           if-no-files-found: error
       - name: Verify bundled runtime and GEO digests
@@ -65,7 +66,7 @@ jobs:
         run: bash ci/trust.sh
       - name: Validate controlled and independent Root shell syntax
         run: |
-          for script in app/src/main/assets/{root-session,resident}.sh; do
+          for script in app/src/main/assets/{root-dns,root-session,resident}.sh; do
             sh -n "$script"
           done
       - name: Kotlin tests and Release APK
@@ -85,7 +86,7 @@ jobs:
                   raise SystemExit(f"Suite incomplete: {name}")
               suites[name] = count
           expected = {"BootTest", "ResidentTest", "EngineRecoveryTest", "ProfileTest",
-                      "MeterTest", "SyncTest", "SyncDiagnosticsTest"}
+                      "MeterTest", "SyncTest", "SyncDiagnosticsTest", "AppNodesTest"}
           if expected - suites.keys():
               raise SystemExit(f"Missing suites: {sorted(expected - suites.keys())}")
           title = f"Android JVM · {sum(suites.values())} tests passed"

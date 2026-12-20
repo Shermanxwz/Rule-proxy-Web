@@ -39,7 +39,7 @@ Stop the proxy, choose a profile and go to **Settings → App scope → Choose a
 * Assignments are saved per profile on this device. The source YAML and WebDAV documents remain unchanged. Remove a selection to clear its assignment. When a pinned node disappears, select another node or restore the default before starting.
 * Apps sharing an Android UID share a route. A request made by a separate browser or system service belongs to that process. TPROXY ROOT and TUN ROOT use Mihomo UID rules. The system resolver can be shared, and encrypted DNS via the profile's default selector continues to follow the default.
 * On Android 10 and later, the active VPN uses [Android connection ownership](https://developer.android.com/reference/android/net/ConnectivityManager#getConnectionOwnerUid(int,%20java.net.InetSocketAddress,%20java.net.InetSocketAddress)) when establishing TCP or UDP sessions. Dedicated loopback SOCKS listeners require session credentials. On Android 8 and 9 VPN Service still supports selecting apps with the default node.
-* No per-app assignments means no extra route lookups or listeners.
+* With no per-app assignments, the app-routing lookup and its dedicated SOCKS listeners stay off.
 
 #### Browser-hosted web apps
 
@@ -47,12 +47,16 @@ A [Chromium WebAPK](https://web.dev/articles/webapks) can open its site through 
 
 With a web app assigned to a node, RuleProxy checks the browser UID, exact hostname and destination port before the ordinary browser rule. The same host and port in a regular browser tab shares that assignment. Separate hosts used for sign-in or content, and connections where the hostname is unavailable, follow the browser's route. When multiple sites share an IP, TLS, HTTP and QUIC hostname detection can distinguish them. An obscured hostname or a reused connection can still prevent that distinction. Paths on a single host and tabs sharing a connection cannot be distinguished. Plain bookmarks have no separate package and use the browser route.
 
+### TUN ROOT and local DNS
+
+Android can receive a DNS server in a private subnet via DHCP. The LAN bypass would then take those queries outside the TUN's DNS handler. With profile DNS enabled, both Root launchers send TCP and UDP port 53 queries outside `rp0` through a loopback DNS-only listener, using the same UID scope as TUN. Localhost and the core’s own requests stay exempt. Other ports retain the existing LAN routes. The IPv6 supplement requires IPv6 enabled in RuleProxy and kernel IPv6 NAT support. The app removes its own temporary rules on shutdown.
+
 ### TPROXY ROOT and per-app DNS
 
 RuleProxy compiles DNS settings for the current session without writing back to the source profile or WebDAV. A fallback-filter domain may use only its fallback group. A healthy primary resolver alone cannot cover a blocked fallback.
 
 * The pinned [asteriskd v2.5.3](https://github.com/Asterisk4Magisk/asteriskd/tree/83194dd066559702f1b7ac63b8502bf70a5de019) processes TPROXY marks at priority 12999. During Android network validation the supervisor can follow a unique default table for unmarked local UID 0 traffic. This includes other unmarked Root processes. A missing or ambiguous default withdraws the extra rule. With IPv6 enabled on a supported IPv4-only uplink, TPROXY can provide a temporary IPv6 source and scoped routes. The address is visible on the device. Ordinary routes have priority and native IPv6 withdraws the temporary route. RuleProxy leaves simulated ICMP disabled.
-* For a single standard Google Public DNS or Cloudflare DoT endpoint explicitly routed via the selected node, the runtime adds a parallel HTTPS query to the same resolver on port 443. Both transports stay in the same `nameserver`, `fallback` or individual `nameserver-policy` group. No direct resolver is added to that group. This can issue two encrypted queries for an uncached name.
+* In all three Android engines, for a single standard Google Public DNS or Cloudflare DoT endpoint explicitly routed via the selected node, the runtime adds a parallel HTTPS query to the same resolver on port 443. Both transports stay in the same `nameserver`, `fallback` or individual `nameserver-policy` group. No direct resolver is added to that group. This can issue two encrypted queries for an uncached name.
 * Existing multi-server lists, direct or private resolvers, custom ports and resolver parameters are preserved. Disabling DNS disables this behavior. An outage of both paths, the selected node or the DNS needed to find the node can still interrupt connectivity.
 * The controlled service coalesces changes to the default link, including DNS server or address changes that keep the same Android network ID. A node change refreshes DNS caches and retires tagged resolver connections without disconnecting ordinary app sockets. A full network handover can reset all old connections. The independent supervisor reports ready after its DNS setup. The observer can refresh a running independent session when attached.
 * Each startup resolves installed applications to UIDs within the current Android user. Android's system resolver and cache may be shared across applications. An app's own DNS client, cached answers and existing connections may outlive a routing change. This feature never adds unselected packages to the list.
