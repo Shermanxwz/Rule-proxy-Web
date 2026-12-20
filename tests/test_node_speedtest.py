@@ -126,6 +126,7 @@ class _AuthConnectProxy:
         user, pwd = expected_auth
         self.expected_header = "Basic " + base64.b64encode(f"{user}:{pwd}".encode()).decode("ascii")
         self.connect_count = 0
+        self.captured = None
         self.rejected_count = 0
         proxy = self
 
@@ -141,6 +142,17 @@ class _AuthConnectProxy:
                     self.end_headers()
                     return
                 proxy.connect_count += 1
+                if proxy.captured is not None:
+                    # Record the actual destination; never dial fixture names.
+                    proxy.captured.append(self.path)
+                    self.send_response(200, "Connection Established")
+                    self.end_headers()
+                    self.connection.settimeout(2)
+                    try:
+                        self.connection.recv(8192)
+                    except OSError:
+                        pass
+                    return
                 host, port_s = self.path.rsplit(":", 1)
                 upstream = socket.create_connection((host, int(port_s)), timeout=5)
                 self.send_response(200, "Connection Established")

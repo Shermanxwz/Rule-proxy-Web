@@ -379,7 +379,7 @@ def _split_rule_fields(rule: str, index: int) -> list[str]:
     return fields
 
 
-def _compile_rules(value: Any) -> list[str]:
+def _compile_rules(value: Any, target: str = APP_GROUP) -> list[str]:
     if not isinstance(value, list) or any(not isinstance(rule, str) or not rule.strip() for rule in value):
         raise ValueError("rules 必须是由非空规则字符串组成的列表。")
     _validate_rule_set_usage(value)
@@ -420,11 +420,11 @@ def _compile_rules(value: Any) -> list[str]:
         if action.upper() in {"REJECT", "REJECT-DROP"}:
             fields[action_index] = action.upper()
         else:
-            fields[action_index] = APP_GROUP
+            fields[action_index] = target
         compiled.append(",".join(fields))
         has_match = has_match or kind == "MATCH"
     if not has_match:
-        compiled.append(f"MATCH,{APP_GROUP}")
+        compiled.append(f"MATCH,{target}")
     return compiled
 
 
@@ -439,8 +439,9 @@ def compile_config(
     capture_mode: str = "applications",
     probe_port: int | None = None,
     probe_auth: tuple[str, str] | None = None,
+    node_ports: dict[str, int] | None = None,
 ) -> CompiledConfig:
-    """Compile an imported config for one explicitly proxied app listener."""
+    """Build only panel-owned loopback listeners; imported listeners are ignored."""
     mixed_port = _port(mixed_port, "mixed_port")
     if not isinstance(allow_udp, bool):
         raise ValueError("allow_udp must be a boolean")
@@ -608,6 +609,31 @@ def compile_config(
                 "users": [{"username": probe_user, "password": probe_password}],
             }
         )
+    # Use generated rule names, never interpolate a subscription's display
+    # name into a rule. A listener's "proxy" option would bypass REJECT rules.
+    sub_rules = {}
+    taken_ports = {mixed_port, controller_port, probe_port}
+    leaves = {node["name"] for node in selectable}
+    if node_ports and (capture_mode != "applications" or len(node_ports) > 128):
+        raise ValueError("独立入口仅用于按应用模式，最多支持 128 个节点。")
+    if node_ports and len(rules) * len(node_ports) > 500_000:
+        raise ValueError("独立节点与规则总量过大，请精简导入的规则或减少独立节点。")
+    for node, port in (node_ports or {}).items():
+        _valid_name(node, "应用节点")
+        if _port(port, "node_port") in taken_ports:
+            raise ValueError("应用节点入口端口重复。")
+        taken_ports.add(port)
+        route = f"RuleProxyRoute{port}"
+        while route in group_names or route in proxy_names:
+            route += "_"
+        if node in leaves:
+            proxy_groups.append({"name": route, "type": "select", "hidden": True, "proxies": [node]})
+            sub_rules[route] = _compile_rules(imported.get("rules", []), route)
+        else:
+            # Preserve a stale pin on subscription replacement. Never send
+            # externally started Windows applications to a different exit.
+            sub_rules[route] = ["MATCH,REJECT"]
+        listeners.append({**listener, "name": route, "port": port, "rule": route})
     proxy_groups.append(app_group)
     config: dict[str, Any] = {
         "unified-delay": unified,
@@ -624,6 +650,22 @@ def compile_config(
         "proxy-groups": proxy_groups,
         "rules": list(rules),
     }
+    if sub_rules:
+        config["sub-rules"] = sub_rules
+    if allow_udp and capture_mode == "applications":
+        # ProxiFyre sees the IP Windows resolved, even when that answer is
+        # unusable. Recover the web hostname from the request before dialing.
+        # No TLS interception, system DNS changes, or rewriting named CONNECTs.
+        config["sniffer"] = {
+            "enable": True,
+            "force-dns-mapping": False,
+            "parse-pure-ip": True,
+            "override-destination": True,
+            "sniff": {"HTTP": {"ports": [80, 8080]}, "TLS": {"ports": [443, 8443]},
+                      "QUIC": {"ports": [443, 8443]}},
+            "skip-dst-address": ["127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12",
+                                 "192.168.0.0/16", "169.254.0.0/16", "fc00::/7", "fe80::/10"],
+        }
     if capture_mode == "global":
         warnings.append("全局模式把系统代理指向本机核心；不安装 TUN，不改防火墙和 DNS，停止或核心退出后恢复原系统代理。")
     text = yaml.safe_dump(config, allow_unicode=True, sort_keys=False, default_flow_style=False)

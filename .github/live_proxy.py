@@ -4,6 +4,8 @@ import http.client
 import json
 from pathlib import Path
 import secrets
+import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -18,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT/"tests")]
 from ruleproxy.config import compile_config, APP_GROUP, SPEEDTEST_GROUP
 from ruleproxy.speedtest import run_speedtest
+from ruleproxy.app_routes import check_listeners
 from test_node_speedtest import _AuthConnectProxy, _TargetServer
 
 
@@ -33,11 +36,13 @@ def exercise():
         for node in data["proxies"]:
             name = node["name"]
             node.update(type="http", port=gateways[name].port, username="node", password=name)
-        mixed, api, probe = free_ports(3)
+        data["rules"].insert(0, "DOMAIN,blocked.invalid,REJECT")
+        mixed, api, probe, pinned, missing = free_ports(5)
         auth = ("probe",secrets.token_urlsafe(24))
         secret = secrets.token_urlsafe(32)
         compiled = compile_config(yaml.safe_dump(data), secret=secret, controller_port=api, mixed_port=mixed,
-                                  probe_port=probe, probe_auth=auth)
+                                  probe_port=probe, probe_auth=auth, allow_udp=True,
+                                  node_ports={"B": pinned, "deleted": missing})
         config = yaml.safe_load(compiled.text)
         assert config["unified-delay"] is True
         # Resolve only the synthetic upstream proxies inside the disposable test process.
@@ -72,6 +77,45 @@ def exercise():
         assert result["download_peak_mbps"]>0 and result["upload_peak_mbps"]>0
         assert gateways["B"].connect_count>=before+4 and gateways["A"].connect_count==0
         assert call(APP_GROUP)["now"]=="A" and call(SPEEDTEST_GROUP)["now"]=="B"
+        check_listeners({"B": pinned, "deleted": missing}, core)
+        for gateway in gateways.values():
+            gateway.captured = []
+
+        def connect(port, address, server_name=None):
+            with socket.create_connection(("127.0.0.1", port), timeout=4) as conn:
+                conn.sendall(f"CONNECT {address}:443 HTTP/1.1\r\nHost: {address}:443\r\n\r\n".encode())
+                response = http.client.HTTPResponse(conn, method="CONNECT")
+                response.begin()
+                assert response.status == 200
+                if server_name:
+                    sent = ssl.MemoryBIO()
+                    client = ssl.create_default_context().wrap_bio(ssl.MemoryBIO(), sent, server_hostname=server_name)
+                    try:
+                        client.do_handshake()
+                    except ssl.SSLWantReadError:
+                        pass
+                    packet = sent.read()
+                else:
+                    packet = b"GET / HTTP/1.0\r\n\r\n"
+                try:
+                    conn.sendall(packet)
+                    conn.recv(2048)
+                except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
+                    pass
+
+        connect(mixed, "192.0.2.8", "recovered.invalid")
+        connect(pinned, "192.0.2.9", "second.invalid")
+        connect(pinned, "blocked.invalid")
+        connect(missing, "stale.invalid")
+        assert gateways["A"].captured == ["recovered.invalid:443"], gateways["A"].captured
+        assert gateways["B"].captured == ["second.invalid:443"], gateways["B"].captured
+        call(APP_GROUP, {"name":"B"})
+        connect(mixed, "switched.invalid")
+        call(APP_GROUP, {"name":"A"})
+        connect(pinned, "still-pinned.invalid")
+        assert gateways["B"].captured[-2:] == ["switched.invalid:443", "still-pinned.invalid:443"]
+        assert gateways["A"].captured == ["recovered.invalid:443"]
+        print("PASS transparent TLS hostname recovery, independent exits, REJECT and missing pins")
         print("PASS unified delay",ms,"ms",origin.head_count,"HEADs, 407 without auth, A stable, B measured",result)
 
 
