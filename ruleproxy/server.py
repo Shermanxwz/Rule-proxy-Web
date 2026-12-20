@@ -204,6 +204,13 @@ class Handler(BaseHTTPRequestHandler):
                 manager.start()
             elif path == "/api/autostart":
                 manager.set_autostart(data.get("enabled"))
+            elif path == "/api/windows/diagnostics":
+                action = data.get("action")
+                if (action not in ("inspect", "start", "cancel")
+                        or set(data) != ({"action", "confirmed"} if action == "start" else {"action"})
+                        or (action == "start" and data["confirmed"] is not True)):
+                    raise ValueError("诊断请求无效，深度采样需明确确认服务重启。")
+                return self.reply(200, manager.windows_diagnostics(action, data.get("confirmed", False)))
             elif path == "/api/windows/network":
                 if set(data) != {"dns", "ipv6", "excludes"}:
                     raise ValueError("高级网络设置必须包含 DNS、IPv6 策略与排除项。")

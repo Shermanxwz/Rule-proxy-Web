@@ -122,6 +122,89 @@ class BrokerTests(unittest.TestCase):
         self.assertEqual(len(self.broker.compiled['proxies']), 2)
         self.assertEqual(self.broker.snapshot()['path_count'], 2)
 
+    def test_read_only_diagnostics_do_not_restart_or_expose_raw_logs(self):
+        self.handle()
+        calls = list(self.control.calls)
+        for _ in range(3):
+            result = self.handle("route_diagnostics")
+            self.assertEqual(result["engine_pid"], 77)
+            self.assertEqual(result["sample"]["log_level"], "Info")
+            self.assertFalse(result["sample"]["active"])
+            self.assertNotIn("logs", result)
+        for bad in (False, 1, "yes"):
+            with self.assertRaises(policy.ProxyError):
+                self.handle("sample_start", confirmed=bad)
+        with self.assertRaises(policy.ProxyError):
+            self.broker.handle(self.request("sample_start", client_pid=404, confirmed=True), 404, self.sid)
+        self.assertEqual(self.control.calls, calls)
+
+    def test_cancel_and_timeout_restore_identical_policy_and_keep_decisions(self):
+        self.handle()
+        file = self.engine / "app-config.json"
+        before = file.read_bytes()
+        log = self.engine / "logs/logfile.txt"
+        log.parent.mkdir()
+        for cancel in (True, False):
+            sample = self.handle("sample_start", confirmed=True)["sample"]
+            self.assertTrue(sample["active"])
+            self.assertLessEqual(sample["remaining"], 20)
+            self.assertTrue(self.broker._sample_marker.is_file())
+            self.assertEqual(json.loads(file.read_bytes())["logLevel"], "Debug")
+            with log.open("a", encoding="utf-8") as stream:
+                stream.write("Redirecting TCP: 192.0.2.1 : 40000 -> 192.0.2.2 : 443\n")
+            self.assertTrue(self.handle()["unchanged"])
+            with self.assertRaisesRegex(policy.ProxyError, "采样"):
+                self.handle(routing={"network": {"ipv6": "dual"}})
+            with self.assertRaises(policy.ProxyError):
+                self.handle("sample_start", confirmed=True)
+            if cancel:
+                self.handle("sample_cancel")
+            else:
+                self.broker.sample_until = 0
+                self.broker.check_lease()
+            report = self.handle("route_diagnostics")
+            self.assertEqual(report["sample"]["state"], "cancelled" if cancel else "completed")
+            self.assertEqual(report["sample"]["log_level"], "Info")
+            self.assertFalse(report["sample"]["active"])
+            self.assertEqual(len(report["redirects"]), 1)
+            self.assertFalse(self.broker._sample_marker.exists())
+            self.assertEqual(file.read_bytes(), before)
+            self.assertEqual(self.control.state, 4)
+        self.assertEqual(self.control.calls.count("start"), 5)
+
+    def test_sample_start_failure_is_not_a_debug_rollback(self):
+        self.handle()
+        self.control.fail_start = True
+        with self.assertRaises(policy.ProxyError):
+            self.handle("sample_start", confirmed=True)
+        self.assertEqual(json.loads(self.broker._config.read_bytes())["logLevel"], "Info")
+        self.assertFalse(self.broker._sample_marker.exists())
+        self.assertEqual(self.control.state, 4)
+
+    def test_sample_owner_exit_does_not_restart_engine(self):
+        self.handle()
+        self.handle("sample_start", confirmed=True)
+        self.broker.panel.live = False
+        self.broker.check_lease()
+        self.assertEqual(json.loads(self.broker._config.read_bytes())["logLevel"], "Info")
+        self.assertEqual(self.control.state, 1)
+        self.assertEqual(self.control.calls.count("start"), 2)
+
+    def test_service_restart_restores_only_its_interrupted_sample(self):
+        self.handle()
+        self.handle("sample_start", confirmed=True)
+        restarted = service.Broker(self.broker.metadata, self.control)
+        restarted.recover_sample()
+        self.assertEqual(json.loads(restarted._config.read_bytes())["logLevel"], "Info")
+        self.assertEqual(self.control.state, 1)
+        self.assertFalse(restarted._sample_marker.exists())
+        restarted._sample_marker.write_bytes(b"x" * 64)
+        restarted._config.write_bytes(b"external")
+        self.control.state = 4
+        restarted.recover_sample()
+        self.assertEqual(restarted._config.read_bytes(), b"external")
+        self.assertEqual(self.control.state, 4)
+
     def test_identity_and_generation_rejected_before_mutation(self):
         for pid, sid, fields in ((999, self.sid, {}), (101, "S-1-5-21-1-2-3-1001", {}),
                                  (101, self.sid, {"generation": 9})):

@@ -232,7 +232,8 @@ def main():
             page.select_option("#ipv6-policy", "ipv4")
             page.click("#save-windows-network")
             expect(page.locator("#network-feedback")).to_contain_text("已保存")
-            with tempfile.TemporaryDirectory(dir=ROOT) as app_home:
+            # Keep the synthetic app outside the protected product tree.
+            with tempfile.TemporaryDirectory(dir=ROOT.parent) as app_home:
                 image = Path(app_home) / "Editor.exe"
                 image.write_bytes(b"selection only")
                 manager.add_app({"label": "Editor", "path": str(image), "adapter": "environment"})

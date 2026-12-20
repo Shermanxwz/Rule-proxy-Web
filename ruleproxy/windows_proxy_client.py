@@ -113,7 +113,7 @@ class Client:
             api.operation(handle, "write", buffer=ctypes.create_string_buffer(raw, len(raw)), timeout=45)
             output = ctypes.create_string_buffer(MAX_MESSAGE)
             returned = api.operation(handle, "read", buffer=output,
-                                     timeout=90 if operation == "global_start" else 45)
+                                     timeout=90 if operation in {"global_start", "apply", "sample_start", "sample_cancel"} else 45)
             # The broker waits for this bounded ACK before disconnecting, so a
             # completed write cannot discard a response still in the pipe.
             api.operation(handle, "write", buffer=ctypes.create_string_buffer(b"1", 1), timeout=5)

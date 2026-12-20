@@ -371,6 +371,23 @@
           <button id="save-windows-network" type="button" class="button button-secondary">应用网络设置</button>
           <p id="network-feedback" role="status"></p>
         </div>
+        <details class="route-diagnostics" id="route-diagnostics">
+          <summary>实时联网诊断</summary>
+          <p>展开时每 5 秒检查选中应用和子进程、本机 TCP / UDP 表、Mihomo 连接与引擎告警。常规检查不重启服务。UDP 端点或重定向记录本身无法确认出口。</p>
+          <div class="route-actions">
+            <button type="button" class="button button-secondary" id="inspect-routes">立即检查</button>
+            <button type="button" class="button button-secondary" id="start-sample">深度采样 20 秒</button>
+            <button type="button" class="button button-danger-subtle" id="cancel-sample" hidden>结束采样并恢复</button>
+          </div>
+          <p class="route-caution">深度采样开始与结束会短暂重启 ProxiFyre 服务，可能影响现有连接及已退出父进程的在跑子进程继承链。临时 Debug 日志可能包含地址，只保存在本机。</p>
+          <p id="diagnostic-summary" role="status">请先启动核心，并启用至少一个应用。</p>
+          <ul id="diagnostic-warnings"></ul>
+          <div id="diagnostic-rows"></div>
+          <details id="diagnostic-decisions" hidden>
+            <summary>本次逐连接重定向记录</summary>
+            <ul id="diagnostic-events"></ul>
+          </details>
+        </details>
         <div id="app-guard-row" class="background-row" hidden>
           <div>
             <strong>WFP 出站守卫（实验，默认关闭）</strong>

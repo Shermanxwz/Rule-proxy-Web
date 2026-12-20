@@ -71,6 +71,22 @@ class Runtime:
             self._generation = result["generation"]
             return result
 
+    def diagnostics(self, action, confirmed, controller, selected_node):
+        from .windows_proxy_diagnostics import panel_report
+        with self._lock:
+            client = self._connect()
+            self._require_protocol(client.request("status"))
+            if action == "start" and confirmed is True:
+                engine = client.request("sample_start", confirmed=True)
+            elif action == "cancel":
+                engine = client.request("sample_cancel")
+            elif action == "inspect":
+                engine = client.request("route_diagnostics")
+            else:
+                raise ValueError("请先确认短暂重启 ProxiFyre 的影响。")
+            owner = self._metadata["owner_sid"]
+        return panel_report(engine, owner, controller, selected_node)
+
     def antigravity_ipc(self, enabled: bool) -> dict:
         if type(enabled) is not bool:
             raise ValueError('IPC enabled must be a boolean')

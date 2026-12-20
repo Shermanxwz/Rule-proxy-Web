@@ -1,0 +1,101 @@
+"""Safety and discovery checks for movable Windows application installations."""
+import os
+from pathlib import Path
+import socket
+import subprocess
+import tempfile
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import MagicMock, Mock, patch
+
+from ruleproxy import windows_proxy_selection as selection
+from ruleproxy.windows_proxy_policy import ProxyError
+from ruleproxy.windows_proxy_service import _verify_tree, verify_selected_paths
+
+
+class SelectionTests(unittest.TestCase):
+    def test_versioned_update_is_numeric_exact_stays_pinned_and_missing_fails(self):
+        with tempfile.TemporaryDirectory(dir=Path.cwd().parent) as path:
+            root = Path(path)
+            old = root / "app-1.9" / "Gemini.exe"
+            current = root / "app-1.10" / "Gemini.exe"
+            for file in (old, current, root / "app-misc" / "Gemini.exe"):
+                file.parent.mkdir()
+                file.touch()
+            self.assertEqual(selection.current_image(str(old), None), str(current))
+            old.unlink()
+            self.assertEqual(selection.current_image(str(old), "exact"), str(old))
+            for scope in ("directory", "children"):
+                self.assertEqual(selection.current_image(str(old), scope), str(current))
+            current.unlink()
+            with self.assertRaises(ValueError):
+                selection.current_image(str(old), None)
+
+    def test_reject_unanchored_broad_or_custom_pattern_before_opening_files(self):
+        for value in (r"C:\**", r"D:\Other\**", r"C:\Apps\Example\**\*.exe", r"C:\Apps\Example\..\**"):
+            with self.subTest(pattern=value), self.assertRaisesRegex(ProxyError, "锚定"):
+                verify_selected_paths([r"C:\Apps\Example\Main.exe"], {"proxies": [{"appNames": [value]}]})
+
+    def test_tree_budget_shell_and_reparse_escape(self):
+        with tempfile.TemporaryDirectory() as path:
+            root = Path(path)
+            folder = root / "Application"
+            folder.mkdir()
+            shell = folder / "pwsh.exe"
+            shell.touch()
+            with self.assertRaisesRegex(ProxyError, "上限"):
+                _verify_tree(folder, [0], time.monotonic() + 10)
+            with self.assertRaisesRegex(ProxyError, "终端"):
+                _verify_tree(folder, [100], time.monotonic() + 10)
+            shell.unlink()
+            other = root / "Other"
+            other.mkdir()
+            (other / "Main.exe").touch()
+            alias = folder / "app-3"
+            if os.name == "nt":
+                subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(alias), str(other)],
+                               check=True, capture_output=True)
+            else:
+                alias.symlink_to(other, target_is_directory=True)
+            with self.assertRaisesRegex(ProxyError, "重解析"):
+                _verify_tree(folder, [100], time.monotonic() + 10)
+            with self.assertRaisesRegex(ValueError, "重解析"):
+                selection.check_image_path(alias / "Main.exe")
+
+    def test_auto_family_requires_route_and_real_node_result(self):
+        node = {"name": "A/B"}
+        compiled = SimpleNamespace(config={"proxies": [node]}, selected_node=node["name"])
+        route = MagicMock()
+        route.return_value.__enter__.return_value.getsockname.return_value = ("2001:db8::1", 50000)
+        controller = Mock(return_value={"delay": 55})
+        with patch.object(socket, "has_ipv6", True), patch.object(socket, "socket", route):
+            self.assertTrue(selection.ipv6_available(compiled, controller))
+            self.assertIn("/proxies/A%2FB/delay?", controller.call_args.args[1])
+            for value in ({}, {"delay": False}, {"delay": 0}, None):
+                controller.return_value = value
+                self.assertFalse(selection.ipv6_available(compiled, controller))
+            controller.reset_mock()
+            route.side_effect = OSError()
+            self.assertFalse(selection.ipv6_available(compiled, controller))
+            controller.assert_not_called()
+            node["ipv6"] = False
+            route.reset_mock()
+            self.assertFalse(selection.ipv6_available(compiled, controller))
+            route.assert_not_called()
+
+    def test_auto_probe_per_node_and_process_manual_policy_never_probes(self):
+        manager = SimpleNamespace(settings={"apps": []}, core=SimpleNamespace(pid=75),
+                                  compiled=SimpleNamespace(selected_node="A"), _controller=Mock())
+        with patch.object(selection, "ipv6_available", side_effect=[True, False, True]) as probe:
+            self.assertEqual(selection.routing_options(manager, live=False), {})
+            self.assertTrue(selection.routing_options(manager, live=True)["ipv6_available"])
+            self.assertTrue(selection.routing_options(manager, live=True)["ipv6_available"])
+            manager.compiled.selected_node = "B"
+            self.assertFalse(selection.routing_options(manager, live=True)["ipv6_available"])
+            manager.core.pid += 1
+            self.assertTrue(selection.routing_options(manager, live=True)["ipv6_available"])
+            for mode in ("dual", "ipv4"):
+                manager.settings["windows_network"] = {"ipv6": mode}
+                self.assertNotIn("ipv6_available", selection.routing_options(manager, live=True))
+            self.assertEqual(probe.call_count, 3)

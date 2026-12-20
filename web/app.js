@@ -1254,8 +1254,88 @@
     if (!result && state) render(state);  // put the switch back when the change failed
   });
 
+  const routePanel = $('route-diagnostics');
+  let inspecting = false;
+  function diagnosticControls(sample) {
+    const ready = !inspecting && !busy && !!state?.running && isWindows() && !isGlobal()
+      && !!state?.apps?.some(app => app.enabled);
+    $('inspect-routes').disabled = !ready;
+    $('start-sample').disabled = !ready;
+    $('start-sample').hidden = !!sample?.active;
+    $('cancel-sample').hidden = !sample?.active;
+    $('cancel-sample').disabled = !ready;
+  }
+  function renderDiagnostics(value) {
+    const sample = value.sample;
+    const phase = sample.active ? '深度采样中，剩余 ' + sample.remaining + ' 秒'
+      : ({ completed: '采样完成', cancelled: '已取消采样', restore_failed: '恢复未确认',
+           failed: '采样失败' }[sample.state] || '常规检查');
+    const session = { off: '未请求', running: '已启动', missing: '未启动', unknown: '无法确认' };
+    const stats = ['已走代理 ' + value.counts.proxied, '存在直连外联 ' + value.counts.direct,
+      '被阻断 ' + value.counts.blocked, '无法确认 ' + value.counts.unknown];
+    $('diagnostic-summary').textContent = [phase, sample.log_level, value.running ? '引擎运行中' : '引擎未运行',
+      'ETW ' + session[value.etw.state], value.controller_available ? '已读取 Mihomo' : 'Mihomo 未确认',
+      ...stats, new Date(value.captured_at * 1000).toLocaleTimeString()].join(' · ');
+    $('diagnostic-warnings').replaceChildren(...value.warnings.map(line => textElement('li', '', line)));
+    const rows = value.rows.map(item => {
+      const line = textElement('div', 'route-observation');
+      const target = item.remote ? ' → ' + item.remote + ' / ' + item.remote_port : '';
+      const title = item.pid ? item.process + ' · PID ' + item.pid + (item.depth ? ' · 子进程' : '') : '引擎报告';
+      line.append(textElement('strong', 'route-' + item.state, item.label),
+        textElement('span', '', title + ' · ' + item.protocol + (item.port ? ' / ' + item.port : '') + target),
+        textElement('small', '', item.reason));
+      return line;
+    });
+    if (!rows.length) rows.push(textElement('p', '', '无法确认 · 本次未找到可归属的活跃连接，请在应用内发起一次联网操作。'));
+    $('diagnostic-rows').replaceChildren(...rows);
+    $('diagnostic-decisions').hidden = !value.decisions.length;
+    $('diagnostic-events').replaceChildren(...value.decisions.map(item => textElement('li', '',
+      item.network.toUpperCase() + ' / ' + item.local_port + ' → ' + (item.dns ? 'DNS' : item.remote + ' / ' + item.remote_port))));
+  }
+  async function inspectRoutes(action = 'inspect') {
+    if (busy || inspecting || stopped || !state?.token || !isWindows() || isGlobal()) return;
+    if (!state.running || !state.apps.some(app => app.enabled)) return;
+    const body = { action };
+    if (action === 'start') {
+      if (!window.confirm('开启 20 秒深度采样？开始与结束会短暂重启 ProxiFyre 服务，可能影响现有连接及已退出父进程的在跑子进程继承链。结束或取消后自动恢复 Info。')) return;
+      body.confirmed = true;
+    }
+    let sample = state.protection?.status?.sample;
+    inspecting = true;
+    diagnosticControls(sample);
+    try {
+      const response = await fetch('/api/windows/diagnostics', { method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-RuleProxy-Token': state.token },
+        body: JSON.stringify(body) });
+      const value = await response.json();
+      if (!response.ok) throw new Error(value.error || '无法确认联网状态。');
+      sample = value.sample;
+      renderDiagnostics(value);
+    } catch (error) {
+      clearDiagnostics(error.message);
+    } finally {
+      inspecting = false;
+      diagnosticControls(sample);
+    }
+  }
+  function clearDiagnostics(message) {
+    $('diagnostic-summary').textContent = message;
+    $('diagnostic-rows').replaceChildren();
+    $('diagnostic-warnings').replaceChildren();
+    $('diagnostic-events').replaceChildren();
+    $('diagnostic-decisions').hidden = true;
+  }
+  routePanel?.addEventListener('toggle', () => { if (routePanel.open) inspectRoutes(); });
+  $('inspect-routes')?.addEventListener('click', () => inspectRoutes());
+  $('start-sample')?.addEventListener('click', () => inspectRoutes('start'));
+  $('cancel-sample')?.addEventListener('click', () => inspectRoutes('cancel'));
+
   let savedNetwork = '';
   function renderNetwork(next) {
+    if (routePanel) {
+      diagnosticControls(next.protection?.status?.sample);
+      if (!next.running || !next.apps?.some(app => app.enabled)) clearDiagnostics('请先启动核心，并启用至少一个应用。');
+    }
     const network = next.windows_network;
     const signature = JSON.stringify(network);
     if (signature !== savedNetwork) {
@@ -1445,5 +1525,6 @@
     if (document.hidden && ++hiddenTicks < 6) return;
     hiddenTicks = 0;
     readState({ quiet: true });
+    if (routePanel?.open && ui.advancedNetwork.open && !document.hidden) inspectRoutes();
   }, 5000);
 })();

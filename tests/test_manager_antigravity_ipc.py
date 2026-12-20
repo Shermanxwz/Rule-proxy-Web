@@ -18,11 +18,13 @@ class ManagerIPCTests(unittest.TestCase):
         self.m, self.ns = fixture_module.fixture(actual_import=True)
         self.m.directory = Path('not-read-or-written')
         self.backend = self.m._windows_backend
+        # Keep these IPC tests offline and exercise the default policy compiler.
+        self.m.compiled = None
         # Exercise real grouping rather than letting a path mock invent intent.
         del self.m._selected_windows_paths
         self.m._bind_store_app = Mock()
         package = ModuleType('ruleproxy')
-        package.__path__ = []
+        package.__path__ = [str(fixture_module.SOURCE.parent)]
         self.recognize = Mock(side_effect=lambda path: path == 'Antigravity.exe')
         self.agy_paths = Mock(return_value=['Antigravity.exe', 'language_server.exe'])
         self.gemini_paths = Mock(return_value=['Gemini.exe', 'gemini_helper.exe'])

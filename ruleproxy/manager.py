@@ -598,6 +598,20 @@ class Manager:
         if sys.platform != "win32" or self.capture_mode != "applications":
             raise ValueError("此功能只适用于 Windows 选中应用模式。")
 
+    def windows_diagnostics(self, action, confirmed=False):
+        with self.lock:
+            self._require_windows_apps()
+            if not self.core or self.core.poll() is not None or not self._windows_paths:
+                raise ValueError("请先启动核心，并启用至少一个应用。")
+            backend = self.windows_backend()
+            node = self.compiled.selected_node
+            core = self.core
+        result = backend.diagnostics(action, confirmed, self._controller, node)
+        with self.lock:
+            if self.core is not core or core.poll() is not None or node != self.compiled.selected_node:
+                raise ValueError("核心或节点发生变化，请重新查看诊断。")
+        return result
+
     def set_windows_scope(self, ident, scope):
         from .windows_proxy_policy import SCOPES, install_root
         with self.lock:

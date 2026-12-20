@@ -9,7 +9,7 @@ from pathlib import PureWindowsPath
 import re
 
 SCHEMA_VERSION = 2
-V2_OPS = frozenset({"apply"})
+V2_OPS = frozenset({"apply", "route_diagnostics", "sample_start", "sample_cancel"})
 SERVICE_NAME = "RuleProxyControl"
 ENGINE_SERVICE_NAME = "ProxiFyreService"
 # A UTF-8 YAML source has its own 2 MiB bound. JSON escaping can at most
@@ -234,7 +234,7 @@ def route_options(selected: list[str], routing, **directories) -> tuple[dict, di
     result = {}
     for path, scope in scopes.items():
         key = ntpath.normcase(_absolute(path))
-        if key not in keys or key in result or scope not in SCOPES:
+        if key not in keys or key in result or not isinstance(scope, str) or scope not in SCOPES:
             raise ProxyError("invalid_policy", "请为所选主程序指定唯一的有效接管范围。")
         result[key] = scope
     dual = network["ipv6"] == "dual" or (network["ipv6"] == "auto" and available)
@@ -383,6 +383,7 @@ def decode_request(raw: bytes) -> dict:
     if not isinstance(operation, str):
         raise ProxyError("invalid_request", "请求操作无效。")
     extra = {"apply": {"paths", "proxy_port", "mihomo_pid", "generation", "routing"},
+             "sample_start": {"confirmed"},
              "global_start": {"source", "secret", "mixed_port", "controller_port", "selected_node", "require_strict"},
              "global_select_node": {"selected_node"},
              "app_guard_apply": {"proxy_port"}, "app_guard_revoke": set(),
@@ -402,6 +403,8 @@ def decode_request(raw: bytes) -> dict:
         raise ProxyError("invalid_request", "IPC enabled must be a boolean")
     if operation == 'local_ipc':
         normalize_ipc_groups(request['groups'])
+    if operation == "sample_start" and request["confirmed"] is not True:
+        raise ProxyError("invalid_request", "请先确认服务重启和子进程继承风险。")
     if operation == "apply":
         if not isinstance(request["routing"], dict):
             raise ProxyError("invalid_policy", "应用接管策略必须为对象。")
