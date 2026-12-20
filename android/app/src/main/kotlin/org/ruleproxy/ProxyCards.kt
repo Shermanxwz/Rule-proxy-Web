@@ -73,6 +73,7 @@ internal fun rankedNodes(order: List<String>, sort: Int, results: Map<String,Mea
         } ?: Double.POSITIVE_INFINITY
     }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun Proxies(navigate:(Int)->Unit) {
     val profile=Store.profile
@@ -105,34 +106,42 @@ internal fun Proxies(navigate:(Int)->Unit) {
     val actionShape = RoundedCornerShape(15.dp)
     val sorts = listOf(text("自定义","Custom"), text("延迟","Latency"), text("下载","Download"), text("上传","Upload"))
     val canEdit = names.size > 1 && !busy && !Store.working && !Store.starting && !Store.stopping
-    Row(Modifier.fillMaxWidth().heightIn(min=58.dp), verticalAlignment=Alignment.CenterVertically) {
-        Text(text("代理","Proxies"),fontSize=23.sp,letterSpacing=(-0.6).sp,fontWeight=FontWeight.Bold)
-        Spacer(Modifier.width(8.dp))
-        Surface(shape=RoundedCornerShape(9.dp),color=palette.outlineVariant.copy(alpha=.52f)) {
-            Text(names.size.toString(),Modifier.padding(horizontal=8.dp,vertical=2.dp),
-                fontSize=12.sp,lineHeight=17.sp,fontWeight=FontWeight.Medium,color=muted)
-        }
-        Spacer(Modifier.weight(1f))
-        if (names.size>1) Box {
-            TextButton({ menu=true },contentPadding=PaddingValues(horizontal=6.dp)) {
-                Text(sorts[sort],fontSize=13.sp,color=muted)
-                Symbol(Mark.Down,muted,Modifier.size(16.dp))
-            }
-            DropdownMenu(menu,{ menu=false }) {
-                sorts.forEachIndexed { index,label ->
-                    DropdownMenuItem(text={ Text(label) },onClick={ sort=index; menu=false; list.requestScrollToItem(0) },
-                        trailingIcon={ if (sort==index) Symbol(Mark.Check,accent) })
-                }
-                if (sort!=0) {
-                    HorizontalDivider()
-                    DropdownMenuItem(enabled=canEdit,text={ Text(text("保存顺序","Save order")) },onClick={
-                        menu=false
-                        Store.order(names) { sort=0; list.requestScrollToItem(0) }
-                    })
-                }
+    // Keep the two actions together if the heading and controls need separate lines.
+    FlowRow(Modifier.fillMaxWidth().heightIn(min=58.dp),
+        horizontalArrangement=Arrangement.SpaceBetween,verticalArrangement=Arrangement.Center) {
+        Row(Modifier.heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically) {
+            Text(text("代理","Proxies"),fontSize=23.sp,letterSpacing=(-0.6).sp,fontWeight=FontWeight.Bold)
+            Spacer(Modifier.width(8.dp))
+            Surface(shape=RoundedCornerShape(9.dp),color=palette.outlineVariant.copy(alpha=.52f)) {
+                Text(names.size.toString(),Modifier.padding(horizontal=8.dp,vertical=2.dp),
+                    fontSize=12.sp,lineHeight=17.sp,fontWeight=FontWeight.Medium,color=muted)
             }
         }
-        if (names.size>1) {
+        if (names.size>1) Row(Modifier.heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically) {
+            Box {
+                TextButton({ menu=true },contentPadding=PaddingValues(horizontal=6.dp)) {
+                    Text(sorts[sort],fontSize=13.sp,color=muted)
+                    Symbol(Mark.Down,muted,Modifier.size(16.dp))
+                }
+                DropdownMenu(menu,{ menu=false },shape=RoundedCornerShape(16.dp),
+                    containerColor=palette.surface,shadowElevation=6.dp,
+                    border=BorderStroke(1.dp,palette.outlineVariant)) {
+                    sorts.forEachIndexed { index,label ->
+                        DropdownMenuItem(text={
+                            Text(label,color=if (index==sort) accent else palette.onSurface,
+                                fontWeight=if (index==sort) FontWeight.SemiBold else FontWeight.Normal)
+                        },onClick={ sort=index; menu=false; list.requestScrollToItem(0) },
+                            trailingIcon={ if (sort==index) Symbol(Mark.Check,accent) })
+                    }
+                    if (sort!=0) {
+                        HorizontalDivider()
+                        DropdownMenuItem(enabled=canEdit,text={ Text(text("保存顺序","Save order")) },onClick={
+                            menu=false
+                            Store.order(names) { sort=0; list.requestScrollToItem(0) }
+                        })
+                    }
+                }
+            }
             TextButton(onClick={ editing=true },enabled=canEdit,contentPadding=PaddingValues(horizontal=5.dp)) {
                 Symbol(Mark.Arrange,LocalContentColor.current)
                 Spacer(Modifier.width(4.dp))

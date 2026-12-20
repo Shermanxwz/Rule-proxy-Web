@@ -107,10 +107,21 @@ private fun ComponentActivity.Dashboard() {
             isAppearanceLightNavigationBars=!dark
         }
     }
-    val colors=if (dark) darkColorScheme(primary=Color(0xFF75D9B7),background=Color(0xFF101815),
-        surface=Color(0xFF1B2622),onSurfaceVariant=Color(0xFFB1C5BD),surfaceVariant=Color(0xFF33473F),outline=Color(0xFF839C92),outlineVariant=Color(0xFF344D42),primaryContainer=Color(0xFF204D40),onPrimaryContainer=Color(0xFFA5F0D8))
-        else lightColorScheme(primary=Jade,background=Color(0xFFF2F6F4),surface=Color.White,
-            onSurface=Color(0xFF122D24),onSurfaceVariant=Color(0xFF53695F),surfaceVariant=Color(0xFFE5EEE9),outline=Color(0xFF7A9188),outlineVariant=Color(0xFFDCE8E2),primaryContainer=Color(0xFFE1F4EB),onPrimaryContainer=Color(0xFF10563F))
+    val colors=if (dark) darkColorScheme(
+        primary=Color(0xFF75D9B7),onPrimary=Color(0xFF073D30),
+        primaryContainer=Color(0xFF204D40),onPrimaryContainer=Color(0xFFA5F0D8),
+        background=Color(0xFF101815),onBackground=Color(0xFFE6F1EB),
+        surface=Color(0xFF1B2622),onSurface=Color(0xFFE6F1EB),
+        surfaceVariant=Color(0xFF33473F),onSurfaceVariant=Color(0xFFB1C5BD),
+        outline=Color(0xFF839C92),outlineVariant=Color(0xFF344D42)
+    ) else lightColorScheme(
+        primary=Jade,onPrimary=Color.White,
+        primaryContainer=Color(0xFFE1F4EB),onPrimaryContainer=Color(0xFF10563F),
+        background=Color(0xFFF2F6F4),onBackground=Color(0xFF122D24),
+        surface=Color.White,onSurface=Color(0xFF122D24),
+        surfaceVariant=Color(0xFFE5EEE9),onSurfaceVariant=Color(0xFF53695F),
+        outline=Color(0xFF7A9188),outlineVariant=Color(0xFFDCE8E2)
+    )
     MaterialTheme(colorScheme=colors) {
         var page by rememberSaveable { mutableIntStateOf(0) }
         val tabs=listOf(text("首页","Home"),text("代理","Proxies"),text("配置","Profiles"),text("设置","Settings"))

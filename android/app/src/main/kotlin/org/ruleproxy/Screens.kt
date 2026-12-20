@@ -71,7 +71,7 @@ internal fun Profiles(navigate:(Int)->Unit) {
     val editable=Store.idle && !Store.working
     val removable=editable && !Store.independent && !Resident.publishing
     remove?.let { id ->
-        AlertDialog(onDismissRequest={ remove=null },
+        AlertDialog(containerColor=MaterialTheme.colorScheme.surface,onDismissRequest={ remove=null },
             title={ Text(text("从本机移除配置？","Remove local profile?")) },
             text={ Text(Store.title(id)+"\n\n"+text(
                 "只移除应用内的本地配置，保留源文件和 WebDAV 上的内容。此操作无法撤销。",
