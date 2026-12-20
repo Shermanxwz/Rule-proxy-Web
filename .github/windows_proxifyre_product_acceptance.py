@@ -1071,11 +1071,21 @@ print(os.getpid(), child.pid)
             visible_web_cards("applications")
         api("/api/stop", {})
         from ruleproxy import system_proxy
+        from ruleproxy.windows_wininet import query_flags
+        # A first WinINet API call can initialize an empty user profile.
+        # Inspect the untouched registry first. The transaction records the
+        # flag value before applying manual mode, without an extra probe.
         before = system_proxy._win_read()
+        result["wininet_initially_absent"] = [k for k, v in before.items() if v is None]
         api("/api/mode", {"capture_mode": "global"})
         pin = "/api/apps/" + selected_id + "/node"
         api(pin, {"node": "A"})
         state = api("/api/start", {})
+        journal = LAB / "actors/user-state" / system_proxy.BACKUP
+        snapshot = json.loads(journal.read_bytes())
+        result["wininet_snapshot_delta"] = system_proxy._win_readback_details(before, snapshot["previous"])
+        check("wininet_original_stored", snapshot["previous"] == before)
+        before_flags = snapshot["connection_flags"]["previous"]
         check("wininet_and_pin", state["selected_node"] == "B" and state["system_proxy_managed"]
               and system_proxy._win_is_ours(spec["proxy_port"]))
         phase("global_pin_a", "selected", "A")
@@ -1088,8 +1098,10 @@ print(os.getpid(), child.pid)
         check("wininet_still_active", system_proxy._win_is_ours(spec["proxy_port"]))
         api("/api/stop", {})
         after = system_proxy._win_read()
-        check("wininet_restored", all(before.get(k) == after.get(k) for k in ("ProxyServer", "ProxyOverride"))
-              and (before.get("ProxyEnable") or [0])[0] == (after.get("ProxyEnable") or [0])[0])
+        result["wininet_difference"] = system_proxy._win_readback_details(before, after)
+        restored_flags = query_flags()
+        result["wininet_query_changes"] = system_proxy._win_readback_details(after, system_proxy._win_read())
+        check("wininet_restored", before == after and before_flags == restored_flags and not journal.exists())
         api("/api/mode", {"capture_mode": "applications"})
         api("/api/quit", {})
         panel.wait(timeout=10)

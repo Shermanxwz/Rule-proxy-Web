@@ -13,6 +13,7 @@ import stat
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 import zipfile
 
@@ -142,6 +143,22 @@ def check_upgrade(harness, bundle, spec, username, password, owner, report, fixt
                 raise RuntimeError("The upgraded controller changed an application or network default")
             for image in ("selected", "helper"):
                 route("legacy" if previous is None else "upgraded", image)
+            if previous is None and version == "0.5.7":
+                # The published panel can report an IPC error *after* committing
+                # its filters. Verify the actual guards and interrupt this lab
+                # panel so a normal stop cannot clean them before the upgrade.
+                try:
+                    api("/api/app-guard", {"enabled": True})
+                except urllib.error.HTTPError as error:
+                    if error.code != 400:
+                        raise
+                    error.close()
+                guard = api()["protection"]["status"]["app_guard"]
+                if guard.get("active") is not True or guard.get("app_count") != 2:
+                    raise RuntimeError("Published guard did not protect both disposable actors")
+                process.terminate()
+                process.wait(timeout=15)
+                return ident
             api("/api/stop", {})
             api("/api/quit", {})
             if process.wait(timeout=30):
@@ -150,6 +167,38 @@ def check_upgrade(harness, bundle, spec, username, password, owner, report, fixt
         finally:
             process.terminate()
             process.close()
+
+    def legacy_filters(present):
+        # Read the installed provider and layer under the original owner's
+        # identity. Never create a filter from current product code.
+        program = """
+import json, sys, time
+from pathlib import Path
+from ruleproxy.windows_proxy_service import ServiceControl
+from ruleproxy.windows_app_guard import AppGuard, _Engine
+metadata = json.loads((Path(sys.argv[1]) / "deployment.json").read_bytes())
+control = ServiceControl()
+for _ in range(100):
+    if control.status()["state"] == 1:
+        break
+    time.sleep(.2)
+else:
+    raise RuntimeError("Proxy engine never released")
+guard = AppGuard(metadata)
+expected = sys.argv[2] == "present"
+with _Engine() as engine:
+    if guard._owned_provider(engine) != expected or guard._owned_sublayer(engine) != expected:
+        raise RuntimeError("Unexpected legacy WFP registration")
+if expected and guard.status().get("app_count") != 2:
+    raise RuntimeError("Lost the persistent WFP fixture before setup")
+"""
+        stage = "present" if present else "removed"
+        probe = subprocess.run([installed / "python/python.exe", "-I", "-S", "-B", "-c", program,
+                                str(installed), stage], capture_output=True, timeout=45)
+        if probe.returncode:
+            cause = probe.stderr.decode("utf8", "replace").splitlines()[-1:]
+            raise RuntimeError("Legacy filters check failed: " + str(cause)[:155])
+        report["checks"]["legacy_filters_" + stage] = True
 
     def preferences(stage):
         # Use the shipped legacy lease writer once. Closing only its lock
@@ -232,6 +281,8 @@ elif not receipt.is_file() or current.get("proxy") == original["proxy"] or curre
     legacy = stage_release(lab, bundle, version, name)
     install(legacy, "install_legacy")
     ident = panel()
+    if version == "0.5.7":
+        legacy_filters(True)
     preferences("create")
     # The new code must direct the operator to Setup before sending a v3 apply.
     probe = subprocess.run([str(bundle / "python/python.exe"), "-I", "-S", "-B", "-c",
@@ -248,6 +299,8 @@ elif not receipt.is_file() or current.get("proxy") == original["proxy"] or curre
     for step in ("upgrade_in_place", "repair_in_place"):
         if install(bundle, step) != "2.11.0" or hashes() != before:
             raise RuntimeError(f"Setup failed to preserve v{version} user files")
+        if version == "0.5.7":
+            legacy_filters(False)
     preferences("pending")
     panel(ident)
     preferences("restored")

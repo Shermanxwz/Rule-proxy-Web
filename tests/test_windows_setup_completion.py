@@ -42,7 +42,7 @@ class ExistingDeploymentVerificationCodeTests(unittest.TestCase):
                             exec(compile(code, '<installer-deployment-verifier>', 'exec'), {})
                         if mode != 'unsafe-service':
                             control.verify.assert_not_called()
-                    load.assert_called_once_with(ROOT)
+                    load.assert_called_once_with(ROOT, for_upgrade=True)
 
 
 @unittest.skipUnless(os.name == 'nt', 'requires native Windows PowerShell and shortcut COM')

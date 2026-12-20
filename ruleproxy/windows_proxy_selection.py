@@ -193,15 +193,22 @@ def routing_options(manager, *, live: bool) -> dict:
             if key in images and images[key][1] != name:
                 raise ValueError("同一辅助程序不能同时走不同节点，请检查相关程序路径。")
             images[key] = (path, name)
+    # Validate overlapping directory claims at edit time, including when
+    # stopped. Dry-run ports only distinguish node identities, never bind.
     if live:
-        for path, name in images.values():
-            if name:
-                port = manager._node_ports.get(name)
-                if not port:
-                    raise ValueError("独立入口未准备好，请重新启动代理。")
-                pinned[path] = port
-        if pinned:
-            options["path_ports"] = pinned
+        ports = getattr(manager, "_node_ports", {})
+    else:
+        names = dict.fromkeys(name for _, name in images.values() if name)
+        candidates = (p for p in range(65535, 1024, -1) if p != manager.mixed_port)
+        ports = dict(zip(names, candidates))
+    for path, name in images.values():
+        if name:
+            port = ports.get(name)
+            if not port:
+                raise ValueError("独立入口未准备好，请重新启动代理。")
+            pinned[path] = port
+    if pinned:
+        options["path_ports"] = pinned
     if live and network["ipv6"] == "auto" and getattr(manager, "compiled", None) is not None:
         identity = (manager.core.pid, manager.compiled.selected_node)
         if getattr(manager, "_ipv6_probe_key", None) != identity:

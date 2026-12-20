@@ -138,6 +138,22 @@ class CardRoutingTests(unittest.TestCase):
                 self.assertEqual(m.app("demo")["proxy_node"], "Alpha")
                 self.assertEqual(m.app("pwa")["proxy_node"], "B, Net")
 
+    def test_directory_collision_rejected_before_saving_while_core_is_off(self):
+        m = self.m
+        m.settings["apps"] = [
+            dict(self.app, id="one", path=r"C:\Apps\Suite\One.exe", windows_scope="directory"),
+            dict(self.app, id="two", path=r"C:\Apps\Suite\Two.exe", windows_scope="directory"),
+        ]
+        with patch("ruleproxy.manager.sys.platform", "win32"), patch.object(m, "_bind_store_app"), \
+                patch.object(m, "_plan_ports", side_effect=AssertionError("must not allocate live ports")):
+            with self.assertRaisesRegex(RuntimeError, "相同路径|重叠"):
+                m.set_app_node("two", "B, Net")
+            self.assertNotIn("proxy_node", m.app("two"))
+            m.set_windows_scope("two", "exact")
+            m.set_app_node("two", "B, Net")
+            self.assertEqual(m.app("two")["proxy_node"], "B, Net")
+            self.assertEqual(m._node_ports, {})
+
     def test_settings_upgrade_keeps_ipv6_and_profiles_only(self):
         old = {"windows_app_guard": True, "windows_network": {"dns": {"mode": "Proxy"},
                "ipv6": "dual", "excludes": ["retired.exe"]}, "apps": [self.app]}
