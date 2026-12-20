@@ -1,19 +1,19 @@
-## RuleProxy 0.5.6
+## RuleProxy 0.5.7
 
-### Android 代理页和分应用修复
+### Windows 按应用代理升级与分级诊断
 
-- 在「代理 → 调整顺序」拖动卡片右侧的手柄，取消或保存。保存后仍使用当前节点，重开应用保留顺序，手动 WebDAV 同步可带到桌面端。未测速时隐藏空白数据。快速滑动遇到中间触控事件丢失时，避免误选起点的节点。可按延迟、下载或上传速度预览排序，点「保存顺序」后才会改写自定义顺序。
-- 修复 TUN ROOT 分应用模式可能错误接管相邻 UID 的问题。TPROXY ROOT 按应用范围处理本机 TCP 和 UDP 端口 53 查询，避免未选应用的独立 DNS 请求依赖代理节点。系统解析器和缓存仍可能由多个应用共享。刷新缓存时不再调用可能清除 DNS 服务器配置的旧命令。
-- 修复 Android 15 在强行停止应用后重新打开时可能误触发开机自启的问题。手动停止后保持停止，真正重启设备仍按设置自动连接。
-- 本地 YAML 导入会等待代理状态确认，避免从系统文件选择器返回时小文件偶发导入失败。停止代理并关闭独立守护后，可移除本机配置，源文件和 WebDAV 不受影响。
-- 可覆盖升级。独立 Root 守护会保留当前连接。若首页提示仍在运行旧版，点「停止」再点「启动」应用新规则。桌面端同步版本号和文档。
+- **升级至 ProxiFyre 2.11.0**：完整固定官方安装资产、Burn 清单与 MSI 内文件校验，首页保持「选中应用」与「全局系统代理（WinINet）」两种模式，不引入虚拟网卡 TUN。请停止旧版面板后运行新版 `Setup-Windows.cmd` 原地升级引擎与控制服务。
+- **三档应用接管范围与显式直连排除**：支持「仅主程序（整路径精确匹配）」「主程序及安装目录内辅助程序（受控 `**` 通配符）」「主程序及全部子进程（ETW 启动链继承）」三档独立配置与智能推荐；子进程继承规则自动优先于目录规则。默认模式解除 Gemini 固定 `app.asar` 哈希锁和 Antigravity 固定双 EXE 限制，软件更新换目录后无需重新配置，同时保留旧版偏好恢复机制。高级设置支持按行填写 `RdpSync.exe` 等直连排除项。
+- **全机 DNS 代理（默认关闭）与 IPv6 策略**：默认保持 `Direct`（TCP/UDP 53 均直连），未选应用零干扰；高级设置提供可选全机 DNS 代理及目标 IP 覆盖。IPv6 支持自动检测、允许双栈或仅 IPv4（阻断匹配应用 IPv6 泄漏迫使回退 IPv4），切换节点自动重检。
+- **完整策略重载与分级实时联网诊断**：修复仅修改接管范围、排除项、DNS、地址族或日志级别时跳过引擎重载的问题。常规诊断无需重启服务，结合连接表、Mihomo `/connections`、ETW 丢失计数与引擎告警区分「已走代理 / 存在直连外联 / 被阻断 / 无法确认」；需二次确认后才启用限时 20 秒的私有 DACL Debug 采样，结束、取消或异常后自动恢复 `Info` 并清理临时抓包文件。实验性 WFP 出站守卫保留在高级设置且默认关闭。
+- Android 端与 WebDAV 同步格式保持不变，同步升级版本号便于统一管理。
 
-### Android proxy cards and per-app routing
+### Windows per-app routing upgrade and tiered diagnostics
 
-- In Proxies → Reorder, drag the handles and cancel or save. Saving keeps the active node and survives a restart. Sync manually over WebDAV to share the order with desktop. Unmeasured cards hide empty rates. A swipe missing intermediate touch events no longer selects the card under the initial press. Preview latency, download or upload rankings and use Save order to replace your custom order.
-- TUN ROOT now keeps neighboring UIDs out of selected-app routes. TPROXY ROOT applies the app policy to local TCP and UDP port 53 traffic so independent queries from unselected apps can bypass the proxy. Android can still share its system resolver and cache. Cache refresh no longer invokes a legacy command that can remove configured DNS servers.
-- On Android 15, reopening a force-stopped app no longer treats a repeated boot broadcast as a device restart. An opted-in connection can still start after a real reboot.
-- Small local YAML imports wait for the proxy service to report its state after returning from the document picker. With the proxy stopped and independent mode off, you can remove a local profile while keeping the source file and WebDAV intact.
-- Install over the previous release. Independent Root keeps your connection active. If Home reports a previous version still running, tap Stop and then Start to apply the new rules. Desktop changes are limited to documentation and versioning.
+- **Upgraded to ProxiFyre 2.11.0**: Official installer assets, Burn manifest and MSI file hashes are pinned. The dashboard stays focused on Selected apps and Global system proxy (WinINet) with no TUN virtual adapter. Stop the previous dashboard and run the new `Setup-Windows.cmd` to upgrade both services in place.
+- **Three per-app scopes and explicit direct exclusions**: Choose exact executable whole-path matching, recursive installation directory (`**`), or ETW child-process inheritance (`includeChildren`), with smart recommendations that keep inheritance rules ahead of directory wildcards. Normal per-app mode removes the fixed Gemini `app.asar` hash gate and Antigravity fixed binary pair so versioned updates keep working while preserving legacy profile recovery. Add direct exclusions such as `RdpSync.exe` in advanced settings.
+- **Optional system-wide DNS proxy (off by default) and IPv6 controls**: `Direct` remains the default for both TCP and UDP port 53 so unselected apps stay untouched. Optional `Proxy` mode supports IP/port overrides and fails closed while active. IPv6 supports automatic detection (re-evaluated on node switches), dual-stack, or IPv4-only blocking to trigger IPv4 fallback.
+- **Full policy diffing and evidence-based diagnostics**: Changing scope, exclusions, DNS, address families or log level now reloads the engine reliably. Normal diagnostics never restart the service, correlating local sockets, Mihomo `/connections`, ETW counters and engine alerts into Proxied, Direct, Blocked or Uncertain states. Confirmed 20-second deep Debug sampling uses SYSTEM/Admin-only DACL files and automatically restores `Info` while removing temporary captures on completion, cancel or recovery. The experimental WFP egress guard remains off by default.
+- Android behavior and the WebDAV sync format are unchanged; version numbers are bumped in sync.
 
-[Android and AsteriskMETA](https://github.com/Shermanxwz/Rule-proxy-Web/blob/v0.5.6/android/COMPARISON.md) · Desktop MIT · Android GPL-3.0
+[Windows application routing](https://github.com/Shermanxwz/Rule-proxy-Web/blob/v0.5.7/docs/windows-application-routing.md) · [Android and AsteriskMETA](https://github.com/Shermanxwz/Rule-proxy-Web/blob/v0.5.7/android/COMPARISON.md) · Desktop MIT · Android GPL-3.0

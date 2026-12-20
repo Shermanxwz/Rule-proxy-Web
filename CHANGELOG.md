@@ -1,6 +1,6 @@
 # 更新记录
 
-## 未发布 · Windows 草案 / Unreleased
+## 0.5.7
 
 - 按应用模式升级至 ProxiFyre 2.11.0。使用新版 `Setup-Windows.cmd` 原地升级引擎和控制服务。首页保留选中应用与 WinINet 系统代理两种模式。
 - 支持单个 EXE、递归安装目录、ETW 子进程继承和直连排除。默认模式按安装位置和启动链识别 Gemini、Antigravity 等程序，继续恢复旧版偏好。高级设置提供默认关闭的全机 DNS 代理、IPv6 自动或手动策略，以及默认关闭的实验性 WFP 守卫。Direct 下 TCP/53 与 UDP/53 均直连。
