@@ -16,6 +16,7 @@ WEB = "org.chromium.webapk.ruleproxytest"
 # Both origins and the later raw UDP probe deliberately share one IP.
 HOSTS = {b"webapp.example.net": 17, b"browser.example.net": 17}
 web_hits = []
+web_dns = []
 
 
 class Resolver(socketserver.BaseRequestHandler):
@@ -31,6 +32,8 @@ class Resolver(socketserver.BaseRequestHandler):
         if off + 5 > len(data) or data[off]:
             return
         last = HOSTS.get(b".".join(names).lower())
+        if last:
+            web_dns.append((b".".join(names), data[off+1:off+3].hex()))
         answer = b""
         if last and data[off+1:off+5] == b"\0\1\0\1":
             answer = b"\xc0\x0c\0\1\0\1\0\0\0\6\0\4\xc6\x12\x0a" + bytes([last])
@@ -144,13 +147,16 @@ def check_web(shell, mode):
         (b"webapp.example.net", "org.ruleproxy.netcheck/.WebHost -d https://webapp.example.net/pinned", b"C")
     ]:
         before = len(web_hits)
-        launched = shell("am start -W -n " + component)
+        queries = len(web_dns)
+        launched = shell("am start -W -S -n " + component)
         assert "Error:" not in launched, launched[:220]
         until = time.monotonic() + 22
         while len(web_hits) == before and time.monotonic() < until:
             time.sleep(.15)
         if len(web_hits) == before:
-            print(shell("logcat -d -t 380 | grep -Ei 'RouteWeb|net::|ssl_client|chromium.*error|WebViewFactory|netcheck.*crash|FATAL EXCEPTION' | tail -16 || true"))
+            print("Test origin", launched[:330], "DNS", web_dns[queries:][:8], flush=True)
+            print(shell("logcat -d -t 1400 -s RouteWeb:I WebViewFactory:I AndroidRuntime:E chromium:E | tail -22 || true"))
+            print(shell("dumpsys dnsresolver | head -24"), flush=True)
         assert web_hits[before:] == [(host,tag)], (mode, host, tag, web_hits[before:])
         rendered = False
         for _ in range(16):

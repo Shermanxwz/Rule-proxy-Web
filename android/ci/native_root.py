@@ -214,7 +214,13 @@ def check_engine(mode, fixture=None, crash=False, resolver=None):
                 app_nodes.check_web(shell, mode)
                 app_nodes.check_app(shell, mode, "org.ruleproxy.netcheck", "B")
             except AssertionError:
-                print(shell(f"tail -150 {BASE}/active/error.log | grep -Ei 'error|warning|process|uid|app[.]example|198[.]18[.]10[.]17|RuleProxyApp' | tail -25"))
+                trace=shell(f"tail -140 {BASE}/active/error.log")
+                print("\n".join(line for line in trace.splitlines() if re.search("DNS|webapp|browser[.]example|error|[.]17:443",line,re.I))[-2500:])
+                for host in ("10.0.2.3", "10.0.2.2", "192.0.2.1", "8.8.8.8"):
+                    print("Lookup", host, shell(f"ip route get {host} uid 1051 | head -1"))
+                print("DNS path", shell("dumpsys connectivity | grep -F 'DnsAddresses' | cut -c1-340 | head -4"))
+                print("Local resolver", shell("am instrument -w -e op webdns org.ruleproxy.netcheck/.Check")[:400])
+                print("Selected DNS", shell("ip route show table 28879 | head -15; iptables -t nat -S | grep mihomo || true"))
                 print("Selection", shell(f"ip -4 route get 198.18.10.17 uid {assigned[10324]}"), cfg["rules"], cfg["sub-rules"], flush=True)
                 # The AVD has both synthetic and real UIDs. Record each policy
                 # verdict on failure instead of inferring the cause from nc.
@@ -222,7 +228,7 @@ def check_engine(mode, fixture=None, crash=False, resolver=None):
                     print("Probe",who,as_uid(who,"id; printf rp-route | timeout 4 toybox nc -4 -u -w 2 -W 2 -q 1 198.18.10.17 18888 2>&1 || true"),flush=True)
                 print("Filter counters",shell("for table in raw mangle filter nat; do iptables -t $table -nvxL | grep -E 'rp0|mihomo|REJECT|DROP|uidmatch|owner UID'; done | tail -55"))
                 print("Network rules",shell("ip rule show | head -35"))
-                print("Android policy",shell("logcat -d -t 400 | grep -iE 'avc: denied|netd|bpf|trafficcontroller' | tail -15 || true"))
+                print("Android policy",shell("logcat -d -t 400 -s netd:I DnsResolver:I | tail -15 || true"))
                 raise
         elif resolver is not None:
             try:

@@ -186,6 +186,14 @@ public final class Check extends Instrumentation {
         Bundle result = new Bundle();
         int status = Activity.RESULT_CANCELED;
         try {
+            if ("webdns".equals(operation)) {
+                Network network = awaitDefaultNetwork(result);
+                ConnectivityManager manager = getTargetContext().getSystemService(ConnectivityManager.class);
+                result.putString("resolvers", manager.getLinkProperties(network).getDnsServers().toString());
+                result.putString("target", InetAddress.getByName("webapp.example.net").getHostAddress());
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
             if ("route".equals(operation)) {
                 route(result);
                 finish(Activity.RESULT_OK, result);
