@@ -282,7 +282,7 @@ for (const [field, status] of [['active', platform === 'Windows' ? '运行中' :
     assert.equal(session.profile().disabled, true);
     assert.match(session.profile().title, /请先关闭本工具启动的实例/);
     assert.match(session.rows()[0].querySelector('.app-profile-hint').textContent, /请先关闭本工具启动的实例/);
-    assert.equal(session.rows()[0].querySelector('.app-inline-status').textContent, status);
+    assert.equal(session.rows()[0].querySelector('.app-status').textContent, status);
     await session.change(!original);
     assertMode(session, original);
     assert.equal(session.posts().length, 0);

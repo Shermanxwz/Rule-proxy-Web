@@ -127,6 +127,7 @@ class _AuthConnectProxy:
         self.expected_header = "Basic " + base64.b64encode(f"{user}:{pwd}".encode()).decode("ascii")
         self.connect_count = 0
         self.captured = None
+        self.requests = []
         self.rejected_count = 0
         proxy = self
 
@@ -149,7 +150,13 @@ class _AuthConnectProxy:
                     self.end_headers()
                     self.connection.settimeout(2)
                     try:
-                        self.connection.recv(8192)
+                        packet = self.connection.recv(8192)
+                        if self.path == "192.0.2.47:80" and packet.startswith(b"GET /card/"):
+                            target = packet.split(b" ", 2)[1]
+                            proxy.requests.append(target.decode("ascii"))
+                            page = b"<title>Card</title><p>" + target + b"</p>"
+                            self.connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n"
+                                b"Connection: close\r\nContent-Length: %d\r\n\r\n" % len(page) + page)
                     except OSError:
                         pass
                     return

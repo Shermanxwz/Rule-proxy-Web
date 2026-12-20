@@ -265,11 +265,15 @@ def main():
         def with_apps(route):
             original=route.fetch()
             data=original.json()
+            data["nodes"]=[dict(name=city,type="socks5") for city in (
+                "东京 · 01", "新加坡 · 02", "洛杉矶 · 03", "伦敦 · 04", "法兰克福 · 05", "首尔 · 06",
+                "香港 · 07", "悉尼 · 08", "Singapore · "+"Long name · "*9)]
+            data["selected_node"]="东京 · 01"
             data["apps"]=[dict(
                 id="view-"+str(index), label=label, path=r"C:\Browser\browser.exe" if os.name=="nt" else "/opt/browser/browser",
-                adapter="chrome", enabled=True, active=False, cleanup_pending=False, profile_preparing=False,
+                adapter="chromium", enabled=True, active=False, cleanup_pending=False, profile_preparing=False,
                 recommended_scope="exact", effective_scope="children", windows_scope="children",
-                proxy_node="Singapore · Independent" if index else None,
+                proxy_node="新加坡 · 02" if index else None,
                 use_original_data=index==0, web_app=dict(browser="chrome",profile_directory="Profile 1",
                     app_id=char*32,start_url="https://example.org/app"))
                 for index,(label,char) in enumerate((("文档空间 · 同步与协作","a"),("工作日历","b")))]
@@ -292,12 +296,32 @@ def main():
             page.locator("#apps-list").screenshot(path=f"desktop-apps-{width}.png",animations="disabled")
             summary.press("Space")
             expect(note).to_be_hidden()
+        page.evaluate("document.activeElement.blur()")
         for width, scheme in ((1440, "light"), (960, "dark"), (390, "light"), (320, "dark")):
             page.emulate_media(color_scheme=scheme)
             page.set_viewport_size({"width":width,"height":950})
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            assert page.locator(".app-row").evaluate_all("cards => cards.every(el=>el.scrollWidth <= el.clientWidth + 1)")
+            assert page.locator(".route-scope span").evaluate_all("options => options.every(el=>el.scrollWidth <= el.clientWidth + 1)")
             page.locator("#apps").screenshot(path=f"desktop-cards-{width}.png",animations="disabled")
-        print("PASS",channel,"app profile disclosure keyboard and layout 390 / 1024")
+        page.locator(".app-node").last.click()
+        search=page.locator("#node-picker-query")
+        expect(search).to_be_focused()
+        expect(page.locator('.picker-option[aria-pressed="true"]')).to_contain_text("新加坡")
+        search.fill("SINGAPORE")
+        expect(page.locator(".picker-option")).to_have_count(2)
+        assert page.locator("#node-picker").evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+        search.fill("no match for this")
+        expect(page.locator(".picker-option")).to_have_count(1)
+        expect(page.locator(".picker-empty")).to_be_visible()
+        search.fill("")
+        page.set_viewport_size({"width":1440,"height":960})
+        page.emulate_media(color_scheme="light")
+        page.locator(".node-picker").screenshot(path="desktop-node-search.png", animations="disabled")
+        page.keyboard.press("Escape")
+        expect(page.locator("#node-picker")).not_to_be_visible()
+        expect(page.locator(".app-node").last).to_be_focused()
+        print("PASS",channel,"node search, narrow layouts and keyboard focus return")
         assert not errors,errors
         print("PASS",channel,"reorder, reload, all sort modes, HTTPS save / push / merge / pull / forget", events)
 

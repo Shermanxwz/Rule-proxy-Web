@@ -244,6 +244,7 @@
     const query = ui.query.value.trim().toLowerCase();
     const list = document.createDocumentFragment();
     const option = (node, label, detail) => {
+      // The first row always clears the override, even while searching.
       const button = textElement('button', 'picker-option');
       button.type = 'button';
       button.setAttribute('aria-pressed', String((app.proxy_node || null) === node));
@@ -261,6 +262,7 @@
     }
     if (!matches.length && query) list.append(textElement('p', 'picker-empty', '没有匹配的节点'));
     ui.choices.replaceChildren(list);
+    ui.choices.scrollTop = 0;
   }
 
   let changingNode = false;
@@ -275,6 +277,8 @@
     error.hidden = true;
     changingNode = true;
     ui.choices.inert = true;
+    ui.query.disabled = true;
+    ui.picker.setAttribute('aria-busy', 'true');
     try {
       if (restart && !await mutate(url + '/stop')) throw new Error(ui.error.textContent);
       const result = await mutate(url + '/node', { body: { node } });
@@ -290,11 +294,14 @@
       error.hidden = false;
     } finally {
       ui.choices.inert = false;
+      ui.query.disabled = false;
+      ui.picker.removeAttribute('aria-busy');
       changingNode = false;
     }
   }
 
-  $('node-picker-close')?.addEventListener('click', () => ui.picker.close());
+  $('node-picker-close')?.addEventListener('click', () => { if (!changingNode) ui.picker.close(); });
+  ui.picker?.addEventListener('cancel', event => { if (changingNode) event.preventDefault(); });
   ui.picker?.addEventListener('click', event => {
     if (event.target !== ui.picker || changingNode) return;
     const rect = ui.picker.getBoundingClientRect();
@@ -377,11 +384,10 @@
         info.append(summary, textElement('span', 'app-web-note', webAppDataNote(app)));
         appMeta.append(info);
       } else appMeta.append(badge);
-      appMeta.append(textElement('span', 'app-inline-status ' + statusClass, statusText));
       appInfo.append(appMeta);
       const appPath = textElement('span', 'app-path', app.path || '未设置路径');
       appPath.title = app.path || '未设置路径';
-      appInfo.append(appPath);
+      appMeta.append(appPath);
       if (app.store_binding && !app.windows_scope) appInfo.append(textElement('span', 'app-path', '自动跟随当前商店软件包版本；包含包内全部辅助程序。'));
       if (app.related_paths?.length) {
         const relatedText = `相关程序：${app.related_paths.join('；')}`;
@@ -392,7 +398,13 @@
 
       const routes = textElement('div', 'app-routing');
       routes.append(nodeButton(app));
-      if (isWindows() && app.effective_scope) routes.append(scopeEditor(app));
+      if (isWindows() && app.effective_scope) {
+        const scope = textElement('div', 'app-scope');
+        const caption = textElement('span', 'scope-caption', '接管范围');
+        caption.setAttribute('aria-hidden', 'true');
+        scope.append(caption, scopeEditor(app));
+        routes.append(scope);
+      }
       if (app.node_missing) routes.append(textElement('span', 'node-warning', '节点已移除，请重新选择。'));
 
       const launch = textElement('button', 'button button-launch app-action', app.profile_preparing ? '检查应用资料…' : (app.cleanup_pending ? '重试清理' : (app.active ? (sharedWebApp ? '关闭共享实例' : '关闭实例') : (isolated ? '启动隔离实例 ↗' : '启动应用 ↗'))));
@@ -463,11 +475,8 @@
     shortcut.dataset.appControl = `${app.id}:shortcut`;
     shortcut.addEventListener('click', () => createShortcut(app));
     tools.append(shortcut);
-    if (app.proxy_node && isChromiumAdapter(app.adapter)) {
-      const mode = textElement('span', 'app-private', '独立资料');
-      mode.title = '此节点使用独立资料。跟随主节点时恢复原来的资料选择。';
-      tools.append(mode);
-    } else if (isBrowserAdapter(app.adapter) && (!app.web_app || isWindows() || isLinux())) {
+    if (isBrowserAdapter(app.adapter) && !(app.proxy_node && isChromiumAdapter(app.adapter))
+        && (!app.web_app || isWindows() || isLinux())) {
       const profileLabel = textElement('label', 'app-profile-option');
       const label = '使用原应用数据';
       const blockedHint = profileSwitchHint(app);

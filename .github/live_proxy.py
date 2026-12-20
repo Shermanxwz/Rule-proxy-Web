@@ -2,6 +2,7 @@
 from contextlib import ExitStack
 import http.client
 import json
+import os
 from pathlib import Path
 import secrets
 import socket
@@ -20,8 +21,56 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT/"tests")]
 from ruleproxy.config import compile_config, APP_GROUP, SPEEDTEST_GROUP
 from ruleproxy.speedtest import run_speedtest
-from ruleproxy.app_routes import check_listeners
+from ruleproxy.app_routes import check_listeners, launch_record
+from ruleproxy.launcher import prepare_app
 from test_node_speedtest import _AuthConnectProxy, _TargetServer
+
+
+def web_cards(mode, folder, gateways, mixed, pinned):
+    """Drive the same Chromium executable twice with real per-card profile and proxy arguments."""
+    if os.name == "nt":
+        candidates = [Path(os.environ[key]) / rel for key in ("ProgramFiles", "ProgramFiles(x86)")
+                      if key in os.environ for rel in ("Google/Chrome/Application/chrome.exe",
+                                                       "Microsoft/Edge/Application/msedge.exe")]
+    else:
+        candidates = [Path("/opt/google/chrome/chrome")]
+    browser = next(p for p in candidates if p.is_file())
+    profiles = folder / ("profiles-" + mode)
+    commands = []
+    for name, port in (("A", mixed), ("B", pinned)):
+        target = "/card/" + name + "/" + secrets.token_hex(12)
+        url = "http://192.0.2.47" + target
+        app = dict(label="Browser card", adapter="chromium", id="card-" + name, path=str(browser),
+                   use_original_data=name == "B", args=[], enabled=True, web_app={
+                       "start_url": url, "app_id": "", "launch_mode": "isolated_url",
+                       "profile_directory": "Default", "browser": "edge" if browser.name == "msedge.exe" else "chrome"})
+        if name == "B":
+            app.update(proxy_node=name)
+        record = launch_record(app)
+        transparent = os.name == "nt" or (mode == "global" and name == "A")
+        command, env, _ = prepare_app(record, port, profiles, transparent=transparent,
+                                      native_proxy=transparent, system_proxy=mode == "global")
+        assert "--app=" + url in command and "--disable-quic" in command
+        assert "--proxy-server=http://127.0.0.1:" + str(port) in command
+        assert "--user-data-dir=" + str(profiles / app["id"]) in command
+        # A headless tab needs a positional URL to emit the loaded document.
+        # Keep the exact private directory, network flags and destination.
+        command.remove("--app=" + url)
+        command.extend(["--headless=new", "--disable-gpu", "--no-default-browser-check", "--dump-dom", url])
+        commands.append((name, target, command, env))
+    with ExitStack() as stack:
+        processes = []
+        for name, target, command, env in commands:
+            proc = subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            stack.callback(proc.wait, 10)
+            stack.callback(proc.kill)
+            processes.append((name, target, proc))
+        for name, target, proc in processes:
+            html, _ = proc.communicate(timeout=45)
+            assert proc.returncode == 0 and target.encode() in html, (name, proc.returncode, len(html))
+            assert target in gateways[name].requests
+            assert all(target not in other.requests for k, other in gateways.items() if k != name)
+    print("PASS concurrent browser card documents", mode, browser.name, "A and B via independent receiver tokens")
 
 
 def exercise():
@@ -116,6 +165,7 @@ def exercise():
         assert gateways["B"].captured[-2:] == ["switched.invalid:443", "still-pinned.invalid:443"]
         assert gateways["A"].captured == ["recovered.invalid:443"]
         print("PASS transparent TLS hostname recovery, independent exits, REJECT and missing pins")
+        web_cards("applications", folder, gateways, mixed, pinned)
         # Global mode. Simulate a program choosing the system proxy despite
         # the environment. On Windows the caller is this Python executable.
         image = str(Path(sys.executable).resolve()) if sys.platform == "win32" else r"C:\Apps (x86)\Sample, Inc\app.exe"
@@ -136,6 +186,7 @@ def exercise():
         via = "B" if sys.platform == "win32" else "A"
         assert "global-pin.invalid:443" in gateways["B"].captured
         assert gateways[via].captured[-1] == "system-client.invalid:443", {k:g.captured for k,g in gateways.items()}
+        web_cards("global", folder, gateways, mixed, pinned)
         print("PASS global mode, controller reload and selected system client", via)
         print("PASS unified delay",ms,"ms",origin.head_count,"HEADs, 407 without auth, A stable, B measured",result)
 

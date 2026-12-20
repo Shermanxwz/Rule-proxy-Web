@@ -885,6 +885,48 @@ print(os.getpid(), child.pid)
             result["gui_verified"] = True
         finally:
             process.close()
+    def visible_web_cards(mode):
+        # Same image and source profile, simultaneous windows. Only the
+        # launcher may supply network/profile flags for a Web App record.
+        browser = result["browser"]["executable"]
+        cards, processes = [], []
+        try:
+            for index, node in enumerate(("B", "A")):
+                marker = secrets.token_hex(8)
+                label = "web_" + mode + "_" + node
+                card = {"label": label, "path": browser, "adapter": "chromium",
+                        "use_original_data": index == 1,
+                        "web_app": {"browser": "edge", "profile_directory": "Default", "app_id": "",
+                                    "start_url": f"http://{BROWSER_TARGET}/ruleproxy-compare/{spec['nonce']}/{marker}",
+                                    "launch_mode": "isolated_url"}}
+                state = api("/api/apps", card)
+                app = next(row for row in state["apps"] if row["label"] == label)
+                endpoint = "/api/apps/" + app["id"]
+                cards.append((endpoint, label, node, marker))
+                if index:
+                    state = api(endpoint + "/node", {"node": node})
+                    app = next(row for row in state["apps"] if row["label"] == label)
+                    check(label + "_private", app["use_original_data"] and app["private_for_node"]
+                          and app["effective_node"] == node and state["selected_node"] == "B")
+            # Set up both cards before launch so no reload can interrupt a request.
+            for endpoint, label, node, marker in cards:
+                launch = api(endpoint + "/launch", {})
+                process = observe_process(launch["pid"])
+                processes.append(process)
+                check(label + "_ordinary", process.is_elevated is False and
+                      session_id(process.pid) == spec["interactive_session_id"] and
+                      os.path.normcase(process.image_path) == os.path.normcase(browser))
+                wait_for(lambda: visible_window(process.pid), timeout=40)
+                check(label + "_received", action("wait_visible_receiver", token=marker, node=node)["ok"])
+                result["phases"].append({"label": label, "token": marker, "expected_node": node,
+                                        "actor": {"pid": process.pid, "rows": [{"token": marker}]}})
+            check("web_pair_" + mode, len({p.pid for p in processes if p.poll() is None}) == 2)
+        finally:
+            for process in processes:
+                process.close()
+            for endpoint, *_ in reversed(cards):
+                api(endpoint, method="DELETE")
+
     def start_cmd_phase():
         nonlocal token
         command = [str(INSTALLED / "Start-Windows.cmd"), "--no-browser", "--state-dir",
@@ -1026,6 +1068,7 @@ print(os.getpid(), child.pid)
         browser_phase()
         if spec.get("visible_gui_required"):
             visible_browser_phase()
+            visible_web_cards("applications")
         api("/api/stop", {})
         from ruleproxy import system_proxy
         before = system_proxy._win_read()
@@ -1038,6 +1081,8 @@ print(os.getpid(), child.pid)
         phase("global_pin_a", "selected", "A")
         phase("global_helper_a", "helper", "A")
         phase("global_other_raw_unchanged", "outside", None)
+        if spec.get("visible_gui_required"):
+            visible_web_cards("global")
         api(pin, {"node": None})
         phase("global_unpinned_raw_direct", "selected", None)
         check("wininet_still_active", system_proxy._win_is_ours(spec["proxy_port"]))
@@ -1322,8 +1367,11 @@ def controller(package_dir, output):
                         if not isinstance(marker, str) or len(marker) != 16 or any(
                                 char not in "0123456789abcdef" for char in marker):
                             raise RuntimeError("Invalid visible-browser actor marker")
+                        destination = request.get("node", "B")
+                        if destination not in ("A", "B"):
+                            raise RuntimeError("Invalid fixture node")
                         phase = {"label": "real_edge_visible", "token": marker,
-                                 "expected_node": "B", "actor": {"rows": [{}]}}
+                                 "expected_node": destination, "actor": {"rows": [{}]}}
                         evidence = wait_for(lambda: next((row for row in receiver_evidence(
                             [phase], fixture.snapshot()) if row["passed"]), None), timeout=20)
                         observation = {"returncode": 0, "stdout": json.dumps(evidence), "stderr": ""}

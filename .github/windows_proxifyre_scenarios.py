@@ -321,7 +321,9 @@ def qualify(lab, spec, result, api, phase, check, wait_for, edge, url):
         phase("selected_direct_tcp_53", main, None, "tcp_dns", target=resolver)
         phase("selected_direct_udp_53", main, None, "udp", target=resolver, udp_port=53, connected=True)
         check("dns_remains_direct", config()["dns"] == {"mode": "Direct"})
-        network("family_select_ipv4")
+        selected = network("family_select_ipv4", changed=False)
+        check("manual_ipv4_reuses_identical_policy", selected["windows_network"]["ipv6"] == "ipv4"
+              and all(r["supportedAddressFamilies"] == ["IPv4"] for r in config()["proxies"]))
         check("ndis_ipv6_documentation_prefix", spec["ipv6_ready"] is True)
         network("family_only_allow_both", ipv6="dual")
         phase("selected_ipv6_to_ipv4_socks", main, "B", family="ipv6")

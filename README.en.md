@@ -4,6 +4,8 @@
 
 Manage Mihomo from a local dashboard on Windows or Linux. Import your own YAML configuration and choose which apps use the proxy, or switch the current user’s system proxy. Both modes work without TUN. Bring your own nodes or subscription.
 
+**Desktop development version 0.5.8** adds per-card node selection. The downloads below are for the published 0.5.7 release.
+
 **[v0.5.7 release notes](https://github.com/Shermanxwz/Rule-proxy-Web/releases/tag/v0.5.7)** · [Latest release](https://github.com/Shermanxwz/Rule-proxy-Web/releases/latest)
 
 | Platform | Download | First run |
@@ -32,7 +34,10 @@ Manage Mihomo from a local dashboard on Windows or Linux. Import your own YAML c
 1. **Import a configuration**　Open the [local dashboard](http://127.0.0.1:8879) and drop in a Mihomo YAML file. The import section collapses once configured.
 2. **Compare nodes**　Check latency, download speed and upload speed for one node or run a batch in sequence. You can stop at any time. Tests use a separate local listener and selector, keeping the current node in use. They still consume bandwidth and data.
 3. **Choose a scope**　In per-app mode, scan installed programs or add an app manually, then launch it from the dashboard. Choose global mode to switch apps that honor the system proxy together.
-4. **Open another window**　On both platforms, supported Chromium web apps can open additional windows from the dashboard or desktop shortcuts. Reusing a browser profile also reuses its signed-in sessions.
+4. **Choose an app node**　Click the node row on a card to pin an exit. Changing the main selector leaves pinned cards alone. Select Follow main to clear a pin. The dashboard requests confirmation before restarting an active app. If a subscription drops a pinned node, choose another node or follow the main selector.
+5. **Open web apps separately**　Launch from the dashboard or a RuleProxy shortcut. Each pinned Chromium card has its own profile, which may need a sign-in. Additional windows reuse that card’s profile and node. Removing the pin restores the previous profile choice.
+
+Both capture modes keep the same card choices. Pins are local to this desktop, keyed by node name. They stay out of the original subscription and WebDAV.
 
 The dashboard groups the active node, start and stop controls, local proxy address and routing scope at the top of the page. Choose a light, dark or system theme. Windows also improves wake recovery, reduces background polling and lets the resident dashboard take over from a temporary instance started by a shortcut.
 
@@ -42,27 +47,24 @@ The dashboard groups the active node, start and stop controls, local proxy addre
 | --- | --- | --- |
 | Windows per-app | ProxiFyre and WinpkFilter match executables, directories and process trees. | Reconnect existing sessions. DNS defaults to direct. IPv6 fragments or traffic after engine failure can bypass the proxy. |
 | Linux per-app | `bubblewrap` creates network and PID namespaces. `xdg-dbus-proxy` limits access to desktop services. | User namespaces must be available. Some Ubuntu versions also need an AppArmor profile. |
-| Global | Temporarily changes the current user’s WinINet or GNOME `gsettings` proxy. A separate process handles recovery. | Only apps that honor the system proxy are affected. On Windows, use `Recover-Windows-Network.cmd` for manual recovery after an unexpected exit. |
+| Global | Temporarily changes the current user’s WinINet or GNOME `gsettings` proxy. A separate process handles recovery. | Linux still isolates pinned cards. Windows adds image rules for pinned native programs and manually scoped cards. Other apps must honor the system proxy. On Windows, use `Recover-Windows-Network.cmd` for manual recovery after an unexpected exit. |
 
 ### Windows application routing
 
-Home offers **Selected apps** and **Global system proxy (WinINet)**. Expand a selected app’s routing scope to override or restore the recommendation.
+Choose **Selected apps** or **Global system proxy** at the top. All scope options appear on the card. Cards sharing an executable share its capture scope. Each web app can choose a separate node.
 
 | Scope | What it covers |
 | --- | --- |
+| Smart | Uses the application type and installation layout. |
 | Main executable | The complete EXE path covers all instances of that executable. Other filenames sharing its prefix do not match. |
 | Main executable and installed helpers | A recursive `**` under the app’s dedicated installation directory, including versioned `app-*` folders. |
 | Main executable and descendants | ETW tracks child processes across directories. Relaunch the app if a parent exited before the service restarted. |
 
 Smart recommendations for Gemini, Antigravity, ChatGPT, Claude and similar apps combine process-tree inheritance with directory coverage under an eligible installation root. A manual descendants selection follows the process tree alone. Existing explicitly related programs keep their own entries. The controller restricts broad roots, system processes, shells and reparse points.
 
-**Advanced network settings** are collapsed by default.
-
-- Enter a direct exclusion such as `RdpSync.exe` or an absolute executable path per line. Exclusions interrupt inheritance through that process. Programs can still use their own explicit proxy settings.
-- DNS defaults to `Direct` for TCP and UDP port 53. `Proxy` affects every application, including the Windows DNS Client, unselected apps and exclusions. While the engine is active, proxy errors have no direct fallback. A resolver IP and optional port can override the original destination. DoH, DoT and cached answers are outside this setting.
-- Automatic IPv6 requires a local route and a successful node probe to an IPv6 destination. It selects IPv4 only if either check fails. Manual dual-stack and IPv4-only options are available. IPv4-only blocks ordinary IPv6 traffic from matching apps so they can retry over IPv4. Fragmented IPv6 can still bypass the upstream filter.
-- Live diagnostics refresh every five seconds while open without restarting the service. Local sockets, Mihomo connections and engine warnings distinguish proxied, direct, blocked and unknown traffic. A confirmed deep sample runs for up to 20 seconds. Starting and ending it restart ProxiFyre and may disrupt connections or inheritance from exited parents. Temporary logs and captures may include system-wide packet contents. Only administrators and SYSTEM have access. Completion and cancellation remove the sample files and restore `Info`.
-- The experimental WFP outbound guard defaults to off. It covers concrete paths only. Apps relying on transparent forwarding may lose connectivity. Recovery of legacy Gemini profile preferences remains available.
+- **IPv6** requires both a local route and a successful per-node probe in automatic mode. The fallback is IPv4 only. Manual dual-stack and IPv4-only options are available. Fragments may still bypass the filter.
+- **Browser connections** use explicit Chromium proxy arguments when started from the dashboard. For IP-only web traffic, Mihomo tries to recover the hostname from the request. Reconnect existing sessions. If system DNS fails before the first connection, launch the browser from its card.
+- **Migration** removes verified legacy application filters and handles outstanding Gemini preference receipts. Machine-wide DNS proxying, manual exclusions and deep sampling have been retired. Built-in loop prevention remains. Direct DNS covers TCP and UDP port 53. Applications may go direct when the Windows engine stops.
 
 ### Upgrade and removal
 

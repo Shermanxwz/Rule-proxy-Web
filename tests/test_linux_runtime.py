@@ -105,6 +105,74 @@ Path('report.json').write_text(json.dumps(report))
                 resource.close()
             self.assertFalse(list(workspace.glob('firefox-policy-*')))
 
+    def test_fixed_card_and_children_cannot_reach_the_main_listener_in_either_mode(self):
+        require_isolation(self)
+        from ruleproxy.manager import Manager
+        from types import SimpleNamespace
+
+        # No changes to the runner's desktop or system proxy. Two local
+        # listeners stand in for the core, the application launch is real.
+        code = """
+import os, socket, subprocess, sys
+from urllib.parse import urlsplit
+assert {name for _, name in socket.if_nameindex()} == {"lo"}
+target = urlsplit(os.environ["HTTPS_PROXY"])
+assert target.hostname == "127.0.0.1" and target.port == int(sys.argv[1])
+try:
+    socket.create_connection(("127.0.0.1", int(sys.argv[2])), timeout=1)
+except OSError:
+    pass
+else:
+    raise AssertionError("reached main listener")
+with socket.create_connection((target.hostname, target.port), timeout=3) as stream:
+    stream.sendall(sys.argv[3].encode("ascii"))
+    assert stream.recv(8) == b"ok"
+"""
+        # The parent and child execute the same checks with identical argv.
+        runner = ("import subprocess,sys;check=sys.argv.pop(1);exec(check);"
+                  "subprocess.check_call([sys.executable,'-c',check,*sys.argv[1:3],'child'])")
+        with tempfile.TemporaryDirectory() as temp, socket.socket() as main, socket.socket() as fixed:
+            for listener in (main, fixed):
+                listener.bind(("127.0.0.1", 0))
+                listener.listen(4)
+                listener.settimeout(8)
+            main_port, port = main.getsockname()[1], fixed.getsockname()[1]
+            manager = Manager(Path(temp), 18879)
+            events = []
+            def observe():
+                for _ in range(4):
+                    peer, _ = fixed.accept()
+                    with peer:
+                        peer.settimeout(3)
+                        events.append(peer.recv(8))
+                        peer.sendall(b"ok")
+            thread = threading.Thread(target=observe, daemon=True)
+            thread.start()
+            try:
+                with manager.lock, patch.object(manager, "_proxy_watchdog_healthy", return_value=True), \
+                        patch.object(manager, "protection", return_value={"supported": True}):
+                    manager.mixed_port = main_port
+                    manager._node_ports = {"Fixed": port}
+                    manager.compiled = SimpleNamespace(nodes=[{"name": "Fixed"}])
+                    manager.settings["apps"] = [dict(id="actor", label="Actor", enabled=True, proxy_node="Fixed",
+                        adapter="environment", path=sys.executable, args=["-c", runner, code, str(port), str(main_port), "parent"])]
+                    manager.core = Mock(poll=Mock(return_value=None))
+                    try:
+                        for mode in ("applications", "global"):
+                            manager.settings["capture_mode"] = mode
+                            manager.launch("actor")
+                            proc, resource = manager.active["actor"]
+                            self.assertIsNotNone(resource)
+                            self.assertEqual(proc.wait(timeout=12), 0)
+                            manager.stop_app("actor")
+                    finally:
+                        manager.core = None
+                        manager.settings["capture_mode"] = "applications"
+                thread.join(timeout=2)
+                self.assertEqual(events, [b"parent", b"child"] * 2)
+            finally:
+                manager.close()
+
     def test_proxy_bridge_and_direct_ipv4_ipv6_dns_udp_children_are_isolated(self):
         require_isolation(self)
         before_interfaces = socket.if_nameindex()

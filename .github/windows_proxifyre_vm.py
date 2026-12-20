@@ -79,12 +79,13 @@ ROUTE_CHECKS = frozenset({
     "junction_target_untouched", "scope_directory_reload", "scope_children_reload", "same_policy_no_restart",
     "dns_remains_direct", "protected_excludes", "reject_legacy_dns", "reject_legacy_excludes",
     "invalid_node_no_restart", "pin_separate_endpoint", "two_local_endpoints", "restore_follow", "one_local_endpoint",
-    "family_only_allow_both", "family_only_block_v6", "ipv6_block_confirmed_in_log", "same_process_ipv4_retry",
+    "manual_ipv4_reuses_identical_policy", "family_only_allow_both", "family_only_block_v6", "ipv6_block_confirmed_in_log", "same_process_ipv4_retry",
     "inspect_does_not_restart", "live_proxied_and_unattributed_udp", "live_direct_and_unattributed_udp",
     "live_transparent_unknown_and_unattributed_udp", "gemini_updated_asar_launch",
     "agy_without_fixed_server_launch", "inspect_only", "scenario_cleanup",
 })
 ROUTE_PHASES = frozenset({
+    "web_applications_A", "web_applications_B", "web_global_A", "web_global_B",
     "global_pin_a", "global_helper_a", "global_other_raw_unchanged", "global_unpinned_raw_direct",
     "auto_actor_initial", "auto_actor_positive", "auto_actor_return", "etw_exited_launcher",
     "edge_exact_outside_child_direct", "edge_directory_updated_helper", "edge_children_outside_child",
@@ -104,7 +105,8 @@ GLOBAL_SOURCE_IDENTITIES = frozenset({"ruleproxy/windows_proxy_service.py", "rul
     "ruleproxy/windows_global_qualification.py", "ruleproxy/windows_app_process.py",
     "ruleproxy/config.py", "ruleproxy/manager.py", "web/app.js"})
 MAX_GUEST_RESULT_BYTES = 8 * 1024**2
-VISIBLE_GUI_CHECKS = frozenset({"suite_interactive_session", "visible_browser_window", "visible_browser_ordinary",
+VISIBLE_GUI_CHECKS = frozenset({"web_pair_applications", "web_pair_global",
+                              "web_applications_A_private", "web_global_A_private", "suite_interactive_session", "visible_browser_window", "visible_browser_ordinary",
                               "visible_browser_png_created", "visible_browser_job_stop"})
 
 

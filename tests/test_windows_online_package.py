@@ -92,9 +92,11 @@ class WindowsOnlinePackageTests(unittest.TestCase):
             instructions = (target / 'INSTALL-WINDOWS.txt').read_bytes()
             self.assertEqual(hashlib.sha256(instructions).hexdigest(), metadata['generated_files']['INSTALL-WINDOWS.txt'])
             text = instructions.decode('utf-8')
-            for marker in ('首次安装需要联网', '无需预装全局 Python', 'UAC', '3010', '重启', '自行导入 YAML', 'ProxiFyre 2.11.0', '默认直连 TCP/UDP 53',
-                           '临时记录报文', '同一提交和 ZIP SHA-256'):
+            for marker in ('首次安装需要联网', '无需预装全局 Python', 'UAC', '3010', '重启', '自行导入 YAML', 'ProxiFyre 2.11.0', 'DNS 直连 TCP/UDP 53',
+                           '固定节点时使用独立资料', '同一提交和 ZIP SHA-256'):
                 self.assertIn(marker, text)
+            self.assertNotIn("临时记录报文", text)
+            self.assertNotIn("开启全机 DNS", text)
 
     def test_instructions_describe_opt_in_windows_pwa_original_profile_without_migration(self):
         text = builder.install_instructions()
