@@ -279,6 +279,13 @@ class Fixture:
         path = parts[1]
         if len(path) > 2048 or self.nonce not in path:
             raise ValueError("request has no matching round nonce")
+        if path.startswith("/diagnostics/"):
+            # Confirm the exact token on the independent receiver before
+            # sampling. Keep the stream open until its actor releases it.
+            connection.settimeout(14)
+            connection.sendall(b"HTTP/1.1 100 Continue\r\nX-Route: " + path.encode("ascii") + b"\r\n\r\n")
+            if _exact(connection, 1) != b"!":
+                raise ValueError("Unexpected diagnostic probe release")
         health = path.startswith("/health/")
         content = json.dumps({"node": node, "nonce": self.nonce, "request_target": path,
                               "origin_kind": "controlled_synthetic_stub"}, separators=(",", ":")).encode("ascii")

@@ -1,5 +1,6 @@
 """Reject credential material and private deployment inputs. Emit names, never matched text."""
 from pathlib import Path
+import json
 import os
 import re
 import subprocess
@@ -61,31 +62,59 @@ def git(*args):
     return subprocess.check_output(["git",*args])
 
 
-if len(sys.argv)==1:
-    for commit in git("rev-list",base+"..HEAD").decode().split():
-        check("commit/"+commit,git("show","-s","--format=%an %ae %cn %ce %B",commit))
-        filenames = git("diff-tree","--no-commit-id","--diff-filter=ACMRT","--name-only","-r","-z",commit,"--")
-        for raw in filenames.split(b"\0"):
-            if not raw:
-                continue
-            name = raw.decode()
-            spec=commit+":"+name
-            if git("ls-tree",commit,"--",name).startswith(b"160000 "):
-                continue
-            check(name,git("show",spec))
-else:
-    for arg in sys.argv[1:]:
-        path=Path(arg)
-        if path.suffix in (".zip",".apk"):
-            with zipfile.ZipFile(path) as bundle:
-                for member in bundle.namelist():
-                    if path.suffix==".apk" and ("ci_dav" in member or member.endswith("/dav.crt")):
-                        failed.add((member,"fixture certificate"))
-                    check(member,bundle.read(member))
-        else:
-            check(path.name,path.read_bytes())
-if failed:
-    for path,reason in sorted(failed):
-        print("::error::",path,reason)
-    sys.exit(1)
-print("Privacy checks passed for",count,"entries")
+def github_test_merge(commit):
+    """Identify only GitHub's synthetic pull-request ref, never a pushed commit."""
+    if os.environ.get("GITHUB_EVENT_NAME") != "pull_request" or os.environ.get("GITHUB_SHA") != commit:
+        return False
+    try:
+        event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+        pr = event["pull_request"]
+        if os.environ.get("GITHUB_REF") != f"refs/pull/{event['number']}/merge":
+            return False
+        parents = git("show", "-s", "--format=%P", commit).decode("ascii").split()
+        return parents == [pr["base"]["sha"], pr["head"]["sha"]]
+    except (KeyError, OSError, TypeError, ValueError):
+        return False
+
+
+def commit_metadata(commit):
+    # GitHub creates a temporary merge whose committer is GitHub itself.
+    # Omit only that exact service mailbox in that field. Scan both names,
+    # author email, full message, both parents' histories and merged files.
+    fmt = "%an %ae %cn %ce %B"
+    if github_test_merge(commit):
+        identity = git("show", "-s", "--format=%cn <%ce>", commit).rstrip(b"\r\n")
+        if identity == b"GitHub <noreply" + b"@github.com>":
+            fmt = "%an %ae %cn %B"
+    return git("show", "-s", "--format=" + fmt, commit)
+
+
+if __name__ == "__main__":
+    if len(sys.argv)==1:
+        for commit in git("rev-list",base+"..HEAD").decode().split():
+            check("commit/"+commit,commit_metadata(commit))
+            filenames = git("diff-tree","-m","--no-commit-id","--diff-filter=ACMRT","--name-only","-r","-z",commit,"--")
+            for raw in filenames.split(b"\0"):
+                if not raw:
+                    continue
+                name = raw.decode()
+                spec=commit+":"+name
+                if git("ls-tree",commit,"--",name).startswith(b"160000 "):
+                    continue
+                check(name,git("show",spec))
+    else:
+        for arg in sys.argv[1:]:
+            path=Path(arg)
+            if path.suffix in (".zip",".apk"):
+                with zipfile.ZipFile(path) as bundle:
+                    for member in bundle.namelist():
+                        if path.suffix==".apk" and ("ci_dav" in member or member.endswith("/dav.crt")):
+                            failed.add((member,"fixture certificate"))
+                        check(member,bundle.read(member))
+            else:
+                check(path.name,path.read_bytes())
+    if failed:
+        for path,reason in sorted(failed):
+            print("::error::",path,reason)
+        sys.exit(1)
+    print("Privacy checks passed for",count,"entries")

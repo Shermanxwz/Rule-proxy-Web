@@ -28,14 +28,27 @@ def held_socket(port, ready, release, marker):
             header = stream.recv(1024)
             if b" 200 " not in header:
                 raise RuntimeError("Mihomo CONNECT failed")
-        stream.sendall(b"G")
+        if marker != "-":
+            path = b"/diagnostics/" + marker.encode("ascii")
+            stream.sendall(b"GET " + path + b" HTTP/1.1\r\nHost: example.com\r\n"
+                           b"Expect: 100-continue\r\nContent-Length: 1\r\n\r\n")
+            received = b""
+            while b"\r\n\r\n" not in received and len(received) < 4096:
+                chunk = stream.recv(1024)
+                if not chunk:
+                    break
+                received += chunk
+            if received != b"HTTP/1.1 100 Continue\r\nX-Route: " + path + b"\r\n\r\n":
+                raise RuntimeError("Missing independent diagnostic marker")
+        else:
+            stream.sendall(b"G")
         Path(ready).write_text(json.dumps({"pid": os.getpid(), "tcp": stream.getsockname()[1],
                                            "udp": udp.getsockname()[1]}), encoding="ascii")
         deadline = time.monotonic() + 12
         while time.monotonic() < deadline and not Path(release).exists():
             time.sleep(.05)
         if marker != "-":
-            stream.sendall(("ET /diagnostics/" + marker + " HTTP/1.1\r\nHost: example.com\r\n\r\n").encode("ascii"))
+            stream.sendall(b"!")
             if b" 200 " not in stream.recv(4096):
                 raise RuntimeError("Held route did not reach the fixture")
 
@@ -133,18 +146,34 @@ def qualify(lab, spec, result, api, phase, check, wait_for, edge, url):
                        "import subprocess,sys,time;time.sleep(.35);sys.exit(subprocess.call(sys.argv[1:]))", *command]
         process = subprocess.Popen(command)
         try:
-            ports = wait_for(lambda: json.loads(ready.read_text("ascii")), timeout=8)
+            ports = wait_for(lambda: json.loads(ready.read_text("ascii")), timeout=10)
             def observed():
                 report = diagnostic()
                 rows = [row for row in report["rows"] if row.get("pid") == ports["pid"]]
                 evidence["held_" + label] = [{k: row.get(k) for k in ("protocol", "state", "depth", "reason")}
                                              for row in rows[:4]]
+                if transparent and state == "proxied":
+                    from ruleproxy.windows_proxy_service import _tcp_connections
+                    native = _tcp_connections(socket.AF_INET)
+                    sockets = [r for r in native if r["pid"] == ports["pid"] and r["local_port"] == ports["tcp"]]
+                    traces = [item for item in report["decisions"] if item.get("network") == "tcp"]
+                    service_pid = status()["engine_pid"]
+                    facts = evidence.setdefault("join", {"attempts": 0})
+                    facts.update(attempts=facts["attempts"] + 1, active=report["sample"]["active"],
+                        connected=bool(sockets and sockets[0]["state"] == 5), controller=report["controller_available"],
+                        target=any(r["remote"] == "1.1.1.1" and r["remote_port"] == 80 for r in sockets),
+                        redirects=len(traces), port_seen=any(t["local_port"] == ports["tcp"] for t in traces),
+                        tuple_seen=any(all(t.get(k) == r[k] for k in ("local", "local_port", "remote", "remote_port"))
+                                       for t in traces for r in sockets),
+                        loopbacks=sum(r["pid"] == service_pid and r["remote_port"] == spec["proxy_port"]
+                                      and r["state"] == 5 for r in native),
+                        warnings=len(report["warnings"]))
                 return (report["controller_available"] and
                         any(row["state"] == state and row["port"] == ports["tcp"] and
                             row["protocol"] == "TCP" and row["depth"] == int(bool(parent)) for row in rows) and
                         any(row["state"] == "unknown" and row["port"] == ports["udp"] and
                             row["protocol"] == "UDP" for row in rows))
-            check("live_" + label + "_and_unattributed_udp", wait_for(observed, timeout=4))
+            check("live_" + label + "_and_unattributed_udp", wait_for(observed, timeout=7))
         finally:
             release.touch()
             process.wait(timeout=15)
@@ -280,6 +309,7 @@ def qualify(lab, spec, result, api, phase, check, wait_for, edge, url):
         check("gemini_smart_children_before_directory",
               app["effective_scope"] == "children" and config()["proxies"][0]["includeChildren"]
               and any(p.endswith("\\**") for p in config()["proxies"][-1]["appNames"]))
+        check("no_early_directory_shadow", not any("遮蔽" in line for line in diagnostic()["warnings"]))
         launch(app, "gemini_non_pinned_asar_launch")
         phase("gemini_original_child", external, "B", parent=old)
         new = copy_image(google / "app-99.2.0", "Gemini.exe")
@@ -311,8 +341,8 @@ def qualify(lab, spec, result, api, phase, check, wait_for, edge, url):
         sample = diagnostic("start", confirmed=True)
         check("deep_debug_on_demand", sample["sample"]["active"] and config()["logLevel"] == "Debug"
               and status()["engine_pid"] != stable["engine_pid"])
-        held(main, "proxied", transparent=True)
         phase("deep_capture_selected", main, "B")
+        held(main, "proxied", transparent=True)
         packet_file = file.parent / "proxifyre_log.pcap"
         def inaccessible(path):
             try:
@@ -334,7 +364,7 @@ def qualify(lab, spec, result, api, phase, check, wait_for, edge, url):
         check("deep_automatic_info_restore", wait_for(lambda: diagnostic()["sample"]["state"] == "completed"))
         check("automatic_capture_removal", not packet_file.exists())
         phase("etw_after_info_restore", external, "B", parent=main)
-        edge.verify(url, root, check, wait_for, status, config, phase, main)
+        edge.verify(url, root, check, wait_for, status, config, phase, main, external, newer)
         remove(parent["id"])
         check("scenario_cleanup", len(api()["apps"]) == 1 and config()["logLevel"] == "Info")
 

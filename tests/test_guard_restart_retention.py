@@ -112,7 +112,8 @@ class GuardRestartRetentionTests(unittest.TestCase):
         patch('ruleproxy.windows_proxy_service.verify_selected_paths').start()
         patch('ruleproxy.windows_proxy_service.policy.build_policy',
               side_effect=lambda paths, port, **kwargs:
-              {'proxies': [{'appNames': paths, 'socks5ProxyEndpoint': f'127.0.0.1:{port}'}]}).start()
+              {'logLevel': 'Info', 'proxies': [
+                  {'appNames': paths, 'socks5ProxyEndpoint': f'127.0.0.1:{port}'}]}).start()
 
     def request(self, op, **kwargs):
         return self.broker.handle({'op': op, 'client_pid': PANEL, **kwargs}, PANEL, SID)

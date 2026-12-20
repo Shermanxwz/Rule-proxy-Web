@@ -114,6 +114,41 @@ def check_upgrade(harness, bundle, spec, username, password, owner, report):
             process.terminate()
             process.close()
 
+    def preferences(stage):
+        # Use the shipped v0.5.6 lease writer once. Closing only its lock
+        # represents an interrupted process without touching any real profile.
+        program = """
+import ctypes, json, os, sys
+from pathlib import Path
+from ruleproxy.windows_gemini_native_proxy import require_idle
+from ruleproxy.windows_gemini_preferences import acquire
+if ctypes.windll.shell32.IsUserAnAdmin():
+    raise RuntimeError("Expected a disposable ordinary user")
+profile = Path(os.environ["APPDATA"]) / "Gemini"
+receipt = profile / ".ruleproxy-proxy-recovery.json"
+target = profile / "Preferences"
+original = {"proxy": {"mode": "direct"}, "fixture": {"preserved": 42}}
+if sys.argv[1] == "create":
+    profile.mkdir(exist_ok=False)
+    target.write_text(json.dumps(original), encoding="ascii")
+    lease = acquire(profile, receipt, 21809, require_idle)
+    lease.lock.close()
+current = json.loads(target.read_bytes())
+if sys.argv[1] == "restored":
+    if receipt.exists() or current != original:
+        raise RuntimeError("Legacy Gemini preferences were not restored")
+elif not receipt.is_file() or current.get("proxy") == original["proxy"] or current.get("fixture") != original["fixture"]:
+    raise RuntimeError("Missing legacy Gemini receipt")
+"""
+        process = harness.launch_user([installed / "python/python.exe", "-I", "-S", "-B", "-c", program, stage],
+                                      username, password, owner)
+        try:
+            if process.wait(timeout=30):
+                raise RuntimeError("Legacy Gemini preference check failed at " + stage)
+        finally:
+            process.terminate()
+            process.close()
+
     def install(source, step):
         receipt = harness.execute_script(source / "scripts/windows-setup.ps1", owner, source)
         report["upgrade"][step] = receipt
@@ -147,6 +182,7 @@ def check_upgrade(harness, bundle, spec, username, password, owner, report):
     if install(legacy, "install_legacy") != "2.6.4":
         raise RuntimeError("Upgrade must start on ProxiFyre 2.6.4")
     ident = panel()
+    preferences("create")
     # The new code must direct the operator to Setup before sending a v2 apply.
     probe = subprocess.run([str(bundle / "python/python.exe"), "-I", "-S", "-B", "-c",
         "import sys;sys.path.insert(0,sys.argv[1]);from ruleproxy.windows_proxy_runtime import Runtime;"
@@ -162,7 +198,10 @@ def check_upgrade(harness, bundle, spec, username, password, owner, report):
     for step in ("upgrade_in_place", "repair_in_place"):
         if install(bundle, step) != "2.11.0" or hashes() != before:
             raise RuntimeError("Setup failed to preserve v0.5.6 user files")
+    preferences("pending")
     panel(ident)
+    preferences("restored")
+    report["checks"]["gemini_0_5_6_receipt_restored"] = True
     report["upgrade"]["preserved_sha256"] = before
     report["checks"]["upgrade_0_5_6_to_2_11_and_repair"] = True
     result = harness.execute_script(installed / "scripts/windows-uninstall.ps1", owner)

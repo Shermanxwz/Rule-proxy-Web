@@ -90,7 +90,7 @@ class Dashboard:
         return result["result"].get("value")
 
 
-def verify(url, root, check, wait_for, status, config, phase, main):
+def verify(url, root, check, wait_for, status, config, phase, main, external, newer):
     executable = next(Path(os.environ[name]) / "Microsoft/Edge/Application/msedge.exe"
                       for name in ("ProgramFiles(x86)", "ProgramFiles") if name in os.environ and
                       (Path(os.environ[name]) / "Microsoft/Edge/Application/msedge.exe").is_file())
@@ -157,5 +157,57 @@ def verify(url, root, check, wait_for, status, config, phase, main):
                "el('#diagnostic-summary').textContent.includes('已取消采样') && "
                "el('#diagnostic-summary').textContent.includes('Info') && el('#diagnostic-events li')!==null")
         check("edge_live_info_restored", config()["logLevel"] == "Info" and not status()["sample"]["active"])
+        js("el('#route-diagnostics > summary').click()")
+        selector = "el('select[aria-label=\"Orbit 的接管范围\"]')"
+        js(selector + ".closest('details').querySelector('summary').click()")
+
+        def scope(value):
+            previous = status()
+            js("(() => {const control=" + selector + ";control.value=" + json.dumps(value) +
+               ";control.dispatchEvent(new Event('change',{bubbles:true}));return true})()")
+            expect("edge_scope_control_" + value,
+                   selector + ".value===" + json.dumps(value) + " && !" + selector + ".disabled")
+            current = status()
+            check("edge_scope_engine_" + value, current["running"] and previous["engine_pid"] != current["engine_pid"]
+                  and previous["generation"] + 1 == current["generation"])
+
+        scope("exact")
+        phase("edge_exact_outside_child_direct", external, None, parent=main)
+        scope("directory")
+        phase("edge_directory_updated_helper", newer, "B")
+        scope("children")
+        phase("edge_children_outside_child", external, "B", parent=main)
+        previous = status()
+        js("(() => {el('#direct-excludes').value='cmd.exe';el('#save-windows-network').click()})()")
+        expect("edge_rejected_shell_control",
+               "el('#network-feedback').textContent.includes('未保存') && el('#direct-excludes').value===''")
+        check("edge_rejected_shell_keeps_service", status()["engine_pid"] == previous["engine_pid"])
+
+        def save_network(enable):
+            desired = "dual" if enable else "auto"
+            exclude = "RdpSync" if enable else ""
+            previous = status()
+            js("(() => {el('#direct-excludes').value=" + json.dumps(exclude) +
+                ";el('#ipv6-policy').value=" + json.dumps(desired) +
+                ";el('#dns-proxy-toggle').click();el('#dns-server-override').value='1.1.1.1:39017';"
+                "el('#save-windows-network').click()})()")
+            expect("edge_network_saved_" + desired, "el('#network-feedback').textContent.includes('已保存')"
+                   " && !el('#save-windows-network').disabled && el('#ipv6-policy').value===" + json.dumps(desired))
+            after = status()
+            data = config()
+            check("edge_network_applied_" + desired, after["running"] and after["engine_pid"] != previous["engine_pid"]
+                  and after["generation"] == previous["generation"] + 1 and data["logLevel"] == "Info"
+                  and data["dns"]["mode"] == ("Proxy" if enable else "Direct")
+                  and (r"**\RdpSync.exe" in data["excludes"]) == enable
+                  and all(("IPv6" in item["supportedAddressFamilies"]) == enable for item in data["proxies"]))
+        try:
+            save_network(True)
+            phase("edge_excluded_child_direct", external, None, parent=main)
+            phase("edge_system_dns_override", external, "B", "system_dns", dns_override=True)
+            phase("edge_activated_ipv6", main, "B", family="ipv6")
+        finally:
+            if config()["dns"]["mode"] == "Proxy":
+                save_network(False)
+        phase("edge_reenabled_child", external, "B", parent=main)
         page.send("Browser.close", {})
         process.wait(timeout=20)

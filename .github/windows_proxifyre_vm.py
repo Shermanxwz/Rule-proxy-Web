@@ -69,6 +69,9 @@ ROUTE_CHECKS = frozenset({
     "panel_crash_during_debug", "panel_crash_restores_info", "controller_crash_during_debug",
     "scm_recovers_controller", "controller_crash_restores_info",
     "deep_captures_private", "deep_capture_removed", "automatic_capture_removal",
+    "no_early_directory_shadow", "edge_scope_engine_exact", "edge_scope_engine_directory",
+    "edge_scope_engine_children", "edge_rejected_shell_keeps_service",
+    "edge_network_applied_dual", "edge_network_applied_auto",
     "edge_live_two_modes_closed", "edge_live_etw_and_four_states", "edge_decline_keeps_engine",
     "edge_debug_service", "edge_cancel_info_with_decisions", "edge_live_info_restored",
     "v2_service_direct_defaults", "auto_fails_closed_for_fixture", "etw_tracking_running",
@@ -82,6 +85,8 @@ ROUTE_CHECKS = frozenset({
     "deep_connection_snapshot", "deep_cancel_restores_info", "deep_automatic_info_restore", "scenario_cleanup",
 })
 ROUTE_PHASES = frozenset({
+    "edge_exact_outside_child_direct", "edge_directory_updated_helper", "edge_children_outside_child",
+    "edge_excluded_child_direct", "edge_system_dns_override", "edge_activated_ipv6", "edge_reenabled_child",
     "only_main_direct_helper", "recursive_folder_helper", "recursive_folder_after_update",
     "etw_external_child", "etw_grandchild", "excluded_etw_child_direct", "excluded_ancestor_breaks_chain",
     "selected_direct_tcp_53", "selected_direct_udp_53", "unselected_proxy_tcp_53",
