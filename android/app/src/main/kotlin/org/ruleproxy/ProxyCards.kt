@@ -92,11 +92,14 @@ internal fun Proxies(navigate:(Int)->Unit) {
     val types = remember(profile.source) {
         profile.nodes.associate { it.name to it["type"].toString().uppercase(Locale.ROOT) }
     }
-    val names by remember(profile.sorted,sort) {
-        derivedStateOf { rankedNodes(profile.sorted, sort, results) }
-    }
     val running = Store.core != null && !Store.stopping
     val busy = Store.progress.isNotEmpty()
+    // Keep tap targets fixed during a batch. New readings still appear on each
+    // card as they arrive, then we apply the chosen sort in a single pass.
+    val snapshot = remember(profile.sorted,sort,busy) { if (busy && sort!=0) results.toMap() else null }
+    val names by remember(profile.sorted,sort,snapshot) {
+        derivedStateOf { rankedNodes(profile.sorted, sort, snapshot ?: results) }
+    }
     val ready = running && !Store.starting && !busy
     val palette = MaterialTheme.colorScheme
     val actionShape = RoundedCornerShape(15.dp)
@@ -110,21 +113,21 @@ internal fun Proxies(navigate:(Int)->Unit) {
                 fontSize=12.sp,lineHeight=17.sp,fontWeight=FontWeight.Medium,color=muted)
         }
         Spacer(Modifier.weight(1f))
-        Box {
+        if (names.size>1) Box {
             TextButton({ menu=true },contentPadding=PaddingValues(horizontal=6.dp)) {
                 Text(sorts[sort],fontSize=13.sp,color=muted)
                 Symbol(Mark.Down,muted,Modifier.size(16.dp))
             }
             DropdownMenu(menu,{ menu=false }) {
                 sorts.forEachIndexed { index,label ->
-                    DropdownMenuItem(text={ Text(label) },onClick={ sort=index; menu=false },
+                    DropdownMenuItem(text={ Text(label) },onClick={ sort=index; menu=false; list.requestScrollToItem(0) },
                         trailingIcon={ if (sort==index) Symbol(Mark.Check,accent) })
                 }
                 if (sort!=0) {
                     HorizontalDivider()
                     DropdownMenuItem(enabled=canEdit,text={ Text(text("保存顺序","Save order")) },onClick={
                         menu=false
-                        Store.order(names) { sort=0 }
+                        Store.order(names) { sort=0; list.requestScrollToItem(0) }
                     })
                 }
             }
@@ -138,11 +141,11 @@ internal fun Proxies(navigate:(Int)->Unit) {
         }
     }
     if (editing) {
-        OrderEditor(names,profile.active,close={ editing=false }) { draft ->
-            Store.order(draft) { editing=false; sort=0 }
+        OrderEditor(names,profile.names,profile.active,close={ editing=false }) { draft ->
+            Store.order(draft) { editing=false; sort=0; list.requestScrollToItem(0) }
         }
     }
-    Row(Modifier.fillMaxWidth().padding(top=3.dp,bottom=14.dp),horizontalArrangement=gap) {
+    if (running || busy) Row(Modifier.fillMaxWidth().padding(top=3.dp,bottom=14.dp),horizontalArrangement=gap) {
         FilledTonalButton(onClick={ Store.test(false,names) },enabled=ready,shape=actionShape,
             modifier=Modifier.weight(1f).heightIn(min=48.dp),contentPadding=PaddingValues(horizontal=6.dp),
             colors=ButtonDefaults.filledTonalButtonColors(containerColor=palette.primaryContainer,contentColor=palette.onPrimaryContainer)) {
@@ -159,20 +162,23 @@ internal fun Proxies(navigate:(Int)->Unit) {
             Text(if (busy) text("取消 ","Cancel ")+Store.progress else text("一键测速","Speed test"),
                 fontWeight=FontWeight.SemiBold)
         }
-    }
-    if (!running) {
-        Text(text("启动代理后可测试延迟和速度","Start the proxy to test latency and speed"),
-            Modifier.padding(start=2.dp,bottom=12.dp),color=muted,fontSize=13.sp,lineHeight=18.sp)
+    } else {
+        Row(Modifier.fillMaxWidth().padding(start=2.dp,bottom=12.dp),verticalAlignment=Alignment.CenterVertically) {
+            Symbol(Mark.Pulse,muted,Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(text("在首页启动代理后即可测速","Start the proxy on Home to test speeds"),
+                color=muted,fontSize=13.sp,lineHeight=18.sp)
+        }
     }
     LazyColumn(state=list,verticalArrangement=Arrangement.spacedBy(9.dp),contentPadding=PaddingValues(bottom=18.dp)) {
         items(names,key={ it }) { name ->
-            ProxyCard(name,types.getValue(name),name==profile.active,results[name],ready)
+            ProxyCard(name,types.getValue(name),name==profile.active,results[name],ready,running)
         }
     }
 }
 
 @Composable
-private fun ProxyCard(name: String, kind: String, active: Boolean, m: Measurement?, ready: Boolean) {
+private fun ProxyCard(name: String, kind: String, active: Boolean, m: Measurement?, ready: Boolean, running: Boolean) {
     val colors = MaterialTheme.colorScheme
     val ms = m?.delay
     val delayColor = when {
@@ -208,12 +214,18 @@ private fun ProxyCard(name: String, kind: String, active: Boolean, m: Measuremen
                     }
                 }
             }
-            Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.fillMaxWidth()) {
+            Row(verticalAlignment=Alignment.CenterVertically,
+                modifier=Modifier.fillMaxWidth().then(if (running) Modifier else Modifier.padding(top=8.dp,bottom=8.dp))) {
                 Text(kind,Modifier.background(colors.outlineVariant.copy(alpha=.42f),RoundedCornerShape(6.dp))
                     .padding(horizontal=7.dp,vertical=3.dp),fontSize=10.sp,lineHeight=14.sp,
                     letterSpacing=.45.sp,color=muted,fontWeight=FontWeight.SemiBold)
                 Spacer(Modifier.width(6.dp))
-                TextButton(onClick={ Store.test(false,listOf(name)) },enabled=ready,
+                if (!running && m!=null) {
+                    Symbol(Mark.Pulse,delayColor,Modifier.size(15.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text(ms?.let { "$it ms" } ?: text("失败","Failed"),color=delayColor,fontSize=13.sp,lineHeight=18.sp)
+                }
+                if (running) TextButton(onClick={ Store.test(false,listOf(name)) },enabled=ready,
                     contentPadding=PaddingValues(horizontal=6.dp),modifier=Modifier.heightIn(min=48.dp)) {
                     Symbol(Mark.Pulse,delayColor,Modifier.size(15.dp))
                     Spacer(Modifier.width(5.dp))
@@ -224,7 +236,7 @@ private fun ProxyCard(name: String, kind: String, active: Boolean, m: Measuremen
                     },color=delayColor,fontSize=13.sp,lineHeight=18.sp,fontWeight=FontWeight.Medium)
                 }
                 Spacer(Modifier.weight(1f))
-                TextButton(onClick={ Store.test(true,listOf(name)) },enabled=ready,
+                if (running) TextButton(onClick={ Store.test(true,listOf(name)) },enabled=ready,
                     contentPadding=PaddingValues(horizontal=4.dp),modifier=Modifier.heightIn(min=48.dp)) {
                     Symbol(Mark.Speed,LocalContentColor.current,Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))

@@ -32,6 +32,8 @@ internal object Resident {
         private set
     var needsSync by mutableStateOf(false)
         private set
+    var oldRuntime by mutableStateOf(false)
+        private set
     var manuallyStopped by mutableStateOf(false)
         private set
     var uncertain by mutableStateOf(false)
@@ -216,6 +218,7 @@ internal object Resident {
     }
 
     private fun clear() {
+        oldRuntime=false
         Store.clear()
         Store.core=null
         Store.recovering=false
@@ -234,6 +237,7 @@ internal object Resident {
                     clear()
                     Store.core=Core(control)
                 }
+                oldRuntime=report.oldRuntime
                 Store.recovering=false
             }
             RootState.STARTING -> { clear(); Store.recovering=true }

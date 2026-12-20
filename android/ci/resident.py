@@ -29,6 +29,8 @@ def test_resident(adb,shell,snapshot,traffic):
     shell(f"mkdir -p {DE} && chown {uid}:{uid} {DE}")
     with ZipFile("app/build/outputs/apk/release/app-release-unsigned.apk") as apk:
         script=apk.read("assets/resident.sh").replace(b"__PACKAGE__",PKG.encode())
+    template=script
+    script=template.replace(b"__VERSION_CODE__",b"101")
     digest=hashlib.sha256(script).hexdigest()
     def put(name,value):
         path=Path(os.environ["RUNNER_TEMP"])/name
@@ -47,6 +49,7 @@ def test_resident(adb,shell,snapshot,traffic):
             print("Resident diagnostics",shell(f"tail -c 580 {HOME}/watch.log 2>/dev/null || true"))
             raise AssertionError((args[0],expected,states,result.stderr[-420:]))
         assert result.returncode==0 or expected in {"RP_FILES","RP_CHANGED","RP_BUSY","RP_CONFLICT","RP_SPAWN"}
+        return states
     def mark(generation):
         shell(f"echo enabled >{PERMIT} && chown {uid}:{uid} {PERMIT}")
         shell(f"echo {generation} >{FLAG}.tmp && chown {uid}:{uid} {FLAG}.tmp && mv -f {FLAG}.tmp {FLAG}")
@@ -115,16 +118,26 @@ def test_resident(adb,shell,snapshot,traffic):
         print("PASS APK service.d syntax, private files, digest failure rollback, stale generation veto")
         shell(f"sh {ENTRY}")
         state=up("TPROXY")
+        assert "RP_OLD_RUNTIME" not in call("status",expected="RP_RUNNING")
+        # A new controller sees the previous live slot even after a new one
+        # has been staged. Reading the status must never disrupt the session.
+        script=template.replace(b"__VERSION_CODE__",b"102")
+        digest=hashlib.sha256(script).hexdigest()
+        put("manager.sh",script)
+        assert "RP_OLD_RUNTIME" in call("status",expected="RP_RUNNING")
         # The same entry must be idempotent, including during a live refresh.
         shell(f"sh {ENTRY}")
         second=publish("TPROXY")
         assert shell(f"cat {HOME}/active")==first
+        assert "RP_OLD_RUNTIME" in call("status",expected="RP_RUNNING")
         assert up("TPROXY")["supervisorPid"]==state["supervisorPid"]
         child=int(state["supervisorPid"])
         assert child>1 and shell(f"readlink /proc/{child}/exe")==f"{HOME}/{first}/asteriskd"
         shell(f"kill -KILL {child}")
         state=up("TPROXY",child)
         assert shell(f"cat {HOME}/active")==second
+        assert "RP_OLD_RUNTIME" not in call("status",expected="RP_RUNNING")
+        print("PASS independent Root upgrade notice follows the active generation without interrupting it")
         print("PASS independent TPROXY, duplicate boot ignored, atomic live refresh, recovered supervisor, selected UID traffic")
         call("stop",expected="RP_STOPPED")
         shell(f"sh {ENTRY}")

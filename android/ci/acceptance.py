@@ -377,15 +377,38 @@ def recent_task():
 
 def swipe_away():
     assert recent_task(),"No task to swipe"
-    adb("shell","input","keyevent","KEYCODE_APP_SWITCH")
-    time.sleep(2.5)
-    screenshot("14-recents")
-    for y1, y2, duration in ((1820, 40, 110), (1820, 40, 170), (1650, 50, 230), (1880, 20, 340)):
-        adb("shell","input","swipe",540,y1,540,y2,duration)
-        time.sleep(1.8)
+    # AOSP Quickstep can leave a non-interactive snapshot while transitioning
+    # from the lockscreen. Re-enter overview if necessary. Only a real swipe
+    # is valid here, never kill the app or remove the task via a shell command.
+    width,height=map(int,re.findall(r"(\d+)x(\d+)",adb("shell","wm","size"))[-1])
+    for attempt in range(3):
+        if attempt:
+            print("Overview retry",attempt,recent_task())
+            adb("shell","input","keyevent","HOME")
+            time.sleep(1)
+            adb("shell","am","start","-W","-n",PKG+"/org.ruleproxy.MainActivity")
+            find("运行中")
+        adb("shell","input","keyevent","KEYCODE_APP_SWITCH")
+        time.sleep(2)
+        nodes=tree()
+        if not attempt:
+            screenshot("14-recents")
+        bounds=next((x["bounds"] for x in nodes
+                     if x.get("resource-id","").endswith((":id/snapshot",":id/task_view"))
+                     and "RuleProxy" in x.get("content-desc","")),None)
+        x,start=width//2,int(height*.61)
+        if bounds:
+            l,t,r,b=map(int,re.findall(r"\d+",bounds))
+            if b-t>height//3:
+                x,start=(l+r)//2,t+(b-t)*2//3
+        for duration in (420,225,560):
+            adb("shell","input","touchscreen","swipe",x,start,x,height//22,duration)
+            time.sleep(2)
+            if not recent_task():
+                break
         if not recent_task():
             break
-    assert not recent_task(),"RuleProxy still in recents"
+    assert not recent_task(),("RuleProxy still in recents",recent_task())
     adb("shell","input","keyevent","HOME")
     assert not foreground()
 
@@ -795,6 +818,7 @@ def test_reorder():
 
 def test_document_picker():
     assert os.environ.get("GITHUB_ACTIONS")=="true" and adb("shell","getprop","ro.kernel.qemu")=="1"
+    assert PKG.endswith(".debug")
     # Return from the real system picker with a sub-KiB file while the engine rebinds.
     filename = "RP-sample.yaml"
     path = "/sdcard/Download/"+filename
@@ -809,6 +833,7 @@ def test_document_picker():
     adb("shell","am","broadcast","-a","android.intent.action.MEDIA_SCANNER_SCAN_FILE",
         "-d","file:///storage/emulated/0/Download/"+filename)
     adb("shell","am","start","-W","-n",PKG+"/org.ruleproxy.MainActivity")
+    find("导入配置")
     tap("配置")
     tap("导入本地 YAML")
     def item(ns):
@@ -828,6 +853,7 @@ def test_document_picker():
     find(filename)
     tap("代理")
     find(nodes[0])
+    assert "一键测速" not in snap["ui"] and "测试全部延迟" not in snap["ui"]
     screenshot("13-proxy-cards")
     try:
         adb("shell","cmd","uimode","night","yes")
@@ -845,12 +871,25 @@ def test_document_picker():
     finally:
         adb("shell","wm","size","reset")
         adb("shell","cmd","uimode","night","no")
-    print("PASS small YAML through DocumentsUI, light, dark and compact cards")
+    find("配置")
+    tap("配置")
+    tap("移除本地配置 "+filename)
+    tap("取消")
+    find(filename)
+    tap("移除本地配置 "+filename)
+    tap("从本机移除")
+    tap("首页")
+    find("导入配置")
+    assert adb("shell","stat","-c","%s",path)==str(local.stat().st_size)
+    assert not adb("shell","run-as",PKG,"ls","files/profiles")
+    adb("shell","am","force-stop",PKG)
+    print("PASS small YAML through DocumentsUI, light, dark and compact cards, cancel and remove only the local profile")
 
 
 def accept(m):
     global fault
     assert adb("shell","id","-u")=="2000"
+    test_document_picker()
     adb("shell","am","start","-W","-n",PKG+"/org.ruleproxy.MainActivity")
     find("导入配置")
     assert snap["ui"].count("导入配置")==1
@@ -1066,7 +1105,6 @@ def accept(m):
     print("PASS all-app VPN data plane, selection restored")
     test_resilience()
     test_resume()
-    test_document_picker()
     print("PASS desktop → Android → desktop, selected UID VPN, stable A during B probes, verified WebDAV",len(online),"live requests")
 
 

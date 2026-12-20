@@ -7,6 +7,7 @@ umask 077
 PATH=/system/bin:/system/xbin
 export PATH
 pkg=__PACKAGE__
+apk_version=__VERSION_CODE__
 case "$pkg" in org.ruleproxy.android|org.ruleproxy.android.debug) ;; *) exit 1 ;; esac
 base="/data/adb/$pkg.resident"
 pdns_file="$base/private_dns.orig"
@@ -111,6 +112,12 @@ tun_free() {
 monitor_active() { ! flock -n 1 >"$base/watch.lock"; }
 report() {
     if running; then
+        # A published update can coexist with an older, still-live slot.
+        # Only the running slot identifies the actual rules in use.
+        if [ ! -f "$d/apk-version" ] || [ -L "$d/apk-version" ] ||
+            [ "$(cat "$d/apk-version")" != "$apk_version" ]; then
+            echo RP_OLD_RUNTIME
+        fi
         echo RP_RUNNING
         cat "$d/control"
     elif monitor_active; then
@@ -227,7 +234,8 @@ publish() {
             cp "$7/$item" "$item" || exit 1
         done
         grep -qxE 'TUN|TPROXY' mode || exit 1
-        sha256sum config.yaml daemon.json control uid apps mode asteriskd mihomo \
+        printf '%s\n' "$apk_version" > apk-version || exit 1
+        sha256sum config.yaml daemon.json control uid apps mode apk-version asteriskd mihomo \
             geoip.dat geosite.dat country.mmdb GeoLite2-ASN.mmdb > checksums || exit 1
         chmod 700 manager.sh || exit 1
         mv -f manager.sh "$base/manager.sh"

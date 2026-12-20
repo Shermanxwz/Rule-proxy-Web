@@ -49,6 +49,11 @@ class ResidentTest {
         val pass=java.util.UUID.randomUUID().toString()
         val reply=parseRootReport(listOf("RP_RUNNING","11011 $token 11012 $pass"))
         assertEquals(RootState.RUNNING,reply.state)
+        assertFalse(reply.oldRuntime)
+        val old=parseRootReport(listOf("RP_OLD_RUNTIME","RP_RUNNING","11011 $token 11012 $pass"))
+        assertTrue(old.oldRuntime)
+        assertEquals(RootState.RUNNING,old.state)
+        assertFalse(parseRootReport(listOf("RP_OLD_RUNTIME","RP_STOPPED")).oldRuntime)
         assertEquals(11011,reply.control?.api)
         assertEquals(pass,reply.control?.password)
         for (value in listOf("","0 $token 1 $pass","11011 $token 65536 $pass","111 2 3 4")) {

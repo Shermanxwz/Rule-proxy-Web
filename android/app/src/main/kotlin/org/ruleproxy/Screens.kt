@@ -10,7 +10,7 @@ import android.os.PowerManager
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
-import android.graphics.Canvas
+import android.graphics.Canvas as BitmapCanvas
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.provider.Settings
@@ -22,6 +22,8 @@ import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.draw.clip
@@ -65,10 +67,47 @@ internal fun Profiles(navigate:(Int)->Unit) {
         }
     }
     var url by remember { mutableStateOf("") }
+    var remove by remember { mutableStateOf<String?>(null) }
+    val editable=Store.idle && !Store.working
+    val removable=editable && !Store.independent && !Resident.publishing
+    remove?.let { id ->
+        AlertDialog(onDismissRequest={ remove=null },
+            title={ Text(text("从本机移除配置？","Remove local profile?")) },
+            text={ Text(Store.title(id)+"\n\n"+text(
+                "只移除应用内的本地配置，保留源文件和 WebDAV 上的内容。此操作无法撤销。",
+                "This removes the local profile only. The source file and WebDAV are unchanged. This cannot be undone.")) },
+            dismissButton={ TextButton({ remove=null }) { Text(text("取消","Cancel")) } },
+            confirmButton={ TextButton({ remove=null; Store.removeLocal(id) },enabled=removable && id in Store.files) {
+                Text(text("从本机移除","Remove from device"),color=MaterialTheme.colorScheme.error)
+            } })
+    }
     Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=gap) {
         if (Store.files.isNotEmpty()) Panel {
             Store.files.forEach { id ->
-                Line(Store.title(id),if (id==Store.active) "✓" else "",Store.idle) { Store.task { Store.activate(id) } }
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) {
+                        Line(Store.title(id),if (id==Store.active) "✓" else "",editable) { Store.task { Store.activate(id) } }
+                    }
+                    val label=text("移除本地配置","Remove local profile")+" "+Store.title(id)
+                    IconButton({ remove=id },enabled=removable,
+                        modifier=Modifier.semantics { contentDescription=label }) {
+                        val tint=if (removable) muted else muted.copy(alpha=.38f)
+                        Canvas(Modifier.size(20.dp)) {
+                            val u=size.width/20f
+                            fun stroke(x:Int,y:Int,a:Int,b:Int) = drawLine(tint,
+                                androidx.compose.ui.geometry.Offset(x*u,y*u),
+                                androidx.compose.ui.geometry.Offset(a*u,b*u),1.5f*u,
+                                cap=androidx.compose.ui.graphics.StrokeCap.Round)
+                            stroke(3,5,17,5)
+                            stroke(8,2,12,2)
+                            stroke(5,5,6,17)
+                            stroke(15,5,14,17)
+                            stroke(6,17,14,17)
+                            stroke(8,8,8,14)
+                            stroke(12,8,12,14)
+                        }
+                    }
+                }
             }
         }
         Panel {
@@ -502,7 +541,7 @@ internal fun Apps() {
                     val loaded=withContext(Dispatchers.IO) {
                         runCatching {
                             val image=Bitmap.createBitmap(72,72,Bitmap.Config.ARGB_8888)
-                            item.info.loadIcon(app.packageManager).apply { setBounds(0,0,72,72); draw(Canvas(image)) }
+                            item.info.loadIcon(app.packageManager).apply { setBounds(0,0,72,72); draw(BitmapCanvas(image)) }
                             image.asImageBitmap()
                         }.getOrNull()
                     }

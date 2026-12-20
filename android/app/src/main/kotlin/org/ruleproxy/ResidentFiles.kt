@@ -12,7 +12,7 @@ internal const val INDEPENDENT="independent-root"
 internal fun independentEnabled(mode: Mode, options: Set<String>)=mode!=Mode.VPN && INDEPENDENT in options
 
 internal enum class RootState { IDLE, STOPPED, STARTING, RUNNING, PUBLISHED, REMOVED }
-internal class RootReport(val state: RootState,val control: Control?=null)
+internal class RootReport(val state: RootState,val control: Control?=null,val oldRuntime: Boolean=false)
 
 internal fun parseRootReport(lines: List<String>): RootReport {
     val tag=lines.lastOrNull { it.startsWith("RP_") } ?: throw rootFailure("denied")
@@ -22,7 +22,8 @@ internal fun parseRootReport(lines: List<String>): RootReport {
             fun port(i: Int)=values[i].toIntOrNull()?.takeIf { it in 1..65535 } ?: throw rootFailure("RP_FILES")
             if (values.size!=4 || !listOf(values[1],values[3]).all { it.matches(Regex("[a-f0-9-]{36}")) })
                 throw rootFailure("RP_FILES")
-            RootReport(RootState.RUNNING,Control(port(0),values[1],port(2),values[3]))
+            RootReport(RootState.RUNNING,Control(port(0),values[1],port(2),values[3]),
+                lines.getOrNull(lines.lastIndexOf(tag)-1)=="RP_OLD_RUNTIME")
         }
         "RP_STARTING" -> RootReport(RootState.STARTING)
         "RP_IDLE" -> RootReport(RootState.IDLE)
@@ -44,6 +45,7 @@ internal object ResidentFiles {
         require(app.packageName in setOf("org.ruleproxy.android","org.ruleproxy.android.debug"))
         app.assets.open("resident.sh").bufferedReader().use { it.readText() }
             .replace("__PACKAGE__",app.packageName)
+            .replace("__VERSION_CODE__",BuildConfig.VERSION_CODE.toString())
     }
     private val flags get()=app.createDeviceProtectedStorageContext().noBackupFilesDir
     private val marker get()=File(flags,"root-generation")

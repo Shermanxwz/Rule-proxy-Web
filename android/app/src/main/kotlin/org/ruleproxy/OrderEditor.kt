@@ -47,11 +47,15 @@ internal fun IntArray.moveRow(from: Int, to: Int): IntArray {
 }
 
 @Composable
-internal fun OrderEditor(order: List<String>, active: String, close: ()->Unit, save: (List<String>)->Unit) {
+internal fun OrderEditor(order: List<String>, names: List<String>, active: String, close: ()->Unit, save: (List<String>)->Unit) {
     // Freeze the visible order, including a latency or throughput sort. Persist
     // only the permutation across recreation, never credentials or profile YAML.
-    val names = remember { order }
-    var draft by rememberSaveable { mutableStateOf(IntArray(names.size) { it }) }
+    // Indices refer to source order, which remains stable when measurement
+    // results vanish after process recreation. Do not save the names themselves.
+    var draft by rememberSaveable {
+        val ids = names.withIndex().associate { it.value to it.index }
+        mutableStateOf(IntArray(order.size) { ids.getValue(order[it]) })
+    }
     val list = rememberLazyListState()
     var moving by remember { mutableStateOf<String?>(null) }
     var center by remember { mutableFloatStateOf(0f) }
@@ -93,15 +97,15 @@ internal fun OrderEditor(order: List<String>, active: String, close: ()->Unit, s
         }
     }
     Dialog(onDismissRequest={ if (!locked) close() },properties=DialogProperties(usePlatformDefaultWidth=false)) {
-        Surface(modifier=Modifier.padding(16.dp).widthIn(max=560.dp).fillMaxWidth().heightIn(max=720.dp)
-            .fillMaxHeight(.88f),shape=RoundedCornerShape(25.dp),color=MaterialTheme.colorScheme.background) {
+        Surface(modifier=Modifier.padding(16.dp).widthIn(max=560.dp).fillMaxWidth().heightIn(max=700.dp),
+            shape=RoundedCornerShape(25.dp),color=MaterialTheme.colorScheme.background) {
             Column(Modifier.padding(horizontal=15.dp,vertical=14.dp)) {
                 Text(text("调整顺序","Reorder nodes"),fontSize=20.sp,fontWeight=FontWeight.Bold,
                     modifier=Modifier.padding(top=6.dp,start=4.dp))
                 Text(text("拖动右侧手柄，当前节点保持不变","Drag a handle to move a node. Your selection stays the same."),
                     color=muted,fontSize=13.sp,lineHeight=18.sp,modifier=Modifier.padding(start=4.dp,top=4.dp,bottom=14.dp))
-                if (Store.message.isNotBlank()) Text(Store.message,color=MaterialTheme.colorScheme.error,fontSize=13.sp)
-                LazyColumn(Modifier.fillMaxWidth().weight(1f),state=list,
+                if (Store.message.isNotBlank()) Text(Store.message,color=MaterialTheme.colorScheme.error,fontSize=13.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+                LazyColumn(Modifier.fillMaxWidth().weight(1f,fill=false),state=list,
                     verticalArrangement=Arrangement.spacedBy(7.dp),userScrollEnabled=moving==null) {
                     itemsIndexed(draft.asList(),key={ _,id -> names[id] }) { index,id ->
                         val name=names[id]

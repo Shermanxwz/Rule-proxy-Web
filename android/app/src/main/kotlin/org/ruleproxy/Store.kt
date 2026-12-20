@@ -209,6 +209,28 @@ internal object Store {
         if (independent) Resident.changed()
     }
 
+    // Only remove the explicitly confirmed local document. Never switch to
+    // another node, alter the source file or issue a WebDAV operation.
+    fun removeLocal(id: String) = task {
+        withContext(Dispatchers.Main.immediate) {
+            check(id in files && idle && !independent && !Resident.publishing && EngineLink.statusKnown)
+        }
+        val local = file(id)
+        AtomicFile(local).delete()
+        if (local.exists()) throw java.io.IOException("Local profile removal failed")
+        withContext(Dispatchers.Main.immediate) {
+            val edit = prefs.edit().remove("name.$id").remove("usage.$id")
+            if (active==id) {
+                edit.remove("active")
+                active=""
+                profile=null
+                clear()
+            }
+            files=files-id
+            edit.apply()
+        }
+    }
+
     fun choose(node: String) = task {
         val current = checkNotNull(profile)
         require(node in current.names && !starting)

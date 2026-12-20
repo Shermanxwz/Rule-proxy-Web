@@ -306,6 +306,12 @@ private fun Home(navigate: (Int)->Unit, toggle: ()->Unit) {
                     }
                 }
             }
+            if (Store.independent && running && Resident.oldRuntime) Panel {
+                Text(text("独立守护仍在运行旧版","Previous version still running"),fontWeight=FontWeight.SemiBold)
+                Text(text("当前连接已保留。方便时点「停止」，再点「启动」应用新规则。",
+                    "Your connection is still active. Tap Stop, then Start when ready to use the new rules."),
+                    color=muted,fontSize=14.sp,lineHeight=20.sp)
+            }
             if (Store.checkRoot) Panel {
                 if (Resident.stopSent) Text(text(
                     "已请求停止，自启已暂停。恢复 Root 授权后点「检查状态」。如需删除配置副本，请关闭独立守护。",
