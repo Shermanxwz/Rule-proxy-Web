@@ -2,6 +2,8 @@
 package org.ruleproxy
 
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -16,6 +18,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -179,9 +183,29 @@ internal fun Proxies(navigate:(Int)->Unit) {
                 color=muted,fontSize=13.sp,lineHeight=18.sp)
         }
     }
-    LazyColumn(state=list,verticalArrangement=Arrangement.spacedBy(9.dp),contentPadding=PaddingValues(bottom=18.dp)) {
+    LazyColumn(modifier=Modifier.rejectSkippedSwipes(),state=list,
+        verticalArrangement=Arrangement.spacedBy(9.dp),contentPadding=PaddingValues(bottom=18.dp)) {
         items(names,key={ it }) { name ->
             ProxyCard(name,types.getValue(name),name==profile.active,results[name],ready,running)
+        }
+    }
+}
+
+// A cold first frame or remote input may deliver DOWN and a distant UP
+// without a MOVE in between. In that case the list cannot cancel the child
+// click through scrolling. Only intercept a jump on release. Once a MOVE
+// crossed touch slop, leave the rest of the gesture (including fling) alone.
+private fun Modifier.rejectSkippedSwipes() = pointerInput(Unit) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed=false,pass=PointerEventPass.Initial)
+        val start = down.position
+        val slop = viewConfiguration.touchSlop
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+            val crossed = (change.position - start).getDistance() > slop
+            if (!change.pressed && crossed) change.consume()
+            if (!change.pressed || crossed) break
         }
     }
 }

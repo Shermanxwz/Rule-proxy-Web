@@ -816,6 +816,27 @@ def test_reorder():
     print("PASS card drag, cancel, save and cold restart with selection preserved")
 
 
+def test_proxy_gestures(first, second):
+    def center(label):
+        left, top, right, bottom = map(int,re.findall(r"\d+",find(label)["bounds"]))
+        return (left+right)//2, (top+bottom)//2
+
+    # A cold UI or remote client may skip MOVE between press and release.
+    # Inject exactly those events so this does not depend on emulator speed.
+    x,y = center(second)
+    _,end = center(first)
+    assert y > end
+    boundary = (end+y)//2
+    adb("shell",f"input touchscreen motionevent DOWN {x} {y}; input touchscreen motionevent UP {x} {end}")
+    time.sleep(.65)
+    assert center("当前")[1] < boundary, "swiping switched the selected node"
+    tap(second)
+    assert center("当前")[1] > boundary, "ordinary tap did not switch the selected node"
+    tap(first)
+    assert center("当前")[1] < boundary, "could not reselect original node"
+    print("PASS distant release without MOVE never selects a proxy, normal taps still select")
+
+
 def test_document_picker():
     assert os.environ.get("GITHUB_ACTIONS")=="true" and adb("shell","getprop","ro.kernel.qemu")=="1"
     assert PKG.endswith(".debug")
@@ -854,6 +875,7 @@ def test_document_picker():
     tap("代理")
     find(nodes[0])
     assert "一键测速" not in snap["ui"] and "测试全部延迟" not in snap["ui"]
+    test_proxy_gestures(nodes[0],nodes[1])
     screenshot("13-proxy-cards")
     try:
         adb("shell","cmd","uimode","night","yes")
