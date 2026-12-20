@@ -62,6 +62,13 @@ class BrokerTests(unittest.TestCase):
         self.patch = mock.patch.object(service, "verify_selected_paths")
         self.patch.start()
         self.addCleanup(self.patch.stop)
+        for target, replacement in (("_private_file", lambda path: path.open("xb").close()),
+                                    ("_trusted", lambda *_args, **_kwargs: None)):
+            # Unit tests run as an ordinary account. The real LocalSystem
+            # DACL is verified by the installed-product workflow.
+            patcher = mock.patch("ruleproxy.windows_proxy_sample." + target, replacement)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def request(self, operation="apply", **fields):
         value = {"op": operation, "client_pid": 101}
@@ -87,6 +94,172 @@ class BrokerTests(unittest.TestCase):
         self.assertTrue(self.handle()["unchanged"])
         self.assertEqual(self.control.calls, before)
         self.assertEqual(self.broker.generation, 1)
+
+    def test_same_paths_reload_each_distinct_policy_and_repair_disk_drift(self):
+        path = r'C:\Program Files\Example\main.exe'
+        file = self.engine / 'app-config.json'
+        network = {}
+        routing = {'network': network, 'scopes': {path: 'exact'}}
+        def apply():
+            return self.handle(paths=[path], routing=routing)
+        self.assertEqual(apply()['generation'], 1)
+        routing['scopes'][path] = 'children'
+        self.assertEqual(apply()['generation'], 2)
+        network['excludes'] = ['RdpSync']
+        self.assertEqual(apply()['generation'], 3)
+        network['dns'] = {'mode': 'Proxy'}
+        self.assertEqual(apply()['generation'], 4)
+        network['ipv6'] = 'dual'
+        self.assertEqual(apply()['generation'], 5)
+        network['excludes'] = ['RDPSYNC.exe']
+        self.assertTrue(apply()['unchanged'])
+        config = json.loads(file.read_text())
+        config['logLevel'] = 'Debug'
+        self.assertNotEqual(policy.policy_identity(config), policy.policy_identity(self.broker.compiled))
+        file.write_text(json.dumps(config))
+        self.assertEqual(apply()['generation'], 6)
+        self.assertEqual(json.loads(file.read_text())['logLevel'], 'Info')
+        self.assertEqual(self.control.calls.count('start'), 6)
+        self.assertEqual(self.control.calls.count('stop'), 5)
+
+    def test_rules_never_replace_concrete_guard_paths(self):
+        paths = [r'C:\Apps\Demo\helper.exe', r'C:\Apps\Demo\Main.exe']
+        self.handle(paths=paths, routing={'scopes': {paths[0]: 'directory', paths[1]: 'children'}})
+        self.assertEqual(self.broker.paths, paths)
+        self.assertEqual(len(self.broker.compiled['proxies']), 2)
+        self.assertEqual(self.broker.snapshot()['path_count'], 2)
+
+    def test_read_only_diagnostics_do_not_restart_or_expose_raw_logs(self):
+        self.handle()
+        calls = list(self.control.calls)
+        for _ in range(3):
+            result = self.handle("route_diagnostics")
+            self.assertEqual(result["engine_pid"], 77)
+            self.assertEqual(result["sample"]["log_level"], "Info")
+            self.assertFalse(result["sample"]["active"])
+            self.assertNotIn("logs", result)
+        for bad in (False, 1, "yes"):
+            with self.assertRaises(policy.ProxyError):
+                self.handle("sample_start", confirmed=bad)
+        with self.assertRaises(policy.ProxyError):
+            self.broker.handle(self.request("sample_start", client_pid=404, confirmed=True), 404, self.sid)
+        self.assertEqual(self.control.calls, calls)
+
+    def test_cancel_and_timeout_restore_identical_policy_and_keep_decisions(self):
+        self.handle()
+        file = self.engine / "app-config.json"
+        before = file.read_bytes()
+        log = self.engine / "logs/logfile.txt"
+        log.parent.mkdir()
+        for cancel in (True, False):
+            sample = self.handle("sample_start", confirmed=True)["sample"]
+            self.assertTrue(sample["active"])
+            self.assertLessEqual(sample["remaining"], 20)
+            self.assertTrue(self.broker._sample_marker.is_file())
+            self.assertEqual(json.loads(file.read_bytes())["logLevel"], "Debug")
+            with log.open("a", encoding="utf-8") as stream:
+                stream.write("Redirecting TCP: 192.0.2.1 : 40000 -> 192.0.2.2 : 443\n")
+            self.assertTrue(self.handle()["unchanged"])
+            with self.assertRaisesRegex(policy.ProxyError, "采样"):
+                self.handle(routing={"network": {"ipv6": "dual"}})
+            with self.assertRaises(policy.ProxyError):
+                self.handle("sample_start", confirmed=True)
+            if cancel:
+                self.handle("sample_cancel")
+            else:
+                self.broker.sample_until = 0
+                self.broker.check_lease()
+            report = self.handle("route_diagnostics")
+            self.assertEqual(report["sample"]["state"], "cancelled" if cancel else "completed")
+            self.assertEqual(report["sample"]["log_level"], "Info")
+            self.assertFalse(report["sample"]["active"])
+            self.assertEqual(len(report["redirects"]), 1)
+            self.assertFalse(self.broker._sample_marker.exists())
+            self.assertEqual(file.read_bytes(), before)
+            self.assertEqual(self.control.state, 4)
+        self.assertEqual(self.control.calls.count("start"), 5)
+
+    def test_failed_apply_cannot_restart_drifted_debug_policy(self):
+        self.handle()
+        original = self.broker._config.read_bytes()
+        config = json.loads(original)
+        config["logLevel"] = "Debug"
+        self.broker._config.write_text(json.dumps(config))
+        self.control.fail_start = True
+        with self.assertRaises(policy.ProxyError):
+            self.handle()
+        self.assertEqual(self.broker._config.read_bytes(), original)
+        self.assertEqual(self.control.state, 4)
+
+    def test_sample_start_failure_is_not_a_debug_rollback(self):
+        self.handle()
+        self.control.fail_start = True
+        with self.assertRaises(policy.ProxyError):
+            self.handle("sample_start", confirmed=True)
+        self.assertEqual(json.loads(self.broker._config.read_bytes())["logLevel"], "Info")
+        self.assertFalse(self.broker._sample_marker.exists())
+        self.assertEqual(self.control.state, 4)
+
+    def test_sample_owner_exit_does_not_restart_engine(self):
+        self.handle()
+        self.handle("sample_start", confirmed=True)
+        self.broker.panel.live = False
+        self.broker.check_lease()
+        self.assertEqual(json.loads(self.broker._config.read_bytes())["logLevel"], "Info")
+        self.assertEqual(self.control.state, 1)
+        self.assertEqual(self.control.calls.count("start"), 2)
+
+    def test_service_restart_restores_only_its_interrupted_sample(self):
+        self.handle()
+        self.handle("sample_start", confirmed=True)
+        interrupted = self.broker._sample_marker.read_bytes()
+        restarted = service.Broker(self.broker.metadata, self.control)
+        restarted.recover_sample()
+        self.assertEqual(json.loads(restarted._config.read_bytes())["logLevel"], "Info")
+        self.assertEqual(self.control.state, 1)
+        self.assertFalse(restarted._sample_marker.exists())
+        restarted._sample_marker.write_bytes(interrupted)
+        restarted._config.write_bytes(b"external")
+        self.control.state = 4
+        with self.assertRaisesRegex(policy.ProxyError, "外部配置"):
+            restarted.recover_sample()
+        self.assertEqual(restarted._config.read_bytes(), b"external")
+        self.assertEqual(self.control.state, 4)
+
+    def test_sample_preserves_info_log_and_never_overwrites_external_capture(self):
+        self.handle()
+        logs = self.engine / "logs"
+        logs.mkdir()
+        original = logs / "logfile.txt"
+        original.write_bytes(b"previous Info")
+        pcap = self.engine / "proxifyre_log.pcap"
+        pcap.write_bytes(b"unrelated")
+        with self.assertRaisesRegex(policy.ProxyError, "已有抓包"):
+            self.handle("sample_start", confirmed=True)
+        self.assertEqual(pcap.read_bytes(), b"unrelated")
+        self.assertEqual(original.read_bytes(), b"previous Info")
+        self.assertEqual(self.control.state, 4)
+        pcap.unlink()
+        self.handle("sample_start", confirmed=True)
+        pcap.write_bytes(b"sample packets")
+        original.write_bytes(b"sample log")
+        self.handle("sample_cancel")
+        self.assertEqual(original.read_bytes(), b"previous Info")
+        self.assertFalse(pcap.exists())
+        self.assertFalse(self.broker._sample_marker.exists())
+
+    def test_sample_file_substitution_is_preserved_for_recovery(self):
+        self.handle()
+        self.handle("sample_start", confirmed=True)
+        pcap = self.engine / "proxifyre_log.pcap"
+        pcap.rename(self.engine / "original")
+        pcap.write_bytes(b"external")
+        with self.assertRaises(policy.ProxyError):
+            self.handle("sample_cancel")
+        self.assertTrue(self.broker._sample_marker.exists())
+        self.assertEqual(pcap.read_bytes(), b"external")
+        self.assertEqual(self.control.state, 1)
+        self.assertEqual(json.loads(self.broker._config.read_bytes())["logLevel"], "Info")
 
     def test_identity_and_generation_rejected_before_mutation(self):
         for pid, sid, fields in ((999, self.sid, {}), (101, "S-1-5-21-1-2-3-1001", {}),
@@ -237,6 +410,18 @@ class BrokerTests(unittest.TestCase):
 
 
 class ServiceConfigurationTests(unittest.TestCase):
+    def test_ndisrd_must_be_the_only_dependency_in_the_scm_buffer(self):
+        for names, expected in (("NDISRD\0\0", True), ("ndisrd\0\0", True),
+                                ("NDISRD\0Other\0\0", False), ("NDISRD\0", False),
+                                ("Other\0NDISRD\0\0", False)):
+            raw = b"head" + names.encode("utf-16-le")
+            buffer = ctypes.create_string_buffer(raw, len(raw))
+            base = ctypes.addressof(buffer)
+            with self.subTest(names=names):
+                self.assertIs(service._engine_dependencies_match(buffer, base + 4), expected)
+                for invalid in (None, base - 2, base + 3, base + len(raw)):
+                    self.assertFalse(service._engine_dependencies_match(buffer, invalid))
+
     def test_scm_configuration_query_never_exceeds_native_eight_kib_limit(self):
         class QueryObserved(Exception):
             pass

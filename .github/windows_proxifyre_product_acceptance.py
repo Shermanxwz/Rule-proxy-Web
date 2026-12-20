@@ -207,11 +207,28 @@ def receiver_evidence(phases, snapshot):
         matches = [row for row in snapshot["transactions"]
                    if row.get("evidence_role") == "actor"
                    and token in (row.get("request_target", "") + row.get("qname", ""))
-                   and row.get("protocol") in ("tcp_http_response", "udp_dns")]
+                   and row.get("protocol") in ("tcp_http_response", "udp_dns", "tcp_dns")]
         counts = {node: sum(row.get("node") == node for row in matches) for node in ("A", "B")}
         attempts = len(phase["actor"]["rows"])
         ok = (counts[expected] >= attempts and counts[{"A": "B", "B": "A"}[expected]] == 0
               if expected else not matches)
+        if phase.get("try_ipv6_first"):
+            actor = phase["actor"]
+            first = actor.get("first_ipv6", {})
+            ok = (ok and bool(expected) and first.get("connected") is False and bool(first.get("error"))
+                  and first.get("pid") == actor.get("pid") and first.get("family") == "ipv6"
+                  and first.get("token") == token + "-v6"
+                  and all(row.get("family") == "ipv4" and row.get("controlled_proxy_response") is True
+                          for row in actor["rows"])
+                  and all(row.get("destination") == "1.1.1.1" and row.get("destination_port") == 80
+                          and token + "-v6" not in row.get("request_target", "") for row in matches))
+        if phase.get("dns_override") or phase.get("dns_original"):
+            expected_port = 39017 if phase.get("dns_override") else 53
+            ok = (ok and all(row.get("destination") == "1.1.1.1" and row.get("destination_port") == expected_port
+                             and bool(row.get("declined")) == bool(phase.get("decline")) for row in matches))
+        if expected and all("token" in row for row in phase["actor"]["rows"]):
+            ok = ok and all(any(attempt["token"] in (receipt.get("request_target", "") + receipt.get("qname", ""))
+                                for receipt in matches) for attempt in phase["actor"]["rows"])
         verified.append({"label": phase["label"], "token": token, "expected_node": expected,
                          "attempts": attempts, "receiver_node_counts": counts,
                          "matching_receiver_transactions": matches, "passed": bool(ok and attempts)})
@@ -649,6 +666,22 @@ try {
             "screenshot_png_base64": base64.b64encode(path.read_bytes()).decode("ascii")}
 
 
+def assert_no_file_write(path):
+    """Request FILE_WRITE_DATA on an existing file, without modifying it."""
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                   wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel.CreateFileW(str(path), 2, 7, None, 3, 0, None)
+    if handle != ctypes.c_void_p(-1).value:
+        kernel.CloseHandle(handle)
+        raise RuntimeError("Ordinary users must not be able to write to " + path.name)
+    error = ctypes.get_last_error()
+    if error != 5:
+        raise ctypes.WinError(error)
+
+
 def ordinary_suite(spec_path, result_path):
     spec = json.loads(Path(spec_path).read_text(encoding="ascii"))
     result = {"schema_version": 1, "status": "running", "checks": {}, "phases": [],
@@ -702,24 +735,69 @@ def ordinary_suite(spec_path, result_path):
             process.wait(timeout=10)
             raise
         return process
-    def phase(name, exe="selected", node="A", protocol="tcp", connected=False):
+    def phase(name, exe="selected", node="A", protocol="tcp", connected=False, *, parent=None,
+              family="ipv4", target=None, dns_override=False, dns_original=False, decline=False, blocked=False,
+              count=2, udp_port=39017, try_ipv6_first=False, exit_launcher=False):
         ident = secrets.token_hex(8)
-        actor_spec = {"nonce": spec["nonce"], "token": ident, "role": name, "count": 2,
-            "target": "1.1.1.1", "protocol": protocol, "family": "ipv4", "connected_udp": connected,
-            "udp_ports": [39017] if protocol == "udp" else []}
+        actor_spec = {"nonce": spec["nonce"], "token": ident, "role": name, "count": count,
+            "try_ipv6_first": try_ipv6_first, "wait_for_launcher_exit": exit_launcher,
+            "target": target or ("2001:db8:211::2" if family == "ipv6" else "1.1.1.1"),
+            "protocol": protocol, "family": family, "connected_udp": connected, "decline": decline,
+            "udp_ports": [udp_port] if protocol == "udp" else []}
         source = LAB / "actors" / (ident + ".spec.json")
         output = source.with_suffix(".result.json")
         write(source, actor_spec)
-        execution = subprocess.run([str(LAB / "runtime" / (exe + ".exe")), "-I", "-S", str(LAB / "actor.py"),
-            "--actor", str(source), "--actor-result", str(output)], capture_output=True, timeout=25)
+        image = exe if isinstance(exe, Path) else LAB / "runtime" / (exe + ".exe")
+        command = [str(image), "-I", "-S", str(LAB / "actor.py"), "--actor", str(source),
+                   "--actor-result", str(output)]
+        if exit_launcher:
+            # The child cannot open its first socket until the test process
+            # has observed a successful launcher exit. Do not inherit pipes.
+            spawn = """
+import os, subprocess, sys, time
+from pathlib import Path
+time.sleep(.35)
+child = subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+deadline = time.monotonic() + 8
+while not Path(sys.argv[-1]).with_suffix(".child-ready").exists():
+    if child.poll() is not None or time.monotonic() >= deadline:
+        sys.exit(1)
+    time.sleep(.05)
+time.sleep(1.2)
+print(os.getpid(), child.pid)
+"""
+            command = [str(parent), "-I", "-S", "-c", spawn, *command]
+        else:
+            for ancestor in reversed(parent if isinstance(parent, list) else [parent] if parent else []):
+                command = [str(ancestor), "-I", "-S", "-c",
+                           "import subprocess,sys,time;time.sleep(.35);sys.exit(subprocess.call(sys.argv[1:]))", *command]
+        execution = subprocess.run(command, capture_output=True, timeout=45)
+        if exit_launcher:
+            execution.check_returncode()
+            launcher, child = map(int, execution.stdout.split())
+            output.with_suffix(".launcher-exited").touch()
+            wait_for(lambda: output.is_file(), timeout=35)
         value = json.loads(output.read_text(encoding="ascii"))
+        if exit_launcher:
+            check("launcher_exited_before_first_socket",
+                  value["pid"] == child and value["launcher_pid"] == launcher and launcher != child)
         rows = value.get("rows", [])
-        evidence = {"label": name, "token": ident, "expected_node": node, "actor": value}
+        evidence = {"label": name, "token": ident, "expected_node": node, "actor": value,
+                    "try_ipv6_first": try_ipv6_first,
+                    "dns_override": dns_override, "dns_original": dns_original, "decline": decline}
         result["phases"].append(evidence)
-        check(name, execution.returncode == 0 and value.get("is_elevated") is False and len(rows) == 2 and all(
-            row.get("controlled_proxy_response") is True and row.get("node") == node if node else
-            not row.get("controlled_proxy_response") and (row.get("connected") or row.get("response_received"))
-            for row in rows))
+        def matches(row):
+            if decline:
+                if protocol == "udp":
+                    return row.get("response_received") is False and bool(row.get("error"))
+                return row.get("tcp_handshake") is True and row.get("response_received") is False
+            if blocked:
+                return row.get("connected") is False and bool(row.get("error"))
+            if node:
+                return row.get("controlled_proxy_response") is True and row.get("node") == node
+            return not row.get("controlled_proxy_response") and (row.get("connected") or row.get("response_received"))
+        check(name, execution.returncode == 0 and value.get("is_elevated") is False and len(rows) == count
+              and Path(value["exe"]) == image.resolve() and all(matches(row) for row in rows))
         return evidence
     def launch_holder(app_id):
         report = LAB / "actors/holder.json"
@@ -852,6 +930,13 @@ def ordinary_suite(spec_path, result_path):
         result["loaded_package"] = str(Path(ruleproxy.__file__).resolve())
         check("installed_package_loaded", Path(ruleproxy.__file__).resolve().parent.parent == INSTALLED)
         result["loaded_manager_sha256"] = digest(INSTALLED / "ruleproxy/manager.py")
+        from ruleproxy.windows_proxy_pins import ENGINE_FILES
+        protected = [INSTALLED / "deployment.json", INSTALLED / "ruleproxy/windows_proxy_service.py",
+                     Path(spec["engine"]) / "app-config.json"]
+        protected.extend(Path(spec["engine"]) / name for name in ENGINE_FILES)
+        for path in protected:
+            assert_no_file_write(path)
+        check("ordinary_write_denied_15_files", len(protected) == 15)
         result["native_proxy_environment"] = native_proxy_environment_probe(spec)
         check("native_proxy_environment_ordinary", result["native_proxy_environment"]["passed"])
         panel = start_panel()
@@ -890,6 +975,9 @@ def ordinary_suite(spec_path, result_path):
         api("/api/apps/" + selected_id, {"enabled": True})
         phase("reenabled_path_proxy", node="B")
         phase("reenabled_helper_proxy", exe="helper", node="B")
+        scenarios = module(LAB / "scenarios.py", "route_scenarios")
+        edge = module(LAB / "edge.py", "edge_dashboard")
+        scenarios.qualify(LAB, spec, result, api, phase, check, wait_for, edge, url)
         holder = launch_holder(selected_id)
         api("/api/stop", {})
         check("stop_closes_owned_job", wait_for(lambda: not alive(holder["pid"]) and not alive(holder["child_pid"])))
@@ -909,11 +997,18 @@ def ordinary_suite(spec_path, result_path):
         api("/api/start", {})
         holder = launch_holder(selected_id)
         check("capture_core_before_crash", action("capture_core")["ok"])
+        sample = api("/api/windows/diagnostics", {"action": "start", "confirmed": True})
+        check("panel_crash_during_debug", sample["sample"]["active"])
         panel.kill()
         panel.wait(timeout=10)
         check("panel_crash_closes_owned_job", wait_for(lambda: not alive(holder["pid"]) and not alive(holder["child_pid"])))
         check("panel_crash_stops_engine", action("wait_engine_stopped")["ok"])
         check("panel_crash_closes_owned_core", action("wait_core_stopped")["ok"])
+        engine = Path(spec["engine"])
+        def clean_info():
+            return (json.loads((engine / "app-config.json").read_bytes())["logLevel"] == "Info"
+                    and not (engine / "proxifyre_log.pcap").exists())
+        check("panel_crash_restores_info", wait_for(clean_info))
         panel = start_panel()
         result['restarted_panel_pid'] = panel.pid
         state = api()
@@ -922,6 +1017,14 @@ def ordinary_suite(spec_path, result_path):
               state["apps"][0].get("related_paths") == selected["related_paths"])
         api("/api/start", {})
         phase("restart_saved_node", node="B")
+        sample = api("/api/windows/diagnostics", {"action": "start", "confirmed": True})
+        check("controller_crash_during_debug", sample["sample"]["active"])
+        check("scm_recovers_controller", action("interrupt_sample_controller")["ok"])
+        check("controller_crash_restores_info", wait_for(clean_info))
+        wait_for(lambda: not api()["running"])
+        api("/api/stop", {})
+        api("/api/start", {})
+        phase("controller_recovery_routes_again", node="B")
         browser_phase()
         if spec.get("visible_gui_required"):
             visible_browser_phase()
@@ -929,6 +1032,7 @@ def ordinary_suite(spec_path, result_path):
         api("/api/quit", {})
         panel.wait(timeout=10)
         start_cmd_phase()
+        scenarios.qualify_auto_ipv6(LAB, spec, result, phase, check)
         result["user_state_hashes"] = {name: digest(LAB / "actors/user-state" / name)
                                         for name in ("settings.json", "source.yaml")}
         result["status"] = "passed"
@@ -945,6 +1049,97 @@ def ordinary_suite(spec_path, result_path):
     return 0 if result["status"] == "passed" else 1
 
 
+def fixture_network():
+    # A non-routable documentation prefix on the disposable VM gives NDIS
+    # IPv6 packets even on a host without public IPv6 service. No new default
+    # route, DNS adapter change or real destination is needed.
+    probe = powershell("""
+    $i = (Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' |
+          Sort-Object RouteMetric | Select-Object -First 1).InterfaceIndex
+    $dns = @((Get-DnsClientServerAddress -InterfaceIndex $i -AddressFamily IPv4).ServerAddresses)
+    $errorId = ''
+    $ready = $false
+    try {
+        New-NetIPAddress -InterfaceIndex $i -IPAddress '2001:db8:211::1' -PrefixLength 64 -AddressFamily IPv6 -PolicyStore ActiveStore | Out-Null
+        New-NetNeighbor -InterfaceIndex $i -IPAddress '2001:db8:211::2' -LinkLayerAddress '02-00-00-02-11-02' -State Permanent -PolicyStore ActiveStore | Out-Null
+        for($n=0; $n -lt 30; $n++) {
+            if ((Get-NetIPAddress -InterfaceIndex $i -IPAddress '2001:db8:211::1').AddressState -eq 'Preferred') {
+                $ready = $true
+                break
+            }
+            Start-Sleep -Milliseconds 200
+        }
+    } catch { $errorId = $_.FullyQualifiedErrorId }
+    [ordered]@{ready=$ready;resolvers=$dns;error=$errorId} | ConvertTo-Json -Compress
+    """)
+    if probe["returncode"]:
+        raise RuntimeError("Disposable network preflight failed")
+    return json.loads(probe["stdout"])
+
+
+def product_digest(report):
+    # CI stdout contains fixture labels, counts and bounded failure context,
+    # never raw controller responses, DNS names, credentials or real traffic.
+    suite = report.get("ordinary_suite", {})
+    checks = suite.get("checks", {})
+    phases = suite.get("phases", [])
+    last = phases[-1] if phases else {}
+    rows = last.get("actor", {}).get("rows", [])
+    output = {"status": report["status"], "build": report.get("actual_os", {}).get("build"),
+              "verified_files": report.get("package", {}).get("files_verified"),
+              "lifecycle": report["checks"], "checks": len(checks), "passed": sum(v is True for v in checks.values()),
+              "failed": [k for k, v in checks.items() if not v],
+              "phases": len(phases), "receiver_verified": sum(
+                  row["passed"] for row in report.get("receiver_phase_evidence", [])),
+              "last_phase": last.get("label"), "last_checks": list(checks)[-4:],
+              "ipv6_fixture": report.get("network_fixture"), "route_evidence": suite.get("route_evidence")}
+    if report["status"] == "failed_or_incomplete":
+        output.update(error=report.get("error", "")[:220], residue=report.get("engine_residue"),
+                      cause=suite.get("error", "")[:380] if "token" not in suite.get("error", "") else "actor error",
+                      frames=re.findall(r'line (\d+), in (\w+)', suite.get("traceback", "") + report.get("traceback", ""))[-8:],
+                      last_attempts=[{k: row.get(k) for k in ("node", "connected", "response_received", "error")}
+                                     for row in rows[-2:]])
+    print("PRODUCT_EVIDENCE " + json.dumps(output, ensure_ascii=True, separators=(",", ":"))[:6000], flush=True)
+    if report["status"].startswith("passed_"):
+        print("PRODUCT_CHECKS " + " ".join(sorted(checks)), flush=True)
+
+
+def prepare_lab(package_dir, report):
+    if LAB.exists():
+        raise RuntimeError("Disposable product lab already exists")
+    (LAB / "actors").mkdir(parents=True)
+    for path, grant in ((LAB, '*S-1-5-32-545:(OI)(CI)(RX)'), (LAB / "actors", '*S-1-5-32-545:(OI)(CI)(M)')):
+        cmd = ["icacls.exe", str(path), "/grant", grant]
+        subprocess.run(cmd, capture_output=True, check=True)
+    bundle, report["package"] = unpack_package(package_dir, LAB / "bundle")
+    return bundle
+
+
+def prepare_runtime(bundle, report):
+    shutil.copytree(bundle / "python", LAB / "runtime")
+    for name in ("selected", "helper", "outside"):
+        shutil.copyfile(LAB / "runtime/python.exe", LAB / "runtime" / (name + ".exe"))
+    report['fixture_runtime_source_files'] = fixture_runtime_manifest(LAB / 'runtime', bundle / 'python')
+    shutil.copyfile(Path(__file__).with_name("windows_proxy_compare.py"), LAB / "actor.py")
+
+
+def fixture_nodes(fixture, report, hosts_before):
+    # Production deliberately ignores system hosts. Use a real DNS name
+    # for these local synthetic upstreams, without changing product policy.
+    hostname = "node-" + fixture.nonce + ".127.0.0.1.sslip.io"
+    addresses = sorted({row[4][0] for row in socket.getaddrinfo(
+        hostname, None, socket.AF_INET, socket.SOCK_STREAM)})
+    report["fixture_dns"] = {"hostname": hostname, "resolved_ipv4": addresses,
+        "expected_ipv4": "127.0.0.1", "third_party_dns_test_dependency": "sslip.io",
+        "production_dependency": False, "hosts_modified": False,
+        "hosts_before_sha256": hashlib.sha256(hosts_before).hexdigest()}
+    if addresses != ["127.0.0.1"]:
+        raise RuntimeError("Synthetic fixture DNS did not resolve exclusively to 127.0.0.1")
+    proxies = [{"name": node, "type": "socks5", "server": hostname,
+                "port": fixture._listeners[node].getsockname()[1], "udp": True} for node in ("A", "B")]
+    return proxies
+
+
 def controller(package_dir, output):
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -955,7 +1150,7 @@ def controller(package_dir, output):
     report_path = output / "product-report.json"
     hosts_path = Path(os.environ["SystemRoot"]) / "System32/drivers/etc/hosts"
     hosts_before = None
-    fixture = process = None
+    fixture = process = network = None
     username = os.environ.pop("RULEPROXY_TEST_USER")
     password = os.environ.pop("RULEPROXY_TEST_PASSWORD")
     owner = os.environ.pop("RULEPROXY_TEST_SID")
@@ -973,16 +1168,11 @@ def controller(package_dir, output):
         if interactive_session is not None and (interactive_session <= 0 or version.product_type != 1
                                                 or platform.machine() != "AMD64"):
             raise RuntimeError("Interactive product qualification requires a Windows client x64 desktop")
-        if LAB.exists():
-            raise RuntimeError("Disposable product lab already exists")
-        (LAB / "actors").mkdir(parents=True)
-        for path, grant in ((LAB, '*S-1-5-32-545:(OI)(CI)(RX)'), (LAB / "actors", '*S-1-5-32-545:(OI)(CI)(M)')):
-            cmd = ["icacls.exe", str(path), "/grant", grant]
-            subprocess.run(cmd, capture_output=True, check=True)
-        bundle, report["package"] = unpack_package(package_dir, LAB / "bundle")
+        bundle = prepare_lab(package_dir, report)
         source_root = Path(__file__).resolve().parent.parent
         compared = ["manager.py", "server.py", "launcher.py", "windows_proxy_service.py", "windows_proxy_policy.py",
                     "windows_proxy_client.py", "windows_proxy_runtime.py", "windows_proxy_pins.py",
+                    "windows_proxy_selection.py", "windows_proxy_diagnostics.py", "windows_proxy_sample.py",
                     "windows_app_process.py", "windows_core_process.py", "windows_appcontainer.py"]
         report["source_matches_bundle"] = {name: digest(source_root / "ruleproxy" / name) == digest(bundle / "ruleproxy" / name)
                                              for name in compared}
@@ -1008,6 +1198,24 @@ def controller(package_dir, output):
         deployment = json.loads((INSTALLED / "deployment.json").read_text(encoding="utf-8-sig"))
         report["installed_deployment"] = {key: deployment[key] for key in
             ("schema_version", "owner_sid", "root", "proxifyre_root", "service_name", "pipe_name")}
+        engine = Path(deployment["proxifyre_root"])
+        pins = module(source_root / "ruleproxy/windows_proxy_pins.py", "qualification_pins")
+        expected = pins.ENGINE_FILES
+        if (engine != INSTALLED.parent / "ProxiFyre" or len(expected) != 12
+                or deployment.get("proxifyre_files") != expected):
+            raise RuntimeError("Deployment does not match the checked-out MSI inventory")
+        report["engine_sha256"] = {name: digest(engine / name) for name in expected}
+        if report["engine_sha256"] != expected:
+            raise RuntimeError("Installed engine file mismatch")
+        report["checks"]["all_12_engine_digests"] = True
+        # Inspect the actual missing ETW session before any lease starts it.
+        # This read-only negative control leaves all Windows trace sessions alone.
+        diagnostics = module(INSTALLED / "ruleproxy/windows_proxy_diagnostics.py", "qualification_diagnostics")
+        idle = diagnostics.engine_report(engine, diagnostics.log_cursor(engine), children=True)
+        report["idle_etw"] = idle["etw"]
+        if idle["etw"]["state"] != "missing" or "etw_off" not in idle["alerts"]:
+            raise RuntimeError("Missing ETW session was not identified before engine startup")
+        report["checks"]["idle_etw_warning"] = True
         report["installed_file_hashes"] = {name: digest(INSTALLED / "ruleproxy" / name) for name in compared}
         if any(value != digest(bundle / "ruleproxy" / name) for name, value in report["installed_file_hashes"].items()):
             raise RuntimeError("Installed implementation differs from final ZIP")
@@ -1018,37 +1226,30 @@ def controller(package_dir, output):
         if shared_before["returncode"] or json.loads(shared_before["stdout"])["driver_signature"] != "Valid":
             raise RuntimeError("Installed signed shared dependencies could not be verified")
         report["installed_firewall_rules"] = powershell("Get-NetFirewallApplicationFilter -Program (Join-Path $env:ProgramFiles 'ProxiFyre\\ProxiFyre.exe') -ErrorAction SilentlyContinue|Get-NetFirewallRule|Select-Object Name,DisplayName,Enabled,Direction,Action|ConvertTo-Json -Compress")
-        shutil.copytree(bundle / "python", LAB / "runtime")
-        for name in ("selected", "helper", "outside"):
-            shutil.copyfile(LAB / "runtime/python.exe", LAB / "runtime" / (name + ".exe"))
-        report['fixture_runtime_source_files'] = fixture_runtime_manifest(LAB / 'runtime', bundle / 'python')
+        prepare_runtime(bundle, report)
         shutil.copyfile(__file__, LAB / "acceptance.py")
-        shutil.copyfile(Path(__file__).with_name("windows_proxy_compare.py"), LAB / "actor.py")
+        shutil.copyfile(Path(__file__).with_name("windows_proxifyre_scenarios.py"), LAB / "scenarios.py")
+        shutil.copyfile(Path(__file__).with_name("windows_proxifyre_edge.py"), LAB / "edge.py")
         fixture_module = module(Path(__file__).with_name("windows_proxy_compare_fixture.py"), "product_fixture")
         fixture = fixture_module.Fixture(INSTALLED / "bin/windows-amd64/mihomo.exe", output / "fixture",
-                                         target_host=BROWSER_TARGET)
+                                         target_host=BROWSER_TARGET, target_ipv6="2001:db8:211::2")
         fixture.__enter__()
         report["fixture"] = fixture.facts()
         # The health-only core is separate from the product. Keep its receiver
         # listeners, but release the executable before product uninstall.
         report["fixture_health_core_stopped"] = fixture.stop_proxy()
         hosts_before = hosts_path.read_bytes()
-        # Production deliberately ignores system hosts. Use a real DNS name
-        # for these local synthetic upstreams, without changing product policy.
-        hostname = "node-" + fixture.nonce + ".127.0.0.1.sslip.io"
-        addresses = sorted({row[4][0] for row in socket.getaddrinfo(
-            hostname, None, socket.AF_INET, socket.SOCK_STREAM)})
-        report["fixture_dns"] = {"hostname": hostname, "resolved_ipv4": addresses,
-            "expected_ipv4": "127.0.0.1", "third_party_dns_test_dependency": "sslip.io",
-            "production_dependency": False, "hosts_modified": False,
-            "hosts_before_sha256": hashlib.sha256(hosts_before).hexdigest()}
+        proxies = fixture_nodes(fixture, report, hosts_before)
         checkpoint()
-        if addresses != ["127.0.0.1"]:
-            raise RuntimeError("Synthetic fixture DNS did not resolve exclusively to 127.0.0.1")
-        proxies = [{"name": node, "type": "socks5", "server": hostname,
-                    "port": fixture._listeners[node].getsockname()[1], "udp": True} for node in ("A", "B")]
+        network = fixture_network()
+        report["network_fixture"] = {"ready": network["ready"], "error": network["error"]}
+        if deployment.get("proxifyre_version") != "2.11.0":
+            raise RuntimeError("Package does not install ProxiFyre 2.11.0")
+        report["checks"]["proxifyre_2_11_installed"] = True
         spec = {"nonce": fixture.nonce, "panel_port": 28879, "proxy_port": 20809, "controller_port": 29097,
                 "owner_sid": owner, "native_proxy_fixture_sha256": proxy_helper_digest,
+                "resolvers": network["resolvers"], "ipv6_ready": network["ready"],
+                "engine": deployment["proxifyre_root"],
                 "visible_gui_required": interactive_session is not None,
                 "interactive_session_id": interactive_session,
                 "yaml": json.dumps({"proxies": proxies, "proxy-groups": [{"name": "Select", "type": "select", "proxies": ["A", "B"]}],
@@ -1072,6 +1273,26 @@ def controller(package_dir, output):
                     operation = request["op"]
                     action_evidence = None
                     actions = {"stop_broker": "Stop-Service RuleProxyControl; 'ok'",
+                        "interrupt_sample_controller": r"""
+                            $svc = Get-CimInstance Win32_Service -Filter "Name='RuleProxyControl'"
+                            $expected = Join-Path $env:ProgramFiles 'RuleProxy-Web\python\python.exe'
+                            $cfg = Join-Path $env:ProgramFiles 'ProxiFyre\app-config.json'
+                            $capture = Join-Path $env:ProgramFiles 'ProxiFyre\proxifyre_log.pcap'
+                            if (!$svc.ProcessId -or $svc.State -ne 'Running' -or
+                                (Get-Process -Id $svc.ProcessId).Path -ne $expected -or
+                                (Get-Content -Raw $cfg | ConvertFrom-Json).logLevel -ne 'Debug' -or
+                                !(Test-Path $capture)) { throw 'No verified disposable sampling service' }
+                            Stop-Process -Id $svc.ProcessId -Force
+                            for ($n=0; $n -lt 60; $n++) {
+                                Start-Sleep -Milliseconds 250
+                                $current = Get-CimInstance Win32_Service -Filter "Name='RuleProxyControl'"
+                                if ($current.State -eq 'Running' -and $current.ProcessId -ne $svc.ProcessId -and
+                                    (Get-Service ProxiFyreService).Status -eq 'Stopped' -and
+                                    (Get-Content -Raw $cfg | ConvertFrom-Json).logLevel -eq 'Info' -and
+                                    !(Test-Path $capture)) { 'ok'; exit 0 }
+                            }
+                            throw 'SCM did not restore an interrupted sample'
+                        """,
                         "start_broker": "Start-Service RuleProxyControl; (Get-Service RuleProxyControl).WaitForStatus('Running',[TimeSpan]::FromSeconds(30)); 'ok'",
                         "wait_engine_stopped": "(Get-Service ProxiFyreService).WaitForStatus('Stopped',[TimeSpan]::FromSeconds(20)); 'ok'",
                         "capture_core": "$p=@(Get-CimInstance Win32_Process -Filter \"Name='mihomo.exe'\"|Where-Object {$_.ParentProcessId -eq [int]$env:RULEPROXY_PRODUCT_PANEL}); if($p.Count -ne 1){throw 'No unique owned product core'}; $p[0].ProcessId",
@@ -1123,6 +1344,18 @@ def controller(package_dir, output):
             raise RuntimeError("Ordinary installed launcher lacks independent explicit-proxy environment evidence")
         if process.poll() != 0 or report["ordinary_suite"]["status"] != "passed":
             raise RuntimeError("Installed ordinary-user product suite failed")
+        probes = []
+        for row in report["receiver_final"]["transactions"]:
+            if row.get("protocol") != "ipv6_capability":
+                continue
+            if (row["destination"] != "2001:db8:211::2" or row["destination_port"] != 80
+                    or row["response_complete"] != (row["node"] == "B")):
+                raise RuntimeError("Unexpected IPv6 capability transaction")
+            if not probes or probes[-1] != row["node"]:
+                probes.append(row["node"])
+        if probes != ["A", "B", "A"]:
+            raise RuntimeError("IPv6 probe did not follow the active selector")
+        report["checks"]["ipv6_node_probe_receiver"] = True
         report["receiver_phase_evidence"] = receiver_evidence(report["ordinary_suite"]["phases"], report["receiver_final"])
         if not report["receiver_phase_evidence"] or not all(row["passed"] for row in report["receiver_phase_evidence"]):
             raise RuntimeError("Transparent actor markers lack matching independent receiver evidence")
@@ -1139,6 +1372,8 @@ def controller(package_dir, output):
             report["gui_verified"] = True
         report["uninstall"] = execute_script(INSTALLED / "scripts/windows-uninstall.ps1", owner)
         if report["uninstall"]["returncode"]:
+            # This disposable folder is fixed and protected. List names only.
+            report["engine_residue"] = [p.name for p in Path(deployment["proxifyre_root"]).glob("*")][:30]
             raise RuntimeError("Product uninstall failed or requested an unverified reboot")
         for name, expected in report["ordinary_suite"]["user_state_hashes"].items():
             if digest(LAB / "actors/user-state" / name) != expected:
@@ -1178,6 +1413,15 @@ def controller(package_dir, output):
                 process.close()
             except OSError:
                 pass
+        if network is not None:
+            cleanup = powershell("""
+            Get-NetNeighbor -IPAddress '2001:db8:211::2' -ErrorAction SilentlyContinue | Remove-NetNeighbor -Confirm:$false
+            Get-NetIPAddress -IPAddress '2001:db8:211::1' -ErrorAction SilentlyContinue | Remove-NetIPAddress -Confirm:$false
+            if (Get-NetIPAddress -IPAddress '2001:db8:211::1' -ErrorAction SilentlyContinue) {throw 'IPv6 fixture remains'}
+            """)
+            report["checks"]["temporary_ipv6_removed"] = cleanup["returncode"] == 0
+            if cleanup["returncode"]:
+                report.update(status="failed_or_incomplete", error="Disposable IPv6 cleanup failed")
         if fixture is not None:
             try:
                 report["receiver_final"] = fixture.snapshot()
@@ -1200,13 +1444,20 @@ def controller(package_dir, output):
                 "events=@(Get-WinEvent -FilterHashtable @{LogName='System';ProviderName='Service Control Manager';StartTime=(Get-Date).AddMinutes(-45)} -ErrorAction SilentlyContinue|Select-Object -First 20 TimeCreated,Id,Message)}|ConvertTo-Json -Depth 6 -Compress")
         except Exception as exc:
             report["diagnostics_error"] = str(exc)
-        for source in (LAB / "actors", Path(os.environ["ProgramData"]) / "RuleProxy-Web"):
+        # Never archive state files, engine logs, packet data, user profiles
+        # or browser storage, even after an interrupted run. The report
+        # already holds the receiver evidence and configuration digests.
+        for name in ("edge-page.png", "visible-edge.png"):
             try:
-                if source.is_dir():
-                    shutil.copytree(source, output / source.name, dirs_exist_ok=True)
-            except OSError as exc:
-                report.setdefault("artifact_copy_errors", []).append(str(exc))
+                source = LAB / "actors" / name
+                if source.is_file() and not source.is_symlink() and 0 < source.stat().st_size <= 4 * 1024**2:
+                    data = source.read_bytes()
+                    if png_dimensions(source):
+                        (output / name).write_bytes(data)
+            except (OSError, ValueError) as exc:
+                report.setdefault("artifact_copy_errors", []).append(type(exc).__name__)
         checkpoint()
+        product_digest(report)
     return 0 if report["status"] in {"passed_server_product_qualification", "passed_windows_11_product_qualification"} and report.get("hosts_restored") else 1
 
 
@@ -1214,6 +1465,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--package-dir", type=Path)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--upgrade-only", action="store_true")
     parser.add_argument("--ordinary-suite", type=Path)
     parser.add_argument("--result", type=Path)
     parser.add_argument("--hold", type=Path)
@@ -1225,6 +1477,9 @@ def main():
         return ordinary_suite(args.ordinary_suite, args.result)
     if not args.package_dir or args.output is None:
         parser.error("package-dir and output are required")
+    if args.upgrade_only:
+        upgrade = module(Path(__file__).with_name("windows_proxifyre_upgrade.py"), "upgrade")
+        return upgrade.run(sys.modules[__name__], args.package_dir, args.output)
     return controller(args.package_dir, args.output)
 
 

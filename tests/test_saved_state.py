@@ -83,7 +83,7 @@ class SavedStateTests(unittest.TestCase):
         manager = self.open_panel()
         expected = {**first, "active": False, "cleanup_pending": False, "profile_preparing": False}
         if sys.platform == "win32":
-            expected["routed"] = False
+            expected.update(routed=False, recommended_scope="exact", effective_scope="exact")
         self.assertEqual(manager.state()["apps"], [expected])
         self.assertEqual(manager.settings["core_path"], "")
         self.assertEqual(manager.settings["runtime_path"], "")

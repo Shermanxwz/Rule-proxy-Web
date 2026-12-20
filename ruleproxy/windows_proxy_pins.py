@@ -16,7 +16,7 @@ import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 
-PROXIFYRE_VERSION = "2.6.4"
+PROXIFYRE_VERSION = "2.11.0"
 MIHOMO_VERSION = "v1.19.35"
 SERVICE_NAME = "RuleProxyControl"
 PROXIFYRE_SERVICE_NAME = "ProxiFyreService"
@@ -27,16 +27,41 @@ PYTHON_PTH = "python314._pth"
 PYTHON_STDLIB = "python314.zip"
 PTH_TEXT = "python314.zip\r\n.\r\n..\r\n..\\vendor\r\n"
 PYYAML_VERSION = "6.0.3"
-BURN_REGISTRATION = "{0E6374A5-1B73-4710-80EA-43784F0BC546}"
-BURN_MANIFEST_SHA256 = "86416f33dd60003c7a580bdf48f6d6dcdf10c963b04866af3175fecd69b1ab87"
+BURN_REGISTRATION = "{4D8D46EE-71F4-4DD9-BB91-9CDAA5E397BB}"
+BURN_MANIFEST_SHA256 = "e014b0da8e27f074e7b2248ac7411b599b88fcd13a30e4d4963934b4b83ca560"
+
+# SHA-256 of each file in the official x64 MSI's cab1.cab. Never promote
+# whatever happens to be present on a machine to a trusted engine manifest.
+ENGINE_FILES = {
+    "NLog.config": "59bab15613e5f02c878c6bd2360f3169d324e888de0dc4645f7c5960012e0da0",
+    "NLog.dll": "4b1d3cf9f1f3c4a6ead141243069162172e9ef48ba1a9bf4f7ccd618b8194b5c",
+    "Newtonsoft.Json.dll": "e1e27af7b07eeedf5ce71a9255f0422816a6fc5849a483c6714e1b472044fa9d",
+    "ProxiFyre.Configuration.dll": "05c64146b70d6c27fb6f366f4c3ee251f0fc4da197b5099114a2047f27c7c585",
+    "ProxiFyre.exe": "971e6597c107ed06686901ba2f6ad319c3b5c4a57bc841fe17046f39509a07ac",
+    "ProxiFyre.exe.config": "feb7b159597d51a915d659a56599aa74d8b2104056b9e77f7fd9e1992600eeb4",
+    "ProxiFyreUI.Managed.dll": "49b11c39dd77cf0cffbbea3d29cca9d0b7c406b7b1205041576e1deb719495c8",
+    "ProxiFyreUI.exe": "7e30c9d32b08440a6645418bf1259812b17df89c8bb159c159be7effb84a1266",
+    "ProxiFyreUI.exe.config": "104fea6f8c0821cd27e28f0c0cc5f37b7f822168316aa1ae0fdeabbc1e81bf5d",
+    "Topshelf.dll": "bd70a5832124e36840452ff46e442efa0a09a4ceba842aea72c79b2d322d7fe8",
+    "app-config.sample.json": "2374fce043dab17e6cd813f83653c4363f22c50e2b6054893361af59953b8ad8",
+    "socksify.dll": "b0f65dbf45b6a41ee0b44027e5646ef0d049fc0cd614fc69ccd485cc7faf04ca",
+}
+
+# CI checks this separate upstream release archive. The product installs
+# through the official bundle and does not ship the portable distribution.
+PROXIFYRE_PORTABLE = {
+    "name": "ProxiFyre-v2.11.0-x64.zip", "size": 1906765,
+    "url": "https://github.com/wiresock/proxifyre/releases/download/v2.11.0/ProxiFyre-v2.11.0-x64.zip",
+    "sha256": "bfa21ffb13a5bf6af9c304d276988b5df0e31ec6f829c87512c4eb88330c7150",
+}
 
 ASSETS = {
-    "proxifyre_setup": {"name": "ProxiFyre-2.6.4-win-x64-setup.exe", "size": 2889730,
-        "url": "https://github.com/wiresock/proxifyre/releases/download/v2.6.4/ProxiFyre-2.6.4-win-x64-setup.exe",
-        "sha256": "afaf3ac8a2069f9653adb1b4a63b31d1edd8aa109ccdc367cf0d4462e78f5027"},
-    "proxifyre_msi": {"name": "ProxiFyre-2.6.4-win-x64.msi", "size": 1802240,
-        "url": "https://github.com/wiresock/proxifyre/releases/download/v2.6.4/ProxiFyre-2.6.4-win-x64.msi",
-        "sha256": "ef64b295485cd16ad3e41a6b7d56e7ab46da2093ff64389edc17545157777de1"},
+    "proxifyre_setup": {"name": "ProxiFyre-2.11.0-win-x64-setup.exe", "size": 2985256,
+        "url": "https://github.com/wiresock/proxifyre/releases/download/v2.11.0/ProxiFyre-2.11.0-win-x64-setup.exe",
+        "sha256": "4ffa415134d8ff3983b2cfa594bf7c2460751a97f19cdf7b7d4b7d7f401e5d7e"},
+    "proxifyre_msi": {"name": "ProxiFyre-2.11.0-win-x64.msi", "size": 2277376,
+        "url": "https://github.com/wiresock/proxifyre/releases/download/v2.11.0/ProxiFyre-2.11.0-win-x64.msi",
+        "sha256": "1253e065d3521f9d2e8d6b5dd886b1445adaa50767c4d869ac53722c92b8228c"},
     "ndis_msi": {"name": "Windows.Packet.Filter.3.6.2.1.x64.msi", "size": 819200,
         "url": "https://github.com/wiresock/ndisapi/releases/download/v3.6.2/Windows.Packet.Filter.3.6.2.1.x64.msi",
         "sha256": "9c388c0b7f189f7fa98720bae2caecf7d64f30910838b80b438ecf8956b8502c"},
@@ -56,7 +81,7 @@ ASSETS = {
         "url": "https://raw.githubusercontent.com/MetaCubeX/mihomo/v1.19.35/LICENSE",
         "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"},
     "proxifyre_license": {"name": "PROXIFYRE-LICENSE", "size": 34523,
-        "url": "https://raw.githubusercontent.com/wiresock/proxifyre/v2.6.4/LICENSE",
+        "url": "https://raw.githubusercontent.com/wiresock/proxifyre/v2.11.0/LICENSE",
         "sha256": "8486a10c4393cee1c25392769ddd3b2d6c242d6ec7928e1414efff7dfb2f07ef"},
     "ndisapi_license": {"name": "NDISAPI-LICENSE", "size": 1070,
         "url": "https://raw.githubusercontent.com/wiresock/ndisapi/v3.6.2/LICENSE",
@@ -93,6 +118,19 @@ def validate_burn_layout(installers: Path, *, manifest: bytes | None = None) -> 
                 or hashlib.sha512(data).hexdigest().upper() != node.get('Hash')):
             raise ValueError('Official Burn local payload failed digest verification')
         records[node.get('Id')] = dict(node.attrib)
+    # Bind the separately staged MSI to the exact embedded Burn payload.
+    msi = root.find("b:Payload[@Id='ProxiFyreMsi']", namespace)
+    asset = ASSETS["proxifyre_msi"]
+    if (msi is None or msi.get("Packaging") != "embedded" or msi.get("FilePath") != asset["name"]
+            or msi.get("FileSize") != str(asset["size"])):
+        raise ValueError("Official embedded ProxiFyre MSI identity changed")
+    path = Path(installers) / asset["name"]
+    if path.is_symlink() or path.stat().st_size != asset["size"]:
+        raise ValueError("Unexpected staged ProxiFyre MSI")
+    data = _verified_asset(asset, path.read_bytes())
+    if hashlib.sha512(data).hexdigest().upper() != msi.get("Hash"):
+        raise ValueError("Official embedded ProxiFyre MSI digest mismatch")
+    _verified_asset(ASSETS["proxifyre_setup"], (Path(installers) / ASSETS["proxifyre_setup"]["name"]).read_bytes())
     registration = root.find('b:Registration', namespace)
     if registration is None or registration.get('Code') != BURN_REGISTRATION:
         raise ValueError('Official Burn registration changed')

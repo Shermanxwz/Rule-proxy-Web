@@ -46,7 +46,7 @@ def project_files() -> list[str]:
 
 def install_instructions() -> str:
     return (
-        f'RuleProxy-Web {offline.__version__}：Windows 11 x64 联网安装（正式版）\n\n'
+        f'RuleProxy-Web {offline.__version__} · Windows 11 x64 联网安装\n\n'
         '请先完整解压到可写目录，再用日常普通账户双击 Setup-Windows.cmd。\n'
         '首次安装需要联网，会下载并校验官方固定 SHA 的 Python、Mihomo、ProxiFyre 和安装依赖；'
         '无需预装全局 Python。本包仅含源码和引导脚本，不是离线安装包。\n'
@@ -76,9 +76,11 @@ def install_instructions() -> str:
         '临时下载故障会有界重试；失败后保留 .windows-cache，从同一目录重新运行 Setup-Windows.cmd 可复用校验过的依赖。'
         '固定许可证原文已随包附带，安装不为许可证访问 raw.githubusercontent.com。'
         '本包不含用户配置、节点凭据或第三方二进制。\n\n'
-        '原生 Windows 11 的完整验收尚未通过；已观察到的部分功能不能替代完整 GUI、启动和卸载重装验收。'
-        f'本版本为 {offline.__version__} 正式版；Windows 仅提供兼容模式（ProxiFyre 按路径代理），不宣称 Linux 等价隔离。\n'
-        '兼容模式的出站守卫（实验）与全部实验功能均未通过原生 Windows 验收。\n'
+        '升级请停止核心并退出旧面板，用原账户运行新版 Setup-Windows.cmd，升级控制服务和 ProxiFyre 2.11.0。'
+        '应用条目中可选主程序、安装目录或子进程。高级网络设置包含直连排除、全机 DNS、IPv6 和联网诊断。'
+        'DNS 默认直连 TCP/UDP 53。开启全机 DNS 代理后会影响所有程序，代理异常时不会回退直连。'
+        '深度采样会短暂重启服务并临时记录报文。实验性 WFP 出站守卫默认关闭。\n'
+        'Windows 11 验收请核对同一提交和 ZIP SHA-256 的 GitHub Actions 报告。\n'
         '具体能力和限制请阅读随包 README.md。\n'
     )
 

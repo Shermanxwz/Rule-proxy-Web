@@ -18,11 +18,13 @@ class ManagerIPCTests(unittest.TestCase):
         self.m, self.ns = fixture_module.fixture(actual_import=True)
         self.m.directory = Path('not-read-or-written')
         self.backend = self.m._windows_backend
+        # Keep these IPC tests offline and exercise the default policy compiler.
+        self.m.compiled = None
         # Exercise real grouping rather than letting a path mock invent intent.
         del self.m._selected_windows_paths
         self.m._bind_store_app = Mock()
         package = ModuleType('ruleproxy')
-        package.__path__ = []
+        package.__path__ = [str(fixture_module.SOURCE.parent)]
         self.recognize = Mock(side_effect=lambda path: path == 'Antigravity.exe')
         self.agy_paths = Mock(return_value=['Antigravity.exe', 'language_server.exe'])
         self.gemini_paths = Mock(return_value=['Gemini.exe', 'gemini_helper.exe'])
@@ -232,6 +234,22 @@ class ManagerIPCTests(unittest.TestCase):
         self.assertEqual(self.backend.mock_calls, [call.app_guard_apply(10809), call.local_ipc([['Other.exe']])])
         self.m._save.assert_called_once_with()
         self.assertEqual(self.m.capture_mode, 'applications')
+
+    def test_guard_toggle_rebinds_literal_compatibility_helpers_only_while_requested(self):
+        self.running()
+        self.m.settings['windows_app_guard'] = False
+        self.m._sync_windows_policy()
+        self.assertEqual(self.m._windows_paths, ['Antigravity.exe'])
+        self.agy_paths.assert_not_called()
+        self.backend.reset_mock()
+        self.m.set_app_guard(True)
+        paths = ['Antigravity.exe', 'language_server.exe']
+        self.assertEqual(self.backend.mock_calls, [call.apply(paths, 10809, 101),
+                                                   call.app_guard_apply(10809), call.local_ipc([paths])])
+        self.backend.reset_mock()
+        self.m.set_app_guard(False)
+        self.assertEqual(self.backend.mock_calls, [call.app_guard_revoke(), call.apply(['Antigravity.exe'], 10809, 101)])
+        self.assertEqual(self.m._windows_paths, ['Antigravity.exe'])
 
     def test_enable_guard_failure_never_sends_groups(self):
         self.running(path='Other.exe')

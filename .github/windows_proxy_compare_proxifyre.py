@@ -24,21 +24,21 @@ import zipfile
 
 
 BACKEND = "proxifyre"
-VERSION = "2.6.4"
+VERSION = "2.11.0"
 TAG = "v" + VERSION
 SOURCE_URL = "https://github.com/wiresock/proxifyre/releases/tag/" + TAG
 ASSETS = {
     "setup": {
-        "name": "ProxiFyre-2.6.4-win-x64-setup.exe",
-        "url": "https://github.com/wiresock/proxifyre/releases/download/v2.6.4/ProxiFyre-2.6.4-win-x64-setup.exe",
-        "size": 2889730,
-        "sha256": "afaf3ac8a2069f9653adb1b4a63b31d1edd8aa109ccdc367cf0d4462e78f5027",
+        "name": "ProxiFyre-2.11.0-win-x64-setup.exe",
+        "url": "https://github.com/wiresock/proxifyre/releases/download/v2.11.0/ProxiFyre-2.11.0-win-x64-setup.exe",
+        "size": 2985256,
+        "sha256": "4ffa415134d8ff3983b2cfa594bf7c2460751a97f19cdf7b7d4b7d7f401e5d7e",
     },
     "payload": {
-        "name": "ProxiFyre-v2.6.4-x64.zip",
-        "url": "https://github.com/wiresock/proxifyre/releases/download/v2.6.4/ProxiFyre-v2.6.4-x64.zip",
-        "size": 1868618,
-        "sha256": "c7da1dc5fdf9aaa7828fbf5c2076c4f612cba7889dcac2e3d06dc2e1dee4c3df",
+        "name": "ProxiFyre-v2.11.0-x64.zip",
+        "url": "https://github.com/wiresock/proxifyre/releases/download/v2.11.0/ProxiFyre-v2.11.0-x64.zip",
+        "size": 1906765,
+        "sha256": "bfa21ffb13a5bf6af9c304d276988b5df0e31ec6f829c87512c4eb88330c7150",
     },
 }
 # Published in the fixed release's docs/installer.md and embedded in Burn.

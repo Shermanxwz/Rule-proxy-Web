@@ -46,6 +46,32 @@ jobs:
       - run: python -m pip install -r requirements.txt
       - name: Build the final offline ZIP
         run: python -B .github/build_windows_package.py windows-product-package
+      - name: Compare both packaged installers and the upstream x64 ZIP with official SHA-256 files
+        run: |
+          python -B - <<'PY'
+          from hashlib import sha256
+          from pathlib import Path
+          import zipfile
+          from ruleproxy import windows_proxy_pins as pins
+
+          package, = Path("windows-product-package").glob("*.zip")
+          with zipfile.ZipFile(package) as archive:
+              for asset in (pins.ASSETS["proxifyre_setup"], pins.ASSETS["proxifyre_msi"], pins.PROXIFYRE_PORTABLE):
+                  name = asset["name"]
+                  data = (pins.fetch_asset(asset) if asset is pins.PROXIFYRE_PORTABLE else
+                          archive.read(f"{pins.INSTALL_FOLDER}/installers/{name}"))
+                  digest = sha256(data).hexdigest()
+                  if digest != asset["sha256"] or len(data) != asset["size"]:
+                      raise ValueError("Mismatched official release asset: " + name)
+                  expected = f"{digest}  {name}\n".encode("ascii")
+                  pins.fetch_asset({"name": name + ".sha256", "url": asset["url"] + ".sha256",
+                                    "size": len(expected), "sha256": sha256(expected).hexdigest()})
+                  print("PASS official ProxiFyre", name, len(data), digest)
+          PY
+      - name: Check the complete offline package before distribution to the test jobs
+        env:
+          PRIVATE_MARKERS: ${{ secrets.PRIVATE_MARKERS }}
+        run: python -B .github/privacy.py windows-product-package/*
       - uses: actions/upload-artifact@v7
         with:
           name: windows-proxifyre-product-package
@@ -54,7 +80,17 @@ jobs:
           retention-days: 7
 
   server-product:
-    name: Final ZIP · Server 2025 · ordinary user
+    name: Final ZIP · Server 2025 · ${{ matrix.case }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - case: ordinary user
+            artifact: windows-proxifyre-server-product-evidence
+            args: ''
+          - case: upgrade v0.5.6 and repair
+            artifact: windows-proxifyre-upgrade-evidence
+            args: '--upgrade-only'
     if: github.event_name != 'workflow_dispatch' || inputs.applications_product
     needs: package
     runs-on: windows-2025
@@ -81,7 +117,7 @@ jobs:
           $env:RULEPROXY_TEST_PASSWORD = $text
           $env:RULEPROXY_TEST_SID = $user.SID.Value
           try {
-            python -B .github/windows_proxifyre_product_acceptance.py --package-dir windows-product-package --output windows-product-results
+            python -B .github/windows_proxifyre_product_acceptance.py --package-dir windows-product-package --output windows-product-results ${{ matrix.args }}
             $result = $LASTEXITCODE
           } finally {
             Remove-Item Env:RULEPROXY_TEST_PASSWORD -ErrorAction SilentlyContinue
@@ -93,7 +129,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: windows-proxifyre-server-product-evidence
+          name: ${{ matrix.artifact }}
           path: windows-product-results/
           if-no-files-found: warn
           retention-days: 14

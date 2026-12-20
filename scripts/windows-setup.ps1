@@ -343,7 +343,7 @@ function Assert-Signature([string]$Path) {
     if ($signature.Status -ne 'Valid') { throw ('Third-party signature invalid: ' + (Split-Path -Leaf $Path)) }
 }
 function Get-VisualCppRuntime {
-    # Match ProxiFyre 2.6.4 Bundle.wxs, including its native UCRT check.
+    # Match ProxiFyre 2.11.0 Bundle.wxs, including its native UCRT check.
     # Registration alone is not evidence that the required DLLs are usable.
     $directory = Join-Path $env:SystemRoot 'System32'
     $minimum = [ordered]@{'ucrtbase.dll'='10.0.10240.0'; 'msvcp140.dll'='14.44.35211.0';
@@ -464,7 +464,7 @@ if (Test-Path -LiteralPath $statePath) {
     }
 }
 $pfService = Get-Service -Name ProxiFyreService -ErrorAction SilentlyContinue
-$bundleCode = '{0E6374A5-1B73-4710-80EA-43784F0BC546}'
+$bundleCode = '{4D8D46EE-71F4-4DD9-BB91-9CDAA5E397BB}'
 $bundleRegistered = (Test-Path -LiteralPath ('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\' + $bundleCode)) -or
     (Test-Path -LiteralPath ('HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\' + $bundleCode))
 if (($null -ne $pfService -or (Test-Path -LiteralPath $pfRoot) -or $bundleRegistered) -and -not $pfOwned) { throw 'Refuse to take over an existing ProxiFyre deployment' }
@@ -518,7 +518,7 @@ try {
     # deployment.json hashes it; the package manifest cannot hash itself.
     [IO.File]::WriteAllBytes((Join-Path $stage 'package-manifest.json'), $manifestBytes)
     $activePackageFile = $null
-    foreach ($required in @('python\python.exe','python\pythonw.exe','python\python314._pth','ruleproxy\windows_proxy_service.py','ruleproxy\windows_proxy_policy.py','ruleproxy\windows_global_runtime.py','ruleproxy\windows_global_guard.py','ruleproxy\windows_global_dns.py','ruleproxy\windows_app_guard.py','ruleproxy\windows_app_process.py','ruleproxy\windows_antigravity.py','ruleproxy\windows_antigravity_ipc.py','ruleproxy\windows_local_ipc.py','ruleproxy\windows_ipc_lease.py','ruleproxy\windows_web_apps.py','ruleproxy\web_app_leveldb.py','ruleproxy\config.py','web\favicon.ico','web\favicon.svg','web\favicon-32.png','web\apple-touch-icon.png','bin\windows-amd64\mihomo.exe','Run-RuleProxy.py','scripts\windows-uninstall.ps1')) {
+    foreach ($required in @('python\python.exe','python\pythonw.exe','python\python314._pth','ruleproxy\windows_proxy_service.py','ruleproxy\windows_proxy_policy.py','ruleproxy\windows_proxy_pins.py','ruleproxy\windows_proxy_client.py','ruleproxy\windows_proxy_runtime.py','ruleproxy\windows_proxy_selection.py','ruleproxy\windows_proxy_diagnostics.py','ruleproxy\windows_proxy_sample.py','ruleproxy\windows_global_runtime.py','ruleproxy\windows_global_guard.py','ruleproxy\windows_global_dns.py','ruleproxy\windows_app_guard.py','ruleproxy\windows_app_process.py','ruleproxy\windows_antigravity.py','ruleproxy\windows_antigravity_ipc.py','ruleproxy\windows_local_ipc.py','ruleproxy\windows_ipc_lease.py','ruleproxy\windows_web_apps.py','ruleproxy\web_app_leveldb.py','ruleproxy\config.py','web\favicon.ico','web\favicon.svg','web\favicon-32.png','web\apple-touch-icon.png','bin\windows-amd64\mihomo.exe','Run-RuleProxy.py','scripts\windows-uninstall.ps1')) {
         if (-not (Test-Path -LiteralPath (Join-Path $stage $required) -PathType Leaf)) { throw ('Required product file missing: ' + $required) }
     }
     $setupPhase = 'stage_protect'
@@ -581,11 +581,20 @@ try {
     if (-not $runtime.files_compatible) { throw 'The native VC/UCRT file set remains incomplete after official setup success; inspect vc-runtime-after.json' }
     Write-State 'installed_proxifyre_bundle' $pfOwned
     Assert-Signature (Join-Path $env:SystemRoot 'System32\drivers\ndisrd.sys')
+    # The upstream MSI preserves the old start mode on upgrades. Only the
+    # verified, owned engine may be put back under the control service's lease.
+    $engine = Get-CimInstance Win32_Service -Filter "Name='ProxiFyreService'"
+    $image = [regex]::Escape((Join-Path $pfRoot 'ProxiFyre.exe'))
+    if (-not $engine -or $engine.PathName -notmatch ('^"?' + $image + '"?(?:\s+run)?$') -or
+        $engine.StartName -notin @('LocalSystem','NT AUTHORITY\SYSTEM')) { throw 'Unexpected ProxiFyre service registration' }
+    if ($engine.StartMode -ne 'Manual') { Set-Service -Name ProxiFyreService -StartupType Manual }
     $config = Join-Path $pfRoot 'app-config.json'
+    Assert-Protected $pfRoot
+    if (Test-Path -LiteralPath $config) { Assert-Protected $config }
     if (-not (Test-Path -LiteralPath $config)) {
         # A deliberately unmatchable rule keeps a fresh service harmless until
         # the owner imports YAML and selects applications through the Web panel.
-        [IO.File]::WriteAllText($config, '{"logLevel":"Info","bypassLan":false,"excludes":[],"proxies":[{"appNames":["RuleProxy-No-Selected-Application-71d8c7.exe"],"socks5ProxyEndpoint":"127.0.0.1:9","supportedProtocols":["TCP","UDP"],"supportedAddressFamilies":["IPv4","IPv6"]}]}', $utf8)
+        [IO.File]::WriteAllText($config, '{"logLevel":"Info","bypassLan":false,"dns":{"mode":"Direct"},"excludes":["ProxiFyre.exe","mihomo.exe"],"proxies":[{"appNames":["RuleProxy-No-Selected-Application-71d8c7.exe"],"socks5ProxyEndpoint":"127.0.0.1:9","supportedProtocols":["TCP","UDP"],"supportedAddressFamilies":["IPv4","IPv6"]}]}', $utf8)
     }
     $setupPhase = 'panel_shortcut'
     Write-Host 'Creating the installed Web panel launcher.'
@@ -610,10 +619,19 @@ try {
             $pfFiles[$path.Name] = (Get-FileHash -LiteralPath $path.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
         }
     }
+    $verifyEngine = @'
+import base64, json, sys
+from ruleproxy.windows_proxy_pins import ENGINE_FILES
+if json.loads(base64.b64decode(sys.argv[1])) != ENGINE_FILES:
+    raise ValueError('Installed ProxiFyre files differ from the pinned x64 MSI. Run Setup-Windows.cmd again.')
+'@
+    $engineJson = [Convert]::ToBase64String($utf8.GetBytes(($pfFiles | ConvertTo-Json -Compress)))
+    & (Join-Path $stage 'python\python.exe') -I -S -c $verifyEngine $engineJson
+    if ($LASTEXITCODE -ne 0) { throw 'Unverified installed ProxiFyre payload' }
     $hash = [Security.Cryptography.SHA256]::Create()
     try { $sidHash = ([BitConverter]::ToString($hash.ComputeHash([Text.Encoding]::ASCII.GetBytes($OwnerSid)))).Replace('-','').ToLowerInvariant().Substring(0,16) }
     finally { $hash.Dispose() }
-    $deployment = [ordered]@{schema_version=1; global_backend_version=1; global_state_dir=$globalRoot;
+    $deployment = [ordered]@{schema_version=1; proxifyre_version='2.11.0'; global_backend_version=1; global_state_dir=$globalRoot;
         owner_sid=$OwnerSid; root=$root; proxifyre_root=$pfRoot;
         service_name=$serviceName; pipe_name=('RuleProxyControl-v1-' + $sidHash); files=$files; proxifyre_files=$pfFiles}
     [IO.File]::WriteAllText((Join-Path $stage 'deployment.json'), ($deployment|ConvertTo-Json -Depth 6), $utf8)
@@ -642,6 +660,10 @@ try {
     if (-not $existingService) {
         New-Service -Name $serviceName -DisplayName 'RuleProxy Web Control' -BinaryPathName $serviceCommand -StartupType Automatic | Out-Null
     }
+    # The controller owns time-limited Debug sessions. SCM recovery is
+    # required if the process dies before it can restore the engine.
+    & (Join-Path $env:SystemRoot 'System32\sc.exe') failure $serviceName reset= 86400 actions= restart/2000/restart/5000/restart/15000 | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not register controller recovery after a crash' }
     Start-Service -Name $serviceName
     (Get-Service -Name $serviceName).WaitForStatus('Running',[TimeSpan]::FromSeconds(30))
     Write-State 'completed' $true

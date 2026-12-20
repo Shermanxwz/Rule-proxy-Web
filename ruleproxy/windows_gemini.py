@@ -88,13 +88,10 @@ def routing_paths(path: str | Path) -> list[str]:
 
 
 def launch_path(path: str | Path) -> str:
-    """Start the real versioned process so the Job outlives the launcher stub."""
-    candidates = []
-    for value in routing_paths(path):
-        candidate = Path(value)
-        if candidate.name.casefold() == 'gemini.exe' and _VERSION.fullmatch(candidate.parent.name):
-            version = tuple(int(part) for part in candidate.parent.name[4:].split('.'))
-            candidates.append((version, value))
-    if not candidates:
-        raise ValueError("无法找到 Gemini 的版本程序，不能启动。")
-    return max(candidates)[1]
+    """Select the newest matching image without invoking guarded profile checks."""
+    from .windows_proxy_selection import versioned_image
+    root = _root()
+    selected = Path(path)
+    if root is None or not is_gemini(selected):
+        raise ValueError("请重新选择 Gemini 安装目录中的程序。")
+    return versioned_image(root, selected.name, fallback=selected)

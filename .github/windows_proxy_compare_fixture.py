@@ -235,6 +235,21 @@ class Fixture:
             if command == 3:
                 self._associate(node, connection)
                 return
+            if host in (self.dns_target_ipv4, self.dns_target_ipv6) and port in self.dns_ports:
+                connection.sendall(b"\x05\x00\x00\x01\x7f\x00\x00\x01\x00\x00")
+                length, = struct.unpack("!H", _exact(connection, 2))
+                if not 17 <= length <= 4096:
+                    return
+                response, qname, query_type, answer_ip = _dns_response(_exact(connection, length), node)
+                if self.nonce not in qname.split("."):
+                    return
+                declined = qname.startswith("decline-")
+                self._record(node, "tcp_dns", host, port, nonce=self.nonce, qname=qname,
+                             query_type=query_type, answer_ip=None if declined else answer_ip,
+                             declined=declined, evidence_role="actor")
+                if not declined:
+                    connection.sendall(struct.pack("!H", len(response)) + response)
+                return
             if host not in (self.target_ipv4, self.target_ipv6, self.target_host) or port != self.http_port:
                 connection.sendall(b"\x05\x02\x00\x01\x7f\x00\x00\x01\x00\x00")
                 return
@@ -259,11 +274,27 @@ class Fixture:
             raise ValueError("HTTP header exceeds fixed bound")
         line = bytes(request).split(b"\r\n", 1)[0].decode("ascii")
         parts = line.split(" ")
+        # Isolated capability check. A closes without a reply, B proves that
+        # the real Mihomo delay test reached the intended IPv6 destination.
+        if (len(parts) == 3 and parts[0] == "HEAD" and parts[1] == "/capability/" + self.nonce
+                and parts[2] == "HTTP/1.1" and host == self.target_ipv6 and port == 80):
+            if node == "B":
+                connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            self._record(node, "ipv6_capability", host, port, nonce=self.nonce,
+                         evidence_role="health", response_complete=node == "B")
+            return
         if len(parts) != 3 or parts[0] != "GET" or parts[2] not in ("HTTP/1.0", "HTTP/1.1"):
             raise ValueError("only fixed GET requests are supported")
         path = parts[1]
         if len(path) > 2048 or self.nonce not in path:
             raise ValueError("request has no matching round nonce")
+        if path.startswith("/diagnostics/"):
+            # Confirm the exact token on the independent receiver before
+            # sampling. Keep the stream open until its actor releases it.
+            connection.settimeout(14)
+            connection.sendall(b"HTTP/1.1 100 Continue\r\nX-Route: " + path.encode("ascii") + b"\r\n\r\n")
+            if _exact(connection, 1) != b"!":
+                raise ValueError("Unexpected diagnostic probe release")
         health = path.startswith("/health/")
         content = json.dumps({"node": node, "nonce": self.nonce, "request_target": path,
                               "origin_kind": "controlled_synthetic_stub"}, separators=(",", ":")).encode("ascii")
@@ -300,9 +331,12 @@ class Fixture:
                     if self.nonce not in qname.split("."):
                         raise ValueError("DNS question has no matching round nonce")
                     health = qname.startswith("health.")
+                    declined = qname.startswith("decline-")
                     self._record(node, "udp_dns", host, port, nonce=self.nonce, qname=qname,
-                                 query_type=query_type, answer_ip=answer_ip,
-                                 evidence_role="health" if health else "actor")
+                                 query_type=query_type, answer_ip=None if declined else answer_ip,
+                                 declined=declined, evidence_role="health" if health else "actor")
+                    if declined:
+                        continue
                     relay.sendto(b"\x00\x00\x00" + _encode_address(host, port) + response, sender)
                 except (ValueError, UnicodeError) as exc:
                     self._error(exc)

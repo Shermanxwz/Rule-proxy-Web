@@ -90,31 +90,49 @@ def http_attempt(spec, token):
     return row
 
 
+def dns_exact(connection, size):
+    if not 0 < size <= 8192:
+        raise ValueError("Invalid test DNS frame")
+    data = bytearray()
+    while len(data) < size:
+        chunk = connection.recv(size - len(data))
+        if not chunk:
+            raise EOFError("Incomplete test DNS frame")
+        data.extend(chunk)
+    return bytes(data)
+
+
 def dns_attempt(spec, token, existing_socket=None):
-    name = token + "." + spec["nonce"] + ".ruleproxy-ci.example.com"
+    tcp = spec.get("protocol") == "tcp_dns"
+    name = ("decline-" if spec.get("decline") else "") + token + "." + spec["nonce"] + ".ruleproxy-ci.example.com"
     transaction = secrets.randbelow(65536)
     query = struct.pack("!HHHHHH", transaction, 0x0100, 1, 0, 0, 0)
     query += b"".join(bytes([len(label)]) + label.encode("ascii") for label in name.split("."))
     query += b"\x00\x00\x01\x00\x01"
     family = socket.AF_INET6 if spec.get("family") == "ipv6" else socket.AF_INET
-    row = {"token": token, "protocol": "udp", "family": spec.get("family", "ipv4"),
+    row = {"token": token, "protocol": "tcp_dns" if tcp else "udp", "family": spec.get("family", "ipv4"),
            "connected_udp": bool(spec.get("connected_udp")),
            "destination_port": spec.get("destination_port", 53),
            "same_bound_socket_reused": existing_socket is not None}
     started = time.perf_counter()
     try:
         with (nullcontext(existing_socket) if existing_socket is not None else
-              socket.socket(family, socket.SOCK_DGRAM)) as sender:
+              socket.socket(family, socket.SOCK_STREAM if tcp else socket.SOCK_DGRAM)) as sender:
             sender.settimeout(5)
             endpoint = (spec["target"], spec.get("destination_port", 53))
-            if spec.get("connected_udp"):
+            if tcp:
+                sender.connect(endpoint)
+                row["tcp_handshake"] = True
+                sender.sendall(struct.pack("!H", len(query)) + query)
+                data = dns_exact(sender, struct.unpack("!H", dns_exact(sender, 2))[0])
+            elif spec.get("connected_udp"):
                 sender.connect(endpoint)
                 sender.send(query)
                 data = sender.recv(8192)
             else:
                 sender.sendto(query, endpoint)
                 data, _ = sender.recvfrom(8192)
-            valid = len(data) >= 12 and struct.unpack("!H", data[:2])[0] == transaction
+            valid = (len(data) >= 12 and struct.unpack("!H", data[:2])[0] == transaction and bool(data[2] & 0x80))
             # Synthetic A records are deliberately reserved documentation IPs.
             node = next((node for node, address in (("A", "198.51.100.101"), ("B", "198.51.100.102"))
                          if socket.inet_aton(address) in data), None)
@@ -158,7 +176,34 @@ def actor(spec_path, result_path):
               "explicit_proxy_used": False, "role": spec["role"], "children": []}
     if os.name == "nt":
         result["is_elevated"] = bool(ctypes.windll.shell32.IsUserAnAdmin())
-    if spec.get("udp_ports"):
+    if spec.get("wait_for_launcher_exit"):
+        ready = Path(result_path).with_suffix(".child-ready")
+        release = Path(result_path).with_suffix(".launcher-exited")
+        result["launcher_pid"] = os.getppid()
+        ready.touch()
+        deadline = time.monotonic() + 15
+        while not release.exists():
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Waiting for launcher exit")
+            time.sleep(.05)
+    if spec.get("try_ipv6_first"):
+        first = http_attempt(dict(spec, family="ipv6", target="2001:db8:211::2"), spec["token"] + "-v6")
+        result["first_ipv6"] = {**first, "pid": os.getpid()}
+        if first["connected"] or not first.get("error"):
+            write_json(result_path, result)
+            return 1
+    if spec.get("protocol") == "system_dns":
+        for index in range(spec["count"]):
+            token = spec["token"] + "-" + str(index)
+            name = token + "." + spec["nonce"] + ".ruleproxy-ci.example.com."
+            try:
+                ips = {entry[4][0] for entry in socket.getaddrinfo(name, None, socket.AF_INET)}
+                node = {"198.51.100.101": "A", "198.51.100.102": "B"}.get(next(iter(ips))) if len(ips) == 1 else None
+                result["rows"].append({"token": token, "response_received": bool(ips), "node": node,
+                                       "controlled_proxy_response": bool(node), "protocol": "system_dns"})
+            except OSError as exc:
+                result["rows"].append({"token": token, "error": error_facts(exc)})
+    elif spec.get("udp_ports"):
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
             sender.bind(("0.0.0.0", 0))
             for index in range(spec.get("count", 1)):
@@ -169,7 +214,7 @@ def actor(spec_path, result_path):
         for index in range(spec.get("count", 1)):
             token = spec["token"] + "-" + str(index)
             result["rows"].append(native_curl_attempt(spec, token) if spec.get("native_curl") else
-                dns_attempt(spec, token) if spec.get("protocol") == "udp" else http_attempt(spec, token))
+                dns_attempt(spec, token) if spec.get("protocol") in ("udp", "tcp_dns") else http_attempt(spec, token))
     for child in spec.get("children", []):
         child_spec = dict(spec, role=child["role"], token=spec["token"] + "-" + child["role"],
                           count=1, children=[])

@@ -213,6 +213,59 @@ def main():
             print("PASS Edge global start / lock / stop / exact WinINet restoration")
         sync("forget","已清除本机同步设置")
         expect(page.locator("#dav-account")).to_be_visible()
+        if os.name == "nt":
+            expect(page.locator("#capture-mode option")).to_have_count(2)
+            advanced = page.locator("#advanced-network-settings")
+            expect(advanced).not_to_have_attribute("open", "")
+            advanced.locator(":scope > summary").click()
+            expect(page.locator("#dns-proxy-toggle")).not_to_be_checked()
+            expect(page.locator("#dns-server-override")).to_be_disabled()
+            expect(page.locator("#app-guard-toggle")).not_to_be_checked()
+            expect(page.locator("#ipv6-policy")).to_have_value("auto")
+            page.fill("#direct-excludes", "powershell.exe")
+            page.click("#save-windows-network")
+            expect(page.locator("#network-feedback")).to_contain_text("未保存")
+            assert not manager.settings.get("windows_network")
+            page.fill("#direct-excludes", "RdpSync")
+            page.locator("label", has=page.locator("#dns-proxy-toggle")).click()
+            page.fill("#dns-server-override", "1.1.1.1:53")
+            page.select_option("#ipv6-policy", "ipv4")
+            page.click("#save-windows-network")
+            expect(page.locator("#network-feedback")).to_contain_text("已保存")
+            # Keep the synthetic app outside the protected product tree.
+            with tempfile.TemporaryDirectory(dir=ROOT.parent) as app_home:
+                image = Path(app_home) / "Editor.exe"
+                image.write_bytes(b"selection only")
+                manager.add_app({"label": "Editor", "path": str(image), "adapter": "environment"})
+                page.reload()
+                expect(advanced).not_to_have_attribute("open", "")
+                advanced.locator(":scope > summary").click()
+                expect(page.locator("#advanced-network-summary")).to_contain_text("已配置全机 DNS 代理")
+                expect(page.locator("#direct-excludes")).to_have_value("RdpSync.exe")
+                expect(page.locator("#dns-server-override")).to_have_value("1.1.1.1:53")
+                expect(page.locator("#ipv6-policy")).to_have_value("ipv4")
+                scope = page.locator(".route-scope")
+                expect(scope).not_to_have_attribute("open", "")
+                for choice in ("directory", "children", "exact"):
+                    if not scope.evaluate("el => el.open"):
+                        scope.locator("summary").click()
+                    with page.expect_response(lambda response: response.url.endswith("/scope")) as reply:
+                        scope.locator("select").select_option(choice)
+                    assert reply.value.ok and manager.settings["apps"][0]["windows_scope"] == choice
+                    expect(scope.locator("select")).to_have_value(choice)
+                if not scope.evaluate("el => el.open"):
+                    scope.locator("summary").click()
+                scope.locator(".route-reset").click()
+                expect(scope.locator("summary")).to_contain_text("智能推荐")
+                assert "windows_scope" not in manager.settings["apps"][0]
+                for width in (390, 1024):
+                    page.set_viewport_size({"width": width, "height": 900})
+                    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                    page.set_viewport_size({"width": width, "height": 1240})
+                    advanced.evaluate("el => el.scrollIntoView({block: 'center', behavior: 'instant'})")
+                    advanced.screenshot(path=f"desktop-network-{width}.png", animations="disabled")
+                manager.change_app(manager.settings["apps"][0]["id"], delete=True)
+            print("PASS Edge Windows scopes, invalid shell rollback, DNS/IPv6/exclusions persistence, layout")
         # Visual fixture only. Do not install or launch a real browser profile here.
         def with_apps(route):
             original=route.fetch()

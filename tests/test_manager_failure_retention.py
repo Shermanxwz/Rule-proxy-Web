@@ -19,7 +19,7 @@ def load_manager_methods():
     tree = ast.parse(source.read_text(encoding='utf-8'), filename=str(source))
     owner = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == 'Manager')
     wanted = {'stop', '_watch', 'windows_backend', 'capture_mode', 'close', 'begin_quit',
-              'stop_app', 'start', '_save_app_changes', 'uses_system_proxy',
+              'stop_app', 'start', '_save_app_changes', '_validate_windows_policy', 'uses_system_proxy',
               '_require_proxy_ready', '_proxy_watchdog_healthy'}
     owner.body = [node for node in owner.body if isinstance(node, ast.FunctionDef) and node.name in wanted]
     module = ast.Module(body=[owner], type_ignores=[])

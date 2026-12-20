@@ -171,6 +171,14 @@ class AntigravityTests(unittest.TestCase):
         manager.backend.app_guard_apply.assert_called_once_with(12345)
         self.assertEqual(manager._windows_paths, expected)
 
+    def test_default_manager_admits_new_layout_without_language_server(self):
+        manager = self.manager_fixture()
+        manager.settings['windows_app_guard'] = False
+        self.helper.unlink()
+        manager._sync_windows_policy()
+        manager.backend.apply.assert_called_once_with([str(self.main)], 12345, 123)
+        manager.backend.app_guard_apply.assert_not_called()
+
     def test_manager_missing_helper_no_apply(self):
         manager = self.manager_fixture()
         self.helper.unlink()

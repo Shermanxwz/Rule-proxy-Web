@@ -2,6 +2,7 @@
 No native imports, processes, registry, WFP, constructor or watcher threads run.
 """
 import ast
+import copy
 import importlib.util
 from contextlib import ExitStack
 import json
@@ -28,7 +29,7 @@ def fixture(actual_import=False):
     ns = dict(__name__='ruleproxy.compat_test', __package__='ruleproxy',
               sys=SimpleNamespace(platform='win32'), os=SimpleNamespace(name='nt'),
               socket=Mock(), subprocess=Mock(CREATE_NEW_PROCESS_GROUP=512, CREATE_NO_WINDOW=0x08000000),
-              time=SimpleNamespace(monotonic=lambda: 100, sleep=Mock()), json=json, uuid=uuid,
+              time=SimpleNamespace(monotonic=lambda: 100, sleep=Mock()), json=json, uuid=uuid, copy=copy,
               MAX_SETTINGS_BYTES=100000, MAX_APPS=128,
               CAPTURE_MODES=('applications', 'global'), __version__='test',
               read_saved_text=Mock(return_value=None), write_private=Mock(),
@@ -86,7 +87,7 @@ def fixture(actual_import=False):
     m.protection = Mock(return_value={'supported': True})
     m._selected_windows_paths = Mock(return_value=['fixture.exe'])
     m.windows_backend = Mock(return_value=m._windows_backend)
-    m._compile = Mock(return_value=SimpleNamespace(text='mock', selected_node='', nodes=[], primary_group='', warnings=[]))
+    m._compile = Mock(return_value=SimpleNamespace(text='mock', config={}, selected_node='', nodes=[], primary_group='', warnings=[]))
     m.compiled = m._compile.return_value
     m.source = 'mock'
     m.core_path = Mock(return_value=Path('never-executed.exe'))
@@ -113,6 +114,7 @@ class CompatTests(unittest.TestCase):
         self.watch = Mock(return_value=self.watchdog)
         # Replace package and imported leaf modules entirely: native code is never loaded.
         package = ModuleType('ruleproxy')
+        package.__path__ = [str(SOURCE.parent)]
         package.system_proxy = self.proxy
         self.launcher = Mock()
         self.stack.enter_context(patch.dict(sys.modules, {

@@ -12,6 +12,8 @@ Manage Mihomo from a local dashboard on Windows or Linux. Import your own YAML c
 | Linux x86-64 desktop | [Source ZIP for this release](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.6/RuleProxy-Web-0.5.6-linux-x64.zip) | Extract the archive. From the project directory, run `sh setup-linux.sh` and then `sh start-linux.sh` as your desktop user. |
 | Android 8+ · arm64-v8a / x86_64 | [Signed APK](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.6/RuleProxy-0.5.6-android.apk) · [SHA-256](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.6/RuleProxy-0.5.6-android.apk.sha256) | Install, import YAML or an HTTPS subscription, then select apps. Choose VPN Service on non-root devices. |
 
+> The new Windows features below apply to the candidate built from this branch. The published v0.5.6 downloads above predate this change.
+
 ## Android and private sync
 
 - **Android** defaults to TPROXY ROOT and Selected apps. Under Settings → App scope, All apps applies profile rules to all apps and keeps direct and reject actions. Switch back to reuse your selection. TUN ROOT and VPN Service support both scopes. Tethering requires root.
@@ -40,15 +42,37 @@ The dashboard groups the active node, start and stop controls, local proxy addre
 
 | Mode | Mechanism | Limitations |
 | --- | --- | --- |
-| Windows per-app | ProxiFyre forwards traffic by executable path using the WinpkFilter driver. | Child processes, DNS, IPv6 and failure behavior depend on the app and OS. This mode has different isolation properties from Linux network namespaces. |
+| Windows per-app | ProxiFyre and WinpkFilter match executables, directories and process trees. | Reconnect existing sessions. DNS defaults to direct. IPv6 fragments or traffic after engine failure can bypass the proxy. |
 | Linux per-app | `bubblewrap` creates network and PID namespaces. `xdg-dbus-proxy` limits access to desktop services. | User namespaces must be available. Some Ubuntu versions also need an AppArmor profile. |
 | Global | Temporarily changes the current user’s WinINet or GNOME `gsettings` proxy. A separate process handles recovery. | Only apps that honor the system proxy are affected. On Windows, use `Recover-Windows-Network.cmd` for manual recovery after an unexpected exit. |
 
-The experimental Windows WFP outbound guard is off by default. It conflicts with ProxiFyre transparent forwarding. Use it only with apps that explicitly connect to a local HTTP or SOCKS proxy. Other apps may lose connectivity.
+### Windows application routing
+
+Home offers **Selected apps** and **Global system proxy (WinINet)**. Expand a selected app’s routing scope to override or restore the recommendation.
+
+| Scope | What it covers |
+| --- | --- |
+| Main executable | The complete EXE path covers all instances of that executable. Other filenames sharing its prefix do not match. |
+| Main executable and installed helpers | A recursive `**` under the app’s dedicated installation directory, including versioned `app-*` folders. |
+| Main executable and descendants | ETW tracks child processes across directories. Relaunch the app if a parent exited before the service restarted. |
+
+Smart recommendations for Gemini, Antigravity, ChatGPT, Claude and similar apps combine process-tree inheritance with directory coverage under an eligible installation root. A manual descendants selection follows the process tree alone. Existing explicitly related programs keep their own entries. The controller restricts broad roots, system processes, shells and reparse points.
+
+**Advanced network settings** are collapsed by default.
+
+- Enter a direct exclusion such as `RdpSync.exe` or an absolute executable path per line. Exclusions interrupt inheritance through that process. Programs can still use their own explicit proxy settings.
+- DNS defaults to `Direct` for TCP and UDP port 53. `Proxy` affects every application, including the Windows DNS Client, unselected apps and exclusions. While the engine is active, proxy errors have no direct fallback. A resolver IP and optional port can override the original destination. DoH, DoT and cached answers are outside this setting.
+- Automatic IPv6 requires a local route and a successful node probe to an IPv6 destination. It selects IPv4 only if either check fails. Manual dual-stack and IPv4-only options are available. IPv4-only blocks ordinary IPv6 traffic from matching apps so they can retry over IPv4. Fragmented IPv6 can still bypass the upstream filter.
+- Live diagnostics refresh every five seconds while open without restarting the service. Local sockets, Mihomo connections and engine warnings distinguish proxied, direct, blocked and unknown traffic. A confirmed deep sample runs for up to 20 seconds. Starting and ending it restart ProxiFyre and may disrupt connections or inheritance from exited parents. Temporary logs and captures may include system-wide packet contents. Only administrators and SYSTEM have access. Completion and cancellation remove the sample files and restore `Info`.
+- The experimental WFP outbound guard defaults to off. It covers concrete paths only. Apps relying on transparent forwarding may lose connectivity. Recovery of legacy Gemini profile preferences remains available.
+
+### Upgrade and removal
+
+Stop the core, exit the dashboard and run the new `Setup-Windows.cmd` under the original installation account. This updates both the control service and ProxiFyre. Restart Windows and repeat setup after exit code 3010. Run setup again if the panel reports an old service protocol. Keep your existing app records, Android setup and WebDAV data. To uninstall, run `scripts/windows-uninstall.ps1` in the installed folder. See [routing and diagnostics](docs/windows-application-routing.md) for the evidence criteria.
 
 ## Implementation and verification
 
-- **Dependencies**　Mihomo `1.19.35`, with ProxiFyre `2.6.4` and embedded Python `3.14.8` on Windows. Linux uses system Python 3.10 or later. See the [Windows pins](ruleproxy/windows_proxy_pins.py) and [Linux setup script](setup-linux.sh).
+- **Dependencies**　Mihomo `1.19.35`, with ProxiFyre `2.11.0` and embedded Python `3.14.8` on Windows. Linux uses system Python 3.10 or later. See the [Windows pins](ruleproxy/windows_proxy_pins.py) and [Linux setup script](setup-linux.sh).
 - **Dashboard**　The [Python backend](ruleproxy/server.py) provides local HTTP endpoints. The [frontend](web/index.html) uses local HTML, CSS and JavaScript. Configurations may contain credentials. Remove node addresses, passwords and browser profile details before sharing diagnostics.
 - **Speed tests**　The [speed test implementation](ruleproxy/speedtest.py) uses `RuleProxySpeedtest` separately from the main `RuleProxySelected` selector. `POST /api/node-speedtest` starts a test. A 0.5-second sliding window measures peaks.
-- **Project records**　[Changelog](CHANGELOG.md) · [Windows acceptance reports](verification/windows-2026-10-16/proxifyre-product) · [Verification archive](verification/) · [License](LICENSE) · [Third-party components](THIRD-PARTY.md)
+- **Project records**　[Changelog](CHANGELOG.md) · [Historical Windows acceptance reports](verification/windows-2026-10-16/proxifyre-product) · [Verification archive](verification/) · [License](LICENSE) · [Third-party components](THIRD-PARTY.md)

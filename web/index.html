@@ -342,10 +342,56 @@
       </div>
       <details id="advanced-network-settings" class="advanced-network-settings" hidden>
         <summary>高级网络设置 <span id="advanced-network-summary"></span></summary>
+        <div class="route-settings" id="windows-route-settings">
+          <label for="direct-excludes" class="field-label">直连排除名单</label>
+          <textarea id="direct-excludes" class="text-input args-input" rows="2" spellcheck="false" placeholder="每行一项，例如 RdpSync.exe 或完整 EXE 路径"></textarea>
+          <p>默认保护 Mihomo、ProxiFyre 及其界面程序。排除优先于接管，并在该进程处中断继承链。不能排除常用 shell。此项只控制 ProxiFyre，应用自己设置的代理仍会生效。</p>
+          <div class="route-fields">
+            <div>
+              <label for="ipv6-policy" class="field-label">IPv6 策略</label>
+              <select id="ipv6-policy" class="text-input">
+                <option value="auto">自动检测</option>
+                <option value="dual">允许 IPv4 + IPv6</option>
+                <option value="ipv4">仅 IPv4，阻断匹配应用 IPv6</option>
+              </select>
+              <p id="ipv6-probe" role="status"></p>
+            </div>
+            <div>
+              <label for="dns-server-override" class="field-label">DNS 服务器 <span class="optional">选填，IP 或 IP 加端口</span></label>
+              <input id="dns-server-override" class="text-input" placeholder="沿用系统指定的目标地址" type="text" maxlength="80" spellcheck="false" disabled>
+            </div>
+          </div>
+          <div class="background-row">
+            <div>
+              <strong>全机 DNS 代理</strong>
+              <p id="dns-policy-note">默认直连 TCP / UDP 53。开启后对全机 53 端口 DNS 生效（含系统 DNS Client、未选应用和排除项），代理异常时不回退直连。停止引擎后不再接管 DNS。</p>
+            </div>
+            <label class="switch-field"><input id="dns-proxy-toggle" type="checkbox" aria-describedby="dns-policy-note"><span class="switch-track" aria-hidden="true"></span><span>代理 DNS</span></label>
+          </div>
+          <button id="save-windows-network" type="button" class="button button-secondary">应用网络设置</button>
+          <p id="network-feedback" role="status"></p>
+        </div>
+        <details class="route-diagnostics" id="route-diagnostics">
+          <summary>实时联网诊断</summary>
+          <p>展开时每 5 秒检查选中应用和子进程、本机 TCP / UDP 表、Mihomo 连接与引擎告警。常规检查不重启服务。UDP 端点或重定向记录本身无法确认出口。</p>
+          <div class="route-actions">
+            <button type="button" class="button button-secondary" id="inspect-routes">立即检查</button>
+            <button type="button" class="button button-secondary" id="start-sample">深度采样 20 秒</button>
+            <button type="button" class="button button-danger-subtle" id="cancel-sample" hidden>结束采样并恢复</button>
+          </div>
+          <p class="route-caution">深度采样开始与结束会短暂重启 ProxiFyre 服务，可能影响现有连接及已退出父进程的在跑子进程继承链。临时 Debug 日志和抓包可能包含全机地址与报文内容。仅系统和管理员可读，结束时清除本次临时文件。</p>
+          <p id="diagnostic-summary" role="status">请先启动核心，并启用至少一个应用。</p>
+          <ul id="diagnostic-warnings"></ul>
+          <div id="diagnostic-rows"></div>
+          <details id="diagnostic-decisions" hidden>
+            <summary>本次逐连接重定向记录</summary>
+            <ul id="diagnostic-events"></ul>
+          </details>
+        </details>
         <div id="app-guard-row" class="background-row" hidden>
           <div>
-            <strong>出站守卫（实验）</strong>
-            <p>仅 Windows 按应用模式：基础守卫允许所选程序连接本机代理端口，并自动处理经验证的同应用本机通信，以组件实际状态为准。其他直连、局域网与 IPv6 出站会被系统防火墙层阻断。系统服务代办的 DNS 解析仍可能外发。<strong>不读代理设置、靠路径代理联网的程序开启后会断网</strong>；现有设置保持不变，正常使用无需调整。</p>
+            <strong>WFP 出站守卫（实验，默认关闭）</strong>
+            <p>仅 Windows 按应用模式：基础守卫允许所选程序连接本机代理端口，并自动处理经验证的同应用本机通信，以组件实际状态为准。只保护明确的程序路径，目录或继承命中的新进程不会自动获得守卫。其他直连、局域网与 IPv6 出站会被系统防火墙层阻断。系统服务代办的 DNS 解析仍可能外发。<strong>不读代理设置、靠路径代理联网的程序开启后会断网</strong>；现有设置保持不变，正常使用无需调整。</p>
           </div>
           <label class="switch-field"><input id="app-guard-toggle" type="checkbox"><span class="switch-track" aria-hidden="true"></span><span>出站守卫</span></label>
         </div>

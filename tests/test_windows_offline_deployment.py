@@ -20,6 +20,23 @@ SPEC.loader.exec_module(installer)
 
 
 class WindowsOfflineDeploymentTests(unittest.TestCase):
+    def test_engine_manifest_is_bound_to_211_setup_and_uninstall(self):
+        self.assertEqual(pins.PROXIFYRE_VERSION, '2.11.0')
+        self.assertEqual(len(pins.ENGINE_FILES), 12)
+        self.assertIn('ProxiFyreUI.Managed.dll', pins.ENGINE_FILES)
+        root = Path(pins.__file__).resolve().parent
+        self.assertEqual(pins.digest(root / 'windows_proxy_burn_manifest.xml'), pins.BURN_MANIFEST_SHA256)
+        setup = (root.parent / 'scripts/windows-setup.ps1').read_text()
+        uninstall = (root.parent / 'scripts/windows-uninstall.ps1').read_text()
+        notices = (root.parent / 'THIRD-PARTY.md').read_text(encoding='utf-8')
+        for asset in (pins.ASSETS['proxifyre_setup'], pins.ASSETS['proxifyre_msi'], pins.PROXIFYRE_PORTABLE):
+            self.assertIn(asset["sha256"], notices)
+            self.assertTrue(asset["url"].endswith("/v" + pins.PROXIFYRE_VERSION + "/" + asset["name"]))
+        self.assertNotIn(pins.PROXIFYRE_PORTABLE, pins.ASSETS.values())
+        self.assertIn(pins.BURN_REGISTRATION, setup)
+        self.assertIn(pins.ASSETS['proxifyre_setup']['name'], uninstall)
+        self.assertIn(pins.ASSETS['proxifyre_setup']['sha256'], uninstall)
+
     def test_official_burn_layout_requires_exact_local_payload_bytes(self):
         import xml.etree.ElementTree as ET
         namespace = 'http://wixtoolset.org/schemas/v4/2008/Burn'
@@ -34,6 +51,12 @@ class WindowsOfflineDeploymentTests(unittest.TestCase):
             ET.SubElement(root, '{' + namespace + '}Payload', Id=name, FilePath=filename, SourcePath=filename,
                           FileSize=str(len(data)), DownloadUrl=assets[key]['url'], Packaging='external',
                           Hash=hashlib.sha512(data).hexdigest().upper())
+        for key in ('proxifyre_msi', 'proxifyre_setup'):
+            data = key.encode('ascii')
+            assets[key] = {'name': key, 'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()}
+        ET.SubElement(root, '{' + namespace + '}Payload', Id='ProxiFyreMsi', FilePath='proxifyre_msi',
+                      FileSize=str(len('proxifyre_msi')), Packaging='embedded',
+                      Hash=hashlib.sha512(b'proxifyre_msi').hexdigest().upper())
         ET.SubElement(root, '{' + namespace + '}Registration', Code=pins.BURN_REGISTRATION)
         manifest = ET.tostring(root)
         with tempfile.TemporaryDirectory() as directory, patch.object(pins, 'ASSETS', assets), \
@@ -41,8 +64,14 @@ class WindowsOfflineDeploymentTests(unittest.TestCase):
             target = Path(directory)
             for name, (key, data) in payloads.items():
                 (target / assets[key]['name']).write_bytes(data)
+            for key in ('proxifyre_msi', 'proxifyre_setup'):
+                (target / key).write_bytes(key.encode('ascii'))
             result = pins.validate_burn_layout(target, manifest=manifest)
             self.assertEqual(set(result['external_payloads']), set(payloads))
+            (target / 'proxifyre_msi').write_bytes(b'x' * len('proxifyre_msi'))
+            with self.assertRaisesRegex(ValueError, 'SHA-256'):
+                pins.validate_burn_layout(target, manifest=manifest)
+            (target / 'proxifyre_msi').write_bytes(b'proxifyre_msi')
             (target / assets['vc_redist']['name']).write_bytes(b'altered')
             with self.assertRaisesRegex(ValueError, 'digest'):
                 pins.validate_burn_layout(target, manifest=manifest)

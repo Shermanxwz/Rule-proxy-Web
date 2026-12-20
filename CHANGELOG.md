@@ -1,5 +1,13 @@
 # 更新记录
 
+## 未发布 · Windows 草案 / Unreleased
+
+- 按应用模式升级至 ProxiFyre 2.11.0。使用新版 `Setup-Windows.cmd` 原地升级引擎和控制服务。首页保留选中应用与 WinINet 系统代理两种模式。
+- 支持单个 EXE、递归安装目录、ETW 子进程继承和直连排除。默认模式按安装位置和启动链识别 Gemini、Antigravity 等程序，继续恢复旧版偏好。高级设置提供默认关闭的全机 DNS 代理、IPv6 自动或手动策略，以及默认关闭的实验性 WFP 守卫。Direct 下 TCP/53 与 UDP/53 均直连。
+- 修复仅修改接管范围、排除项、DNS、地址族或日志级别时规则未重载的问题。常规联网诊断无需重启。需确认的深度采样限时运行，结束或取消后恢复 Info 并清理临时文件。
+- Windows per-app routing moves to ProxiFyre 2.11.0. Run the new setup to upgrade both services in place. Choose an EXE, installation tree or ETW descendants and add direct exclusions. Smart recommendations follow version changes without a fixed Gemini archive hash or Antigravity helper pair.
+- Changes to any compiled policy field now reload the engine. Advanced settings add optional system-wide DNS, IPv6 controls and evidence-based route diagnostics. Direct DNS bypasses the proxy for both TCP and UDP port 53. Deep sampling requires confirmation, restarts ProxiFyre briefly and restores Info automatically. The WFP guard remains experimental and off by default. Android and the WebDAV format are unchanged.
+
 ## 0.5.6
 
 - 在「代理 → 调整顺序」拖动卡片右侧的手柄，取消或保存。保存后仍使用当前节点，重开应用保留顺序，手动 WebDAV 同步可带到桌面端。未测速时隐藏空白数据。快速滑动遇到中间触控事件丢失时，避免误选起点的节点。可按延迟、下载或上传速度预览排序，点「保存顺序」后才会改写自定义顺序。

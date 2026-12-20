@@ -64,7 +64,47 @@ def selected_install_media(suite, psec_media):
 SOURCE_IDENTITIES = frozenset({"manager.py", "server.py", "launcher.py", "windows_proxy_service.py",
     "windows_proxy_policy.py", "windows_proxy_client.py", "windows_proxy_runtime.py",
     "windows_proxy_pins.py", "windows_app_process.py", "windows_core_process.py",
-    "windows_appcontainer.py"})
+    "windows_appcontainer.py", "windows_proxy_selection.py", "windows_proxy_diagnostics.py", "windows_proxy_sample.py"})
+ROUTE_CHECKS = frozenset({
+    "ordinary_write_denied_15_files",
+    "auto_node_initial", "auto_node_positive", "auto_node_return", "launcher_exited_before_first_socket",
+    "panel_crash_during_debug", "panel_crash_restores_info", "controller_crash_during_debug",
+    "scm_recovers_controller", "controller_crash_restores_info",
+    "deep_captures_private", "deep_capture_removed", "automatic_capture_removal",
+    "no_early_directory_shadow", "edge_policy_change_clears_decisions",
+    "edge_scope_engine_exact", "edge_scope_engine_directory",
+    "edge_scope_engine_children", "edge_rejected_shell_keeps_service",
+    "edge_network_applied_dual", "edge_network_applied_auto",
+    "edge_live_two_modes_closed", "edge_live_etw_and_four_states", "edge_decline_keeps_engine",
+    "edge_debug_service", "edge_cancel_info_with_decisions", "edge_live_info_restored",
+    "v2_service_direct_defaults", "auto_fails_closed_for_fixture", "etw_tracking_running",
+    "junction_rejected_without_reloading", "junction_target_untouched",
+    "exclusion_alone_restarter", "scope_directory_reload", "scope_children_reload", "same_policy_no_restart",
+    "dns_default_destination", "dns_override_only_reload",
+    "global_dns_bound_to_enabled_rule", "dns_direct_restored", "family_only_allow_both",
+    "family_only_block_v6", "ipv6_block_confirmed_in_log", "same_process_ipv4_retry", "inspect_does_not_restart",
+    "live_proxied_and_unattributed_udp", "live_direct_and_unattributed_udp",
+    "live_transparent_proxied_and_unattributed_udp", "live_transparent_unknown_and_unattributed_udp",
+    "gemini_updated_asar_launch", "agy_without_fixed_server_launch", "deep_consent_required",
+    "deep_connection_snapshot", "deep_cancel_restores_info", "deep_automatic_info_restore", "scenario_cleanup",
+})
+ROUTE_PHASES = frozenset({
+    "auto_actor_initial", "auto_actor_positive", "auto_actor_return", "etw_exited_launcher",
+    "edge_exact_outside_child_direct", "edge_directory_updated_helper", "edge_children_outside_child",
+    "edge_excluded_child_direct", "edge_system_dns_override", "edge_activated_ipv6", "edge_reenabled_child",
+    "only_main_direct_helper", "recursive_folder_helper", "recursive_folder_after_update",
+    "prefix_collision_direct", "other_folder_same_name_direct", "directory_includes_sibling",
+    "similar_parent_no_inheritance", "excluded_by_path_direct", "prefix_exclusion_does_not_cut_chain",
+    "etw_external_child", "etw_grandchild", "excluded_etw_child_direct", "excluded_ancestor_breaks_chain",
+    "selected_direct_tcp_53", "selected_direct_udp_53", "unselected_proxy_tcp_53",
+    "proxy_tcp_original_dns", "proxy_udp_original_dns", "udp_dns_does_not_fallback",
+    "direct_tcp_53_after_dns_error", "direct_udp_53_after_dns_error",
+    "unselected_proxy_udp_53", "system_dns_client", "dns_does_not_fallback", "selected_ipv6_to_ipv4_socks",
+    "selected_ipv6_block", "selected_ipv4_fallback", "gemini_updated_child_before_reapply",
+    "gemini_updated_helper_before_reapply", "agy_moved_server", "agy_external_descendant",
+    "live_transparent_proxied", "live_transparent_unknown",
+    "controller_recovery_routes_again", "edge_sampling_actor", "live_mihomo_confirmed", "deep_capture_selected", "etw_after_info_restore",
+})
 GLOBAL_SOURCE_IDENTITIES = frozenset({"ruleproxy/windows_proxy_service.py", "ruleproxy/windows_global_guard.py",
     "ruleproxy/windows_global_dns.py", "ruleproxy/windows_global_runtime.py", "ruleproxy/global_runtime.py",
     "ruleproxy/windows_global_qualification.py", "ruleproxy/windows_app_process.py",
@@ -332,6 +372,8 @@ def verify_result(result, *, package_sha256=None):
     user_checks = user.get("checks", {}) if isinstance(user, dict) else None
     if (not all(isinstance(value, dict) for value in (checks, user, identities, package, user_checks))
             or not isinstance(receiver, list) or any(not isinstance(row, dict) for row in receiver)
+            or checks.get("all_12_engine_digests") is not True or checks.get("idle_etw_warning") is not True
+            or checks.get("ipv6_node_probe_receiver") is not True
             or checks.get("install_and_reinstall") is not True
             or checks.get("uninstall_preserves_user_state_and_shared_driver") is not True
             or user.get("status") != "passed" or user.get("is_elevated") is not False
@@ -341,6 +383,9 @@ def verify_result(result, *, package_sha256=None):
             or package.get("manifest_verified") is not True
             or (package_sha256 is not None and package.get("sha256") != package_sha256)
             or not receiver or not all(row.get("passed") is True for row in receiver)
+            or not ROUTE_CHECKS.issubset(user_checks)
+            or not ROUTE_PHASES.issubset({row.get("label") for row in receiver if isinstance(row.get("label"), str)})
+            or checks.get("proxifyre_2_11_installed") is not True or checks.get("temporary_ipv6_removed") is not True
             or not {"suite_ordinary", "panel_ordinary", "installed_package_loaded", "holder_ordinary"}.issubset(user_checks)
             or not all(value is True for value in user_checks.values())):
         raise RuntimeError("Native Windows product lifecycle checks are missing")
@@ -994,6 +1039,18 @@ def run(args):
                 summary.update(status="passed", native_windows_11_compartment_lab_completed=True,
                                os=server.result["os"], elapsed_seconds=int(time.monotonic() - started))
             else:
+                product = server.result.get("reports", {}).get("product", {})
+                if isinstance(product, dict) and isinstance(product.get("ordinary_suite"), dict):
+                    user = product["ordinary_suite"]
+                    print("NATIVE_PRODUCT_EVIDENCE " + json.dumps({
+                        "build": product.get("actual_os", {}).get("build"),
+                        "status": product.get("status"), "checks": len(user.get("checks", {})),
+                        "failed": [k for k, v in user.get("checks", {}).items() if not v],
+                        "phases": len(user.get("phases", [])), "receiver_verified": len(product.get("receiver_phase_evidence", [])),
+                        "route_evidence": user.get("route_evidence"),
+                        "frames": re.findall(r'line (\d+), in (\w+)', user.get("traceback", ""))[-6:],
+                        "error": user.get("error", "")[:350] if "token" not in user.get("error", "") else "actor error",
+                    }, ensure_ascii=True)[:5200], flush=True)
                 report = verify_result(server.result, package_sha256=args.package_sha256)
                 screenshot = visible_screenshot_bytes(report)
                 (artifacts / "visible-edge.png").write_bytes(screenshot)

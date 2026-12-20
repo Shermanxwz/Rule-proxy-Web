@@ -844,6 +844,9 @@ def validate_app(data: dict, *, check_exists: bool = True) -> dict[str, Any]:
     if check_exists:
         selected_path = path
         try:
+            if os.name == "nt":
+                from .windows_proxy_selection import check_image_path
+                check_image_path(path, propagate_missing=True)
             path = path.resolve(strict=True)
         except (OSError, RuntimeError) as exc:
             if sys.platform == 'win32' and any(part.casefold() == 'windowsapps' for part in path.parts):
@@ -868,6 +871,11 @@ def validate_app(data: dict, *, check_exists: bool = True) -> dict[str, Any]:
         raise ValueError('请选择实际浏览器程序，或从已安装 Web 应用列表添加；快捷方式代理程序不负责网络连接。')
     args = _validate_args(data.get("args", []))
     result = {"label": label.strip(), "path": str(path), "adapter": adapter, "args": args}
+    if 'windows_scope' in data:
+        from .windows_proxy_policy import SCOPES
+        if data["windows_scope"] not in SCOPES:
+            raise ValueError("程序接管范围无效。")
+        result["windows_scope"] = data["windows_scope"]
     if 'web_app' in data:
         if sys.platform == 'win32' or (not check_exists and path.suffix.lower() == '.exe'):
             # Restore Windows records in cross-platform tooling without opening
@@ -911,6 +919,9 @@ def validate_app(data: dict, *, check_exists: bool = True) -> dict[str, Any]:
             if not helper.is_absolute():
                 raise ValueError("相关程序路径必须是绝对路径。")
             if check_exists:
+                if os.name == "nt":
+                    from .windows_proxy_selection import check_image_path
+                    check_image_path(helper)
                 helper = helper.resolve(strict=True)
                 if not helper.is_file():
                     raise ValueError("相关程序路径必须指向文件。")
@@ -995,7 +1006,9 @@ def prepare_app(app: dict, proxy_port: int, profile_dir: Path, *, transparent: b
             validate_launch_args(normalized['args'])
             # Gemini rejects Chromium network-override flags, including
             # --proxy-server. Existing saved Chromium entries need this too.
-            normalized = {**normalized, 'path': launch_path(normalized['path']),
+            image = (normalized['path'] if normalized.get('windows_scope') in ('exact', 'children') else
+                     launch_path(normalized['path']))
+            normalized = {**normalized, 'path': image,
                           'adapter': 'environment', 'use_original_data': False}
     if transparent and native_proxy and normalized['adapter'] == 'chromium' and _pe_console_program(Path(normalized['path'])):
         if 'web_app' in normalized:

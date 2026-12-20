@@ -21,6 +21,8 @@
     coreSettings: $('core-path-settings'), relatedField: $('related-paths-field'), relatedPaths: $('app-related-paths'),
     hostedNote: $('hosted-note'), filesNote: $('files-note'), configNotes: $('config-notes'), configWarnings: $('config-warnings'),
     autostartRow: $('autostart-row'), autostart: $('autostart-toggle'), autostartDetail: $('autostart-detail'), quit: $('quit-button'),
+    networkSave: $('save-windows-network'), dnsProxy: $('dns-proxy-toggle'), dnsServer: $('dns-server-override'),
+    ipv6: $('ipv6-policy'), excludes: $('direct-excludes'), networkFeedback: $('network-feedback'),
     appGuardRow: $('app-guard-row'), appGuard: $('app-guard-toggle'),
     localIpcRow: $('local-ipc-row'), localIpcSummary: $('local-ipc-summary'),
     advancedNetwork: $('advanced-network-settings'), advancedNetworkSummary: $('advanced-network-summary'),
@@ -94,6 +96,18 @@
     return value?.windows_app_guard === true ? '出站守卫已配置，尚未确认生效' : '出站守卫未开启';
   }
 
+  function networkSummary(value, sample = value?.protection?.status?.sample) {
+    const status = value?.protection?.status;
+    const labels = [];
+    if (sample?.state === 'restore_failed') labels.push('采样恢复未确认');
+    else if (sample?.active) labels.push('Debug 采样中');
+    if (value?.windows_network?.dns?.mode === 'Proxy') {
+      labels.push(status?.running && status.dns_mode === 'Proxy' ? '全机 DNS 代理已启用' : '已配置全机 DNS 代理');
+    }
+    labels.push(guardSummary(value));
+    return labels.join(' · ');
+  }
+
   function needsRecovery(value) {
     const status = value?.protection?.status || {};
     const guard = status.app_guard || {}, ipc = status.local_ipc || {};
@@ -119,6 +133,7 @@
   function setBusy(value) {
     busy = value;
     renderControls();
+    if (routePanel && !stopped) diagnosticControls(state?.protection?.status?.sample);
   }
 
   function renderControls() {
@@ -166,8 +181,9 @@
       || !(state.apps || []).some((app) => app.enabled && !app.active && !app.cleanup_pending);
     ui.autostart.disabled = busy || !ready;
     ui.appGuard.disabled = busy || !ready;
+    if (ui.networkSave) ui.networkSave.disabled = busy || !ready;
     ui.quit.disabled = busy || !ready;
-    ui.apps.querySelectorAll('.app-toggle input, .remove-app, .app-shortcut').forEach((control) => {
+    ui.apps.querySelectorAll('.app-toggle input, .remove-app, .app-shortcut, .route-scope-select, .route-reset').forEach((control) => {
       const app = (state.apps || []).find((item) => String(item.id) === control.dataset.appId);
       control.disabled = busy || !!app?.profile_preparing;
     });
@@ -203,6 +219,55 @@
     if (className) element.className = className;
     if (text !== undefined) element.textContent = text;
     return element;
+  }
+
+  const scopeNames = { exact: '仅主程序', directory: '主程序及安装目录内辅助程序', children: '主程序及全部子进程' };
+  const expandedScopes = new Set();
+  function scopeEditor(app) {
+    const details = textElement('details', 'route-scope');
+    details.open = expandedScopes.has(app.id);
+    details.addEventListener('toggle', () => {
+      if (details.open) expandedScopes.add(app.id);
+      else expandedScopes.delete(app.id);
+    });
+    const auto = !app.windows_scope && !app.shared_scope;
+    const summary = textElement('summary', '', '接管范围 · ' +
+      (app.shared_scope ? '共享程序设置' : auto ? '智能推荐' : scopeNames[app.effective_scope]));
+    const select = textElement('select', 'text-input route-scope-select');
+    select.setAttribute('aria-label', (app.label || '应用') + ' 的接管范围');
+    select.dataset.appId = app.id;
+    select.dataset.appControl = app.id + ':scope';
+    // A smart child rule includes the installation directory. Keep a
+    // distinct placeholder so users can pick children-only in a single step.
+    const combined = auto && app.effective_scope === 'children';
+    if (combined) {
+      const smart = textElement('option', '', '智能推荐（安装目录及子进程）');
+      smart.value = 'smart';
+      smart.disabled = true;
+      smart.hidden = true;
+      select.append(smart);
+    }
+    for (const [key, label] of Object.entries(scopeNames)) {
+      const option = textElement('option', '', label + (key === app.recommended_scope ? '（推荐）' : ''));
+      option.value = key;
+      select.append(option);
+    }
+    select.value = combined ? 'smart' : app.effective_scope;
+    const reset = textElement('button', 'button button-secondary route-reset', '恢复智能推荐');
+    reset.type = 'button';
+    reset.dataset.appId = app.id;
+    reset.hidden = !app.windows_scope;
+    async function change(scope) {
+      const saved = await mutate('/api/apps/' + encodeURIComponent(app.id) + '/scope', { body: { scope } });
+      if (!saved) select.value = combined ? 'smart' : app.effective_scope;
+    }
+    select.addEventListener('change', () => change(select.value));
+    reset.addEventListener('click', () => change(null));
+    const hint = app.shared_scope ? '同一 EXE 共用接管范围。如需调整，请先把另一条记录恢复为智能推荐。'
+      : combined ? '智能推荐同时覆盖安装目录和更新版本。手选子进程仅跟随启动链。'
+      : '目录包含所有子目录。子进程跟随 ETW 启动链，可跨目录。';
+    details.append(summary, select, textElement('p', '', hint + ' 已填的相关程序单独保留。更改规则会短暂重启引擎。'), reset);
+    return details;
   }
 
   function renderApps() {
@@ -242,7 +307,7 @@
       const toggleMark = textElement('span', 'toggle-mark');
       enabledLabel.append(enabled, toggleMark);
 
-      const statusText = app.profile_preparing ? '检查应用资料…' : (app.cleanup_pending ? '清理待完成' : (app.active ? (isGlobal() ? '全局代理中运行' : (isWindows() ? '代理中运行' : '隔离中运行')) : (app.routed ? (isGlobal() ? '全局接管已启用' : '路径代理已启用') : (app.enabled ? '待启动' : '未启用'))));
+      const statusText = app.profile_preparing ? '检查应用资料…' : (app.cleanup_pending ? '清理待完成' : (app.active ? (isGlobal() ? '全局代理中运行' : (isWindows() ? '已启动 · 规则已启用' : '隔离中运行')) : (app.routed ? (isGlobal() ? '全局接管已启用' : '路径代理已启用') : (app.enabled ? '待启动' : '未启用'))));
       const statusClass = (app.profile_preparing || app.cleanup_pending) ? 'is-pending' : (app.active ? 'is-active' : (app.enabled ? 'is-enabled' : ''));
       const originalWebApp = (isWindows() || isLinux()) && app.web_app && app.use_original_data === true;
       const sharedWebApp = isWindows() && originalWebApp;
@@ -278,13 +343,15 @@
       const appPath = textElement('span', 'app-path', app.path || '未设置路径');
       appPath.title = app.path || '未设置路径';
       appInfo.append(appPath);
-      if (app.store_binding) appInfo.append(textElement('span', 'app-path', '自动跟随当前商店软件包版本；包含包内全部辅助程序。'));
+      if (app.store_binding && !app.windows_scope) appInfo.append(textElement('span', 'app-path', '自动跟随当前商店软件包版本；包含包内全部辅助程序。'));
       if (app.related_paths?.length) {
         const relatedText = `相关程序：${app.related_paths.join('；')}`;
         const relatedEl = textElement('span', 'app-path', relatedText);
         relatedEl.title = relatedText;
         appInfo.append(relatedEl);
       }
+
+      if (isWindows() && !isGlobal() && app.effective_scope) appInfo.append(scopeEditor(app));
 
       const launch = textElement('button', 'button button-launch app-action', app.profile_preparing ? '检查应用资料…' : (app.cleanup_pending ? '关闭守卫' : (app.active ? (sharedWebApp ? '关闭共享实例' : '关闭实例') : (isWindows() || isGlobal() ? '启动应用 ↗' : '启动隔离实例 ↗'))));
       launch.type = 'button';
@@ -431,7 +498,7 @@
   }
 
   function compatibilityHint(adapter) {
-    if (isWindows()) return '按完整程序路径接管；不同 exe 的联网子进程需作为相关程序显式添加。';
+    if (isWindows()) return '按应用设置接管范围，可展开选择安装目录或子进程。';
     if (adapter === 'chromium' || adapter === 'chrome' || adapter === 'edge' || adapter === 'brave') return '使用独立配置；已有窗口不会自动接管。';
     if (adapter === 'firefox') return '使用独立 Firefox 配置；已有窗口不会接管。';
     if (adapter === 'environment' || adapter === 'env') return '应用若不遵循代理设置，其联网请求会被阻断。';
@@ -922,7 +989,10 @@
     ui.localIpcSummary.textContent = localIpcSummary(state);
     ui.localIpcRow.classList.toggle('is-stale', !!protection.status?.local_ipc?.error || protection.status?.local_ipc?.state === 'failed');
     ui.advancedNetwork.hidden = !isWindows() || isGlobal();
-    ui.advancedNetworkSummary.textContent = guardSummary(state);
+    ui.advancedNetworkSummary.textContent = networkSummary(state);
+    if (isWindows() && !isGlobal() && state.windows_network) renderNetwork(state);
+    const systemOption = ui.captureMode?.querySelector?.('option[value="global"]');
+    if (systemOption) systemOption.textContent = isWindows() ? '全局系统代理（WinINet）' : '全局（系统代理）';
     ui.coreSettings.hidden = isWindows();
     ui.relatedField.hidden = !isWindows();
     const ordinaryOption = ui.appAdapter.querySelector('option[value="environment"]');
@@ -935,8 +1005,8 @@
     } else if (isWindows()) {
       $('connection-intro').textContent = '启动核心后，应用条目的程序路径交给 ProxiFyre 转发。';
       $('protection-note').textContent = '兼容模式下，同一路径的所有实例都会受规则影响。已有连接需重启应用；关闭单个实例不会取消路径规则，关闭对应开关或停止核心才会取消。';
-      $('apps-intro').textContent = '兼容模式打开开关即加入路径代理清单；已识别商店应用同时接管软件包内的辅助程序。';
-      $('compatibility-note').textContent = '兼容模式存在 DNS、IPv6 分片和引擎故障后直连限制，不提供 Linux 等效隔离。';
+      $('apps-intro').textContent = '开启应用开关即加入接管清单。可展开条目设置范围；实际出口请查看高级网络设置中的实时联网诊断。';
+      $('compatibility-note').textContent = 'DNS 默认直连。IPv6 分片或引擎停止时可能直连。规则状态只代表配置已应用，不能确认每条连接的出口。';
     } else {
       $('connection-intro').textContent = '应用从面板启动并进入独立隔离后使用代理。';
       $('protection-note').textContent = '仅面板或快捷方式启动的隔离实例受保护；其他已有实例保持原网络。';
@@ -1208,6 +1278,128 @@
     if (!result && state) render(state);  // put the switch back when the change failed
   });
 
+  const routePanel = $('route-diagnostics');
+  let inspecting = false, observedPolicy = '';
+  function routeIdentity(current) {
+    const service = current?.protection?.status;
+    return JSON.stringify([current?.running, current?.capture_mode, current?.selected_node,
+      service?.generation, service?.running, current?.windows_network,
+      current?.apps?.filter(app => app.enabled).map(app => [app.id, app.path, app.effective_scope])]);
+  }
+  function diagnosticControls(sample) {
+    const ready = !inspecting && !busy && !!state?.running && isWindows() && !isGlobal()
+      && !!state?.apps?.some(app => app.enabled);
+    $('inspect-routes').disabled = !ready;
+    $('start-sample').disabled = !ready;
+    $('start-sample').hidden = !!sample?.active;
+    $('cancel-sample').hidden = !sample?.active;
+    $('cancel-sample').disabled = !ready;
+  }
+  function renderDiagnostics(value) {
+    const sample = value.sample;
+    ui.advancedNetworkSummary.textContent = networkSummary(state, sample);
+    const phase = sample.state === 'restore_failed' ? '采样恢复未确认' : sample.active ? '深度采样中，剩余 ' + sample.remaining + ' 秒'
+      : ({ completed: '采样完成', cancelled: '已取消采样',
+           failed: '采样失败' }[sample.state] || '常规检查');
+    const session = { off: '未请求', running: '已启动', missing: '未启动', unknown: '无法确认' };
+    const stats = ['已走代理 ' + value.counts.proxied, '存在直连外联 ' + value.counts.direct,
+      '被阻断 ' + value.counts.blocked, '无法确认 ' + value.counts.unknown];
+    $('diagnostic-summary').textContent = [phase, sample.log_level, value.running ? '引擎运行中' : '引擎未运行',
+      'ETW ' + session[value.etw.state], value.controller_available ? '已读取 Mihomo' : 'Mihomo 未确认',
+      ...stats, new Date(value.captured_at * 1000).toLocaleTimeString()].join(' · ');
+    $('diagnostic-warnings').replaceChildren(...value.warnings.map(line => textElement('li', '', line)));
+    const rows = value.rows.map(item => {
+      const line = textElement('div', 'route-observation');
+      const target = item.remote ? ' → ' + item.remote + ' / ' + item.remote_port : '';
+      const title = item.pid ? item.process + ' · PID ' + item.pid + (item.depth ? ' · 子进程' : '') : '引擎报告';
+      line.append(textElement('strong', 'route-' + item.state, item.label),
+        textElement('span', '', title + ' · ' + item.protocol + (item.port ? ' / ' + item.port : '') + target),
+        textElement('small', '', item.reason));
+      return line;
+    });
+    if (!rows.length) rows.push(textElement('p', '', '无法确认 · 本次未找到可归属的活跃连接，请在应用内发起一次联网操作。'));
+    $('diagnostic-rows').replaceChildren(...rows);
+    $('diagnostic-decisions').hidden = !value.decisions.length;
+    $('diagnostic-events').replaceChildren(...value.decisions.map(item => textElement('li', '',
+      item.network.toUpperCase() + ' / ' + item.local_port + ' → ' + (item.dns ? 'DNS' : item.remote + ' / ' + item.remote_port))));
+  }
+  async function inspectRoutes(action = 'inspect') {
+    if (busy || inspecting || stopped || !state?.token || !isWindows() || isGlobal()) return;
+    if (!state.running || !state.apps.some(app => app.enabled)) return;
+    const body = { action };
+    if (action === 'start') {
+      if (!window.confirm('开启 20 秒深度采样？开始与结束会短暂重启 ProxiFyre 服务，可能影响现有连接及已退出父进程的在跑子进程继承链。临时抓包可能包含全机报文内容。结束或取消后清除本次临时文件并自动恢复 Info。')) return;
+      body.confirmed = true;
+    }
+    const requestPolicy = routeIdentity(state);
+    let sample = state.protection?.status?.sample;
+    inspecting = true;
+    diagnosticControls(sample);
+    try {
+      const response = await fetch('/api/windows/diagnostics', { method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-RuleProxy-Token': state.token },
+        body: JSON.stringify(body) });
+      const value = await response.json();
+      if (requestPolicy !== routeIdentity(state)) return;
+      if (!response.ok) throw new Error(value.error || '无法确认联网状态。');
+      sample = value.sample;
+      renderDiagnostics(value);
+    } catch (error) {
+      if (requestPolicy === routeIdentity(state)) clearDiagnostics(error.message);
+    } finally {
+      inspecting = false;
+      diagnosticControls(requestPolicy === routeIdentity(state) ? sample : state?.protection?.status?.sample);
+    }
+  }
+  function clearDiagnostics(message) {
+    $('diagnostic-summary').textContent = message;
+    $('diagnostic-rows').replaceChildren();
+    $('diagnostic-warnings').replaceChildren();
+    $('diagnostic-events').replaceChildren();
+    $('diagnostic-decisions').hidden = true;
+  }
+  routePanel?.addEventListener('toggle', () => { if (routePanel.open) inspectRoutes(); });
+  $('inspect-routes')?.addEventListener('click', () => inspectRoutes());
+  $('start-sample')?.addEventListener('click', () => inspectRoutes('start'));
+  $('cancel-sample')?.addEventListener('click', () => inspectRoutes('cancel'));
+
+  let savedNetwork = '';
+  function renderNetwork(next) {
+    if (routePanel) {
+      diagnosticControls(next.protection?.status?.sample);
+      const policy = routeIdentity(next);
+      if (!next.running || !next.apps?.some(app => app.enabled)) clearDiagnostics('请先启动核心，并启用至少一个应用。');
+      else if (observedPolicy && policy !== observedPolicy) clearDiagnostics('应用、节点或策略已变化，请重新检查连接。');
+      observedPolicy = policy;
+    }
+    const network = next.windows_network;
+    const signature = JSON.stringify(network);
+    if (signature !== savedNetwork) {
+      savedNetwork = signature;
+      ui.dnsProxy.checked = network.dns.mode === 'Proxy';
+      ui.dnsServer.value = network.dns.serverOverride || '';
+      ui.dnsServer.disabled = !ui.dnsProxy.checked;
+      ui.ipv6.value = network.ipv6;
+      ui.excludes.value = network.excludes.join('\n');
+    }
+    const result = next.ipv6_available == null ? '待启动检测' : (next.ipv6_available ? '允许双栈' : '仅 IPv4');
+    $('ipv6-probe').textContent = '自动模式检查本机路由，并通过当前节点访问 Cloudflare IPv6 测试地址。无法确认时仅用 IPv4。'
+      + (network.ipv6 === 'auto' ? ' 当前：' + result + '。' : '') + 'IPv6 分片可能直连。';
+  }
+
+  ui.dnsProxy?.addEventListener('change', () => { ui.dnsServer.disabled = !ui.dnsProxy.checked; });
+  ui.networkSave?.addEventListener('click', async () => {
+    const dns = { mode: ui.dnsProxy.checked ? 'Proxy' : 'Direct' };
+    if (ui.dnsProxy.checked && ui.dnsServer.value.trim()) dns.serverOverride = ui.dnsServer.value.trim();
+    const excludes = ui.excludes.value.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+    const body = { dns, excludes, ipv6: ui.ipv6.value };
+    ui.networkFeedback.textContent = '正在核对设置…';
+    savedNetwork = '';
+    const result = await mutate('/api/windows/network', { body });
+    ui.networkFeedback.textContent = result ? '已保存。策略变化后请重新建立连接。' : '未保存，请查看错误提示。';
+    if (!result && state) renderNetwork(state);
+  });
+
   ui.appGuard.addEventListener('change', async () => {
     const enabled = ui.appGuard.checked;
     const result = await mutate('/api/app-guard', { body: { enabled } }, {
@@ -1369,5 +1561,6 @@
     if (document.hidden && ++hiddenTicks < 6) return;
     hiddenTicks = 0;
     readState({ quiet: true });
+    if (routePanel?.open && ui.advancedNetwork.open && !document.hidden) inspectRoutes();
   }, 5000);
 })();

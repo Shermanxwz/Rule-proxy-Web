@@ -6,7 +6,8 @@ from pathlib import Path
 import threading
 
 from .windows_proxy_client import Client, current_user_sid
-from .windows_proxy_policy import APP_GUARD_LIMITATIONS, LIMITATIONS, ProxyError, build_policy, normalize_ipc_groups
+from .windows_proxy_policy import (APP_GUARD_LIMITATIONS, LIMITATIONS, SCHEMA_VERSION,
+                                   ProxyError, build_policy, normalize_ipc_groups)
 from .windows_proxy_service import load_deployment
 
 
@@ -29,10 +30,16 @@ class Runtime:
             self._client = Client(metadata["pipe_name"])
         return self._client
 
+    @staticmethod
+    def _require_protocol(status):
+        if status.get("policy_protocol") != SCHEMA_VERSION:
+            raise ProxyError("setup_required", "控制服务版本不兼容，请运行新版 Setup-Windows.cmd 升级后再启动。")
+
     def probe(self) -> dict:
         with self._lock:
             try:
                 status = self._connect().request("status")
+                self._require_protocol(status)
                 self._generation = status["generation"]
                 available = status.get("state") in {"idle", "running"}
                 guarded = isinstance(status.get("app_guard"), dict) and status["app_guard"].get("active") is True
@@ -50,17 +57,35 @@ class Runtime:
                         "state": "setup_required" if getattr(exc, "code", None) == "setup_required" else "failed",
                         "detail": str(exc), "limitations": list(LIMITATIONS)}
 
-    def apply(self, paths: list[str], proxy_port: int, mihomo_pid: int) -> dict:
+    def apply(self, paths: list[str], proxy_port: int, mihomo_pid: int, *, routing=None) -> dict:
         with self._lock:
             client = self._connect()
-            build_policy(paths, proxy_port, root=self._metadata["root"],
+            routing = {} if routing is None else routing
+            build_policy(paths, proxy_port, routing=routing, root=self._metadata["root"],
                          proxifyre_root=self._metadata["proxifyre_root"],
                          windows_root=os.environ.get("SystemRoot", r"C:\Windows"))
             state = client.request("status")
-            result = client.request("apply", paths=paths, proxy_port=proxy_port,
+            self._require_protocol(state)
+            result = client.request("apply", paths=paths, proxy_port=proxy_port, routing=routing,
                                     mihomo_pid=mihomo_pid, generation=state["generation"] + 1)
             self._generation = result["generation"]
             return result
+
+    def diagnostics(self, action, confirmed, controller, selected_node):
+        from .windows_proxy_diagnostics import panel_report
+        with self._lock:
+            client = self._connect()
+            self._require_protocol(client.request("status"))
+            if action == "start" and confirmed is True:
+                engine = client.request("sample_start", confirmed=True)
+            elif action == "cancel":
+                engine = client.request("sample_cancel")
+            elif action == "inspect":
+                engine = client.request("route_diagnostics")
+            else:
+                raise ValueError("请先确认短暂重启 ProxiFyre 的影响。")
+            owner = self._metadata["owner_sid"]
+        return panel_report(engine, owner, controller, selected_node)
 
     def antigravity_ipc(self, enabled: bool) -> dict:
         if type(enabled) is not bool:

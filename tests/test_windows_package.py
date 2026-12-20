@@ -91,7 +91,9 @@ class WindowsPackageTests(unittest.TestCase):
         self.assertIn("same installation account to open Start-Windows.lnk", notes)
         self.assertIn("3010, restart Windows and repeat setup", notes)
         self.assertIn("Import your own YAML through the Web panel", notes)
-        self.assertIn("UDP 53 and system DNS can go direct", notes)
+        self.assertIn("Direct DNS bypasses both TCP and UDP port 53", notes)
+        self.assertIn("entire machine without a direct fallback", notes)
+        self.assertIn("docs/windows-application-routing.md", builder.project_files())
         self.assertIn("engine failure can restore direct access", notes)
         self.assertNotIn(".github/build_windows_package.py", builder.project_files())
 
@@ -227,9 +229,19 @@ class WindowsPackageTests(unittest.TestCase):
         with zipfile.ZipFile(python, "w") as archive:
             for name in (builder.PYTHON_PTH, builder.PYTHON_STDLIB, "python.exe", "pythonw.exe", "LICENSE.txt"):
                 archive.writestr(name, b"fixture")
+        import base64
+        def wheel_record(data):
+            digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b'=').decode('ascii')
+            return f'{info}/METADATA,sha256={digest},{len(data)}\n'.encode()
+        info = f'pyyaml-{builder.PYYAML_VERSION}.dist-info'
+        contact = b"Author-email: maintainer@example.org\r\n"
+        original = b"Name: PyYAML\r\nAuthor: Public\r\n" + contact + b"License: MIT\r\n\r\nBody\n"
         yaml = io.BytesIO()
         with zipfile.ZipFile(yaml, "w") as archive:
             archive.writestr("yaml/__init__.py", b"# fixture")
+            archive.writestr(info + "/METADATA", original)
+            archive.writestr(info + "/RECORD", wheel_record(original))
+            archive.writestr(info + "/licenses/LICENSE", b"original license")
         original_download = builder.download
         def fake_download(url, _digest):
             if any(builder.pins.ASSETS[key]['url'] == url for key in builder.LICENSE_KEYS):
@@ -245,6 +257,11 @@ class WindowsPackageTests(unittest.TestCase):
                 patch.object(builder.pins, "validate_burn_layout", return_value={"fixture": True}):
             target = Path(directory) / "package"
             builder.stage(target)
+            dist = target / "vendor" / info
+            clean = original.replace(contact, b'')
+            self.assertEqual((dist / "METADATA").read_bytes(), clean)
+            self.assertEqual((dist / "RECORD").read_bytes(), wheel_record(clean))
+            self.assertEqual((dist / "licenses/LICENSE").read_bytes(), b"original license")
             manifest = json.loads((target / "package-manifest.json").read_text())
             self.assertEqual(manifest["backend"], "proxifyre")
             self.assertFalse(manifest["public_binary_release_eligible"])
