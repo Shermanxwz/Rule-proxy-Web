@@ -275,16 +275,19 @@ class OutsideFixtureTests(unittest.TestCase):
             owners.append(owner)
             return owner
 
-        # Do not patch sys.platform globally on actual Windows: real module
-        # imports still select the platform's genuine ABI implementations.
+        # Stub only this fixture's shell32 query. The launcher must still
+        # call the real kernel32.GetDriveTypeW on the Windows test volume.
         shell = SimpleNamespace(IsUserAnAdmin=mock.Mock(return_value=0))
+        fixture_ctypes = SimpleNamespace(WinDLL=mock.Mock(return_value=shell), c_int32=ctypes.c_int32)
         report = directory / "outside.json"
         with mock.patch.object(control, "browser_helpers", return_value=module), \
                 mock.patch.object(control, "OwnedJobProcess", side_effect=create), \
                 mock.patch.object(control.sys, "platform", "win32"), \
-                mock.patch.object(control.ctypes, "WinDLL", return_value=shell, create=True), \
+                mock.patch.object(control, "ctypes", fixture_ctypes), \
                 mock.patch("builtins.print"):
             code = control.main(["--root", str(ROOT), "--report", str(report)])
+        fixture_ctypes.WinDLL.assert_called_once_with("shell32", use_last_error=True)
+        shell.IsUserAnAdmin.assert_called_once_with()
         return code, json.loads(report.read_text()), fixture, owners
 
     def setUp(self):
