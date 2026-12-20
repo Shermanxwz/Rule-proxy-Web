@@ -1964,7 +1964,11 @@ class Broker:
                 except BaseException:
                     try:
                         self._stop_owned_engine()
-                        if old is None:
+                        # A drifted file might request persistent Debug. A
+                        # running lease rolls back to its trusted Info policy.
+                        if was_running and self.compiled is not None:
+                            _write_config(config, _encode_config({**self.compiled, "logLevel": "Info"}))
+                        elif old is None:
                             config.unlink(missing_ok=True)
                         else:
                             _write_config(config, old)

@@ -74,13 +74,19 @@ class Dashboard:
                 prompt = message
             if event.get("id") == ident:
                 if "error" in event or "exceptionDetails" in event.get("result", {}):
-                    raise RuntimeError("Edge dashboard action failed: " + method)
+                    error = event.get("error", {})
+                    details = event.get("result", {}).get("exceptionDetails", {})
+                    reason = error.get("message") or details.get("exception", {}).get("description", "")
+                    # Initial navigation may swap out the empty document.
+                    if method == "Runtime.evaluate" and accept is None and "context" in reason.lower():
+                        raise ValueError("Dashboard navigation in progress")
+                    raise RuntimeError("Edge dashboard action failed: " + method + " " + reason.split("\n")[0][:130])
                 if accept is not None and not prompt:
                     raise RuntimeError("No real Edge confirmation dialog")
                 return event["result"]
 
     def evaluate(self, expression, **kwargs):
-        result = self.call("Runtime.evaluate", {"expression": expression, "returnByValue": True}, **kwargs)
+        result = self.call("Runtime.evaluate", {"expression": expression, "returnByValue": True, "userGesture": True}, **kwargs)
         return result["result"].get("value")
 
 
@@ -125,6 +131,9 @@ def verify(url, root, check, wait_for, status, config, phase, main):
                 check(label, wait_for(lambda: js(expression), timeout=40))
             except TimeoutError as exc:
                 raise RuntimeError("Edge UI timeout at " + label) from exc
+        expect("edge_document_ready",
+               "document.readyState==='complete' && !!el('#capture-mode') && !!el('#app-guard-toggle')"
+               " && !!el('#advanced-network-settings') && !!el('#dns-proxy-toggle')")
         expect("edge_live_two_modes_closed",
                "el('#capture-mode').options.length===2 && el('#capture-mode').textContent.includes('WinINet')"
                " && el('.route-scope') && !el('.route-scope').open && !el('#advanced-network-settings').open"

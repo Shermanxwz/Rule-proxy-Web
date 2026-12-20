@@ -12,6 +12,8 @@
 | Linux x86-64 桌面 | [本版源码 ZIP](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.6/RuleProxy-Web-0.5.6-linux-x64.zip) | 解压后在项目目录用当前桌面用户运行 `sh setup-linux.sh` 和 `sh start-linux.sh`。 |
 | Android 8+ · arm64-v8a / x86_64 | [正式签名 APK](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.6/RuleProxy-0.5.6-android.apk) · [SHA-256](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.6/RuleProxy-0.5.6-android.apk.sha256) | 安装后导入 YAML 或 HTTPS 订阅，选择应用。无 Root 设备请选择 VPN Service。 |
 
+> 下列 Windows 新功能适用于本分支的候选安装包。上表仍指向已发布的 v0.5.6，尚未包含这些改动。
+
 ## Android 与私有同步
 
 - **Android** 默认使用 TPROXY ROOT 和「选中应用」。在「设置 → 接管范围」切换到「全部应用 · 全局」后，所有应用按配置分流，保留直连和拒绝规则。切回原模式保留已选名单。TUN ROOT 和 VPN Service 也支持两种范围。热点共享需要 Root。
@@ -40,15 +42,35 @@
 
 | 模式 | 工作方式 | 注意事项 |
 | --- | --- | --- |
-| Windows 按应用 | ProxiFyre 根据可执行文件路径转发，使用 WinpkFilter 驱动。 | 子进程、DNS、IPv6 和异常中断时的行为取决于程序与系统。请勿假设与 Linux 网络命名空间具有相同隔离效果。 |
+| Windows 选中应用 | ProxiFyre 使用 WinpkFilter 驱动，按 EXE、安装目录或进程树转发。 | 原有连接需要重建。DNS 默认直连，IPv6 分片或引擎停止时可能直连。 |
 | Linux 按应用 | `bubblewrap` 为应用创建网络和 PID 命名空间，`xdg-dbus-proxy` 提供受限桌面服务访问。 | 需要可用的用户命名空间。部分 Ubuntu 版本还需要 AppArmor 配置。 |
 | 全局 | 临时调整当前用户的 WinINet 或 GNOME `gsettings` 代理，独立进程负责恢复。 | 只影响遵循系统代理设置的程序。Windows 异常退出后如需手动恢复，可使用 `Recover-Windows-Network.cmd`。 |
 
-Windows 的实验性 WFP 出站守卫默认关闭。它和 ProxiFyre 透明转发互斥，仅适合本身会使用本机 HTTP 或 SOCKS 代理的应用。对其他程序开启可能导致断网。
+### Windows 应用规则与边界
+
+首页保留「选中应用」和「全局系统代理（WinINet）」。选择前者后，展开单个应用的「接管范围」可以手动选择，也可以恢复智能推荐。
+
+| 范围 | 适用情况 |
+| --- | --- |
+| 仅主程序 | 填写完整 EXE 路径。上游仍按路径子串匹配，同一路径的所有实例都可能命中。 |
+| 主程序及安装目录内辅助程序 | 使用安装目录下的 `**`，包含子目录及更新后的 `app-*` 目录。请只选择应用专用目录。 |
+| 主程序及全部子进程 | 通过 ETW 跟随跨目录的启动链。父进程已退出时，服务重启后可能需要重新启动应用。 |
+
+Gemini、Antigravity、ChatGPT、Claude 等程序在合适目录下默认同时使用子进程继承和目录覆盖。手选子进程只跟随启动链。已有的「相关程序」会单独保留。系统目录、用户根目录、常用 shell 和重解析点受到限制。
+
+- **直连排除**　在「高级网络设置」按行填写 `RdpSync.exe` 等文件名或绝对路径。排除优先，会截断途经该进程的继承链。应用自行设置的代理仍可生效。
+- **全机 DNS**　默认 `Direct`，TCP 和 UDP 53 都直连。切到 `Proxy` 后，包括系统 DNS Client、未选程序和排除项在内的全机 53 端口流量都走代理。引擎运行时代理异常不会回退直连，可选填 DNS 服务器 IP 和端口。它不接管 DoH、DoT 或已有缓存。
+- **IPv6**　自动模式要求本机有 IPv6 路由，且当前节点通过 IPv6 目标探测。无法确认时仅用 IPv4。可手选双栈或仅 IPv4。后者阻断匹配应用的常规 IPv6 流量，允许应用回退 IPv4。上游仍可能放行 IPv6 分片。
+- **实时联网诊断**　展开后每 5 秒检查本机连接、Mihomo 出口链和引擎告警，显示「已走代理」「存在直连外联」「被阻断」「无法确认」。常规检查不会重启服务。确认后才会启动最长 20 秒的深度采样。开始与结束会短暂重启 ProxiFyre，可能影响现有连接和继承链。临时日志和抓包可能含全机报文，仅系统和管理员可读，结束或取消后清理并恢复 `Info`。
+- **实验性 WFP 出站守卫**　默认关闭。它只保护具体 EXE，可能阻止依赖透明转发的程序联网。旧版 Gemini 原资料偏好回执仍会恢复。
+
+### Windows 更新与卸载
+
+先停止核心并退出旧面板，用原安装账户运行新版 `Setup-Windows.cmd`，等待控制服务与 ProxiFyre 一起升级。遇到 3010 请先重启，再运行同一入口。无需删除配置、重建应用或迁移 Android 和 WebDAV 数据。若提示服务协议过旧，重新运行新版安装入口修复。卸载时使用安装目录里的 `scripts/windows-uninstall.ps1`。详见 [应用代理与排障](docs/windows-application-routing.md)。
 
 ## 实现与验证
 
-- **安装依赖**　Mihomo `1.19.35`，Windows 使用 ProxiFyre `2.6.4` 与嵌入式 Python `3.14.8`。Linux 使用系统 Python 3.10 或更高版本。参阅 [Windows 依赖清单](ruleproxy/windows_proxy_pins.py) 和 [Linux 安装脚本](setup-linux.sh)。
+- **安装依赖**　Mihomo `1.19.35`，Windows 使用 ProxiFyre `2.11.0` 与嵌入式 Python `3.14.8`。Linux 使用系统 Python 3.10 或更高版本。参阅 [Windows 依赖清单](ruleproxy/windows_proxy_pins.py) 和 [Linux 安装脚本](setup-linux.sh)。
 - **控制台**　[Python 后端](ruleproxy/server.py) 提供本机 HTTP 接口。[前端](web/index.html) 使用本地 HTML、CSS 和 JavaScript。配置文件可能含有登录信息，提交故障报告前请隐去节点地址、密码和浏览器资料。
 - **测速**　[测速实现](ruleproxy/speedtest.py) 使用 `RuleProxySpeedtest`，与主策略组 `RuleProxySelected` 分开。服务端通过 `POST /api/node-speedtest` 启动测速，用 0.5 秒滑动窗口计算峰值。
-- **记录**　[更新日志](CHANGELOG.md) · [Windows 验收记录](verification/windows-2026-10-16/proxifyre-product) · [历史验证资料](verification/) · [许可](LICENSE) · [第三方组件](THIRD-PARTY.md)
+- **记录**　[更新日志](CHANGELOG.md) · [Windows 历史验收记录](verification/windows-2026-10-16/proxifyre-product) · [历史验证资料](verification/) · [许可](LICENSE) · [第三方组件](THIRD-PARTY.md)

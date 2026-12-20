@@ -31,7 +31,7 @@ INCLUDE = ('Run-RuleProxy.py', 'Start-Windows.cmd', 'Setup-Windows.cmd',
            'README.md', 'README.en.md', 'CHANGELOG.md', 'LICENSE', 'THIRD-PARTY.md', 'ruleproxy/', 'web/',
            'scripts/windows-setup.ps1', 'scripts/windows-uninstall.ps1',
            'Recover-Windows-Network.cmd', 'scripts/windows-network-recover.ps1',
-           'docs/windows-network-recovery.md')
+           'docs/windows-network-recovery.md', 'docs/windows-application-routing.md')
 MAX_DOWNLOAD = 64 * 1024**2
 ASSET_CACHE = None
 LICENSE_KEYS = ('mihomo_license', 'proxifyre_license', 'ndisapi_license')
@@ -179,7 +179,8 @@ def release_notes(zip_name: str, digest: str, **_legacy) -> str:
             'applications inherit the current account token. Elevated HTTP access is limited to that account. '
             'Import your own YAML through the Web panel. No user configuration or node credential is included.\n'
             'Backend: ProxiFyre 2.11.0 + Mihomo 1.19.35, no TUN. Dependencies are included for offline setup. '
-            'Path rules also affect other matching instances; UDP 53 and system DNS can go direct, '
+            'Path rules affect other matching instances. Direct DNS bypasses both TCP and UDP port 53. '
+            'Optional DNS Proxy covers the entire machine without a direct fallback while the engine runs. '
             'IPv6 fragments can go direct, and engine failure can restore direct access. '
             'See the included README.md for routing and fault boundaries. '
             'This package does not promise Linux-equivalent isolation or publish a public binary release.\n')

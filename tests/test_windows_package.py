@@ -91,7 +91,9 @@ class WindowsPackageTests(unittest.TestCase):
         self.assertIn("same installation account to open Start-Windows.lnk", notes)
         self.assertIn("3010, restart Windows and repeat setup", notes)
         self.assertIn("Import your own YAML through the Web panel", notes)
-        self.assertIn("UDP 53 and system DNS can go direct", notes)
+        self.assertIn("Direct DNS bypasses both TCP and UDP port 53", notes)
+        self.assertIn("entire machine without a direct fallback", notes)
+        self.assertIn("docs/windows-application-routing.md", builder.project_files())
         self.assertIn("engine failure can restore direct access", notes)
         self.assertNotIn(".github/build_windows_package.py", builder.project_files())
 

@@ -660,6 +660,10 @@ if json.loads(base64.b64decode(sys.argv[1])) != ENGINE_FILES:
     if (-not $existingService) {
         New-Service -Name $serviceName -DisplayName 'RuleProxy Web Control' -BinaryPathName $serviceCommand -StartupType Automatic | Out-Null
     }
+    # The controller owns time-limited Debug sessions. SCM recovery is
+    # required if the process dies before it can restore the engine.
+    & (Join-Path $env:SystemRoot 'System32\sc.exe') failure $serviceName reset= 86400 actions= restart/2000/restart/5000/restart/15000 | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not register controller recovery after a crash' }
     Start-Service -Name $serviceName
     (Get-Service -Name $serviceName).WaitForStatus('Running',[TimeSpan]::FromSeconds(30))
     Write-State 'completed' $true

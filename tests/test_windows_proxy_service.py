@@ -179,6 +179,18 @@ class BrokerTests(unittest.TestCase):
             self.assertEqual(self.control.state, 4)
         self.assertEqual(self.control.calls.count("start"), 5)
 
+    def test_failed_apply_cannot_restart_drifted_debug_policy(self):
+        self.handle()
+        original = self.broker._config.read_bytes()
+        config = json.loads(original)
+        config["logLevel"] = "Debug"
+        self.broker._config.write_text(json.dumps(config))
+        self.control.fail_start = True
+        with self.assertRaises(policy.ProxyError):
+            self.handle()
+        self.assertEqual(self.broker._config.read_bytes(), original)
+        self.assertEqual(self.control.state, 4)
+
     def test_sample_start_failure_is_not_a_debug_rollback(self):
         self.handle()
         self.control.fail_start = True
@@ -200,13 +212,13 @@ class BrokerTests(unittest.TestCase):
     def test_service_restart_restores_only_its_interrupted_sample(self):
         self.handle()
         self.handle("sample_start", confirmed=True)
+        interrupted = self.broker._sample_marker.read_bytes()
         restarted = service.Broker(self.broker.metadata, self.control)
         restarted.recover_sample()
         self.assertEqual(json.loads(restarted._config.read_bytes())["logLevel"], "Info")
         self.assertEqual(self.control.state, 1)
         self.assertFalse(restarted._sample_marker.exists())
-        self.control.state = 4
-        self.handle("sample_start", confirmed=True)
+        restarted._sample_marker.write_bytes(interrupted)
         restarted._config.write_bytes(b"external")
         self.control.state = 4
         with self.assertRaisesRegex(policy.ProxyError, "外部配置"):

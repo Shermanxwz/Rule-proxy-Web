@@ -933,11 +933,18 @@ def ordinary_suite(spec_path, result_path):
         api("/api/start", {})
         holder = launch_holder(selected_id)
         check("capture_core_before_crash", action("capture_core")["ok"])
+        sample = api("/api/windows/diagnostics", {"action": "start", "confirmed": True})
+        check("panel_crash_during_debug", sample["sample"]["active"])
         panel.kill()
         panel.wait(timeout=10)
         check("panel_crash_closes_owned_job", wait_for(lambda: not alive(holder["pid"]) and not alive(holder["child_pid"])))
         check("panel_crash_stops_engine", action("wait_engine_stopped")["ok"])
         check("panel_crash_closes_owned_core", action("wait_core_stopped")["ok"])
+        engine = Path(spec["engine"])
+        def clean_info():
+            return (json.loads((engine / "app-config.json").read_bytes())["logLevel"] == "Info"
+                    and not (engine / "proxifyre_log.pcap").exists())
+        check("panel_crash_restores_info", wait_for(clean_info))
         panel = start_panel()
         result['restarted_panel_pid'] = panel.pid
         state = api()
@@ -946,6 +953,14 @@ def ordinary_suite(spec_path, result_path):
               state["apps"][0].get("related_paths") == selected["related_paths"])
         api("/api/start", {})
         phase("restart_saved_node", node="B")
+        sample = api("/api/windows/diagnostics", {"action": "start", "confirmed": True})
+        check("controller_crash_during_debug", sample["sample"]["active"])
+        check("scm_recovers_controller", action("interrupt_sample_controller")["ok"])
+        check("controller_crash_restores_info", wait_for(clean_info))
+        wait_for(lambda: not api()["running"])
+        api("/api/stop", {})
+        api("/api/start", {})
+        phase("controller_recovery_routes_again", node="B")
         browser_phase()
         if spec.get("visible_gui_required"):
             visible_browser_phase()
@@ -1161,6 +1176,26 @@ def controller(package_dir, output):
                     operation = request["op"]
                     action_evidence = None
                     actions = {"stop_broker": "Stop-Service RuleProxyControl; 'ok'",
+                        "interrupt_sample_controller": r"""
+                            $svc = Get-CimInstance Win32_Service -Filter "Name='RuleProxyControl'"
+                            $expected = Join-Path $env:ProgramFiles 'RuleProxy-Web\python\python.exe'
+                            $cfg = Join-Path $env:ProgramFiles 'ProxiFyre\app-config.json'
+                            $capture = Join-Path $env:ProgramFiles 'ProxiFyre\proxifyre_log.pcap'
+                            if (!$svc.ProcessId -or $svc.State -ne 'Running' -or
+                                (Get-Process -Id $svc.ProcessId).Path -ne $expected -or
+                                (Get-Content -Raw $cfg | ConvertFrom-Json).logLevel -ne 'Debug' -or
+                                !(Test-Path $capture)) { throw 'No verified disposable sampling service' }
+                            Stop-Process -Id $svc.ProcessId -Force
+                            for ($n=0; $n -lt 60; $n++) {
+                                Start-Sleep -Milliseconds 250
+                                $current = Get-CimInstance Win32_Service -Filter "Name='RuleProxyControl'"
+                                if ($current.State -eq 'Running' -and $current.ProcessId -ne $svc.ProcessId -and
+                                    (Get-Service ProxiFyreService).Status -eq 'Stopped' -and
+                                    (Get-Content -Raw $cfg | ConvertFrom-Json).logLevel -eq 'Info' -and
+                                    !(Test-Path $capture)) { 'ok'; exit 0 }
+                            }
+                            throw 'SCM did not restore an interrupted sample'
+                        """,
                         "start_broker": "Start-Service RuleProxyControl; (Get-Service RuleProxyControl).WaitForStatus('Running',[TimeSpan]::FromSeconds(30)); 'ok'",
                         "wait_engine_stopped": "(Get-Service ProxiFyreService).WaitForStatus('Stopped',[TimeSpan]::FromSeconds(20)); 'ok'",
                         "capture_core": "$p=@(Get-CimInstance Win32_Process -Filter \"Name='mihomo.exe'\"|Where-Object {$_.ParentProcessId -eq [int]$env:RULEPROXY_PRODUCT_PANEL}); if($p.Count -ne 1){throw 'No unique owned product core'}; $p[0].ProcessId",

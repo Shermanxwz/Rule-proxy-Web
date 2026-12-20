@@ -66,6 +66,8 @@ SOURCE_IDENTITIES = frozenset({"manager.py", "server.py", "launcher.py", "window
     "windows_proxy_pins.py", "windows_app_process.py", "windows_core_process.py",
     "windows_appcontainer.py", "windows_proxy_selection.py", "windows_proxy_diagnostics.py", "windows_proxy_sample.py"})
 ROUTE_CHECKS = frozenset({
+    "panel_crash_during_debug", "panel_crash_restores_info", "controller_crash_during_debug",
+    "scm_recovers_controller", "controller_crash_restores_info",
     "deep_captures_private", "deep_capture_removed", "automatic_capture_removal",
     "edge_live_two_modes_closed", "edge_live_etw_and_four_states", "edge_decline_keeps_engine",
     "edge_debug_service", "edge_cancel_info_with_decisions", "edge_live_info_restored",
@@ -84,7 +86,7 @@ ROUTE_PHASES = frozenset({
     "unselected_proxy_udp_53", "system_dns_client", "dns_does_not_fallback", "selected_ipv6_to_ipv4_socks",
     "selected_ipv6_block", "selected_ipv4_fallback", "gemini_updated_child_before_reapply",
     "gemini_updated_helper_before_reapply", "agy_moved_server", "agy_external_descendant",
-    "edge_sampling_actor", "live_mihomo_confirmed", "deep_capture_selected", "etw_after_info_restore",
+    "controller_recovery_routes_again", "edge_sampling_actor", "live_mihomo_confirmed", "deep_capture_selected", "etw_after_info_restore",
 })
 GLOBAL_SOURCE_IDENTITIES = frozenset({"ruleproxy/windows_proxy_service.py", "ruleproxy/windows_global_guard.py",
     "ruleproxy/windows_global_dns.py", "ruleproxy/windows_global_runtime.py", "ruleproxy/global_runtime.py",
