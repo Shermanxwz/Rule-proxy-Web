@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import argparse
+import base64
+import csv
 import hashlib
 import io
 import json
@@ -62,6 +64,40 @@ def safe_extract(data: bytes, target: Path) -> None:
         archive.extractall(target)
 
 
+def prepare_yaml_metadata(vendor: Path) -> None:
+    """Remove the optional public author mailbox from the pinned wheel only."""
+    directory = vendor / f'pyyaml-{PYYAML_VERSION}.dist-info'
+    metadata = directory / 'METADATA'
+    record = directory / 'RECORD'
+    raw = metadata.read_bytes()
+    lines = raw.splitlines(keepends=True)
+    # Only edit the mail header. Preserve the embedded description, author
+    # name, license files, all code and the original verified wheel cache.
+    for index, line in enumerate(lines):
+        if not line.strip():
+            break
+        if line.lower().startswith(b'author-email:'):
+            del lines[index]
+            break
+    updated = b''.join(lines)
+    if raw == updated:
+        raise ValueError('Unexpected pinned PyYAML metadata layout')
+
+    def fields(data):
+        digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b'=').decode('ascii')
+        return ['sha256=' + digest, str(len(data))]
+
+    with record.open(encoding='utf-8', newline='') as stream:
+        rows = list(csv.reader(stream))
+    entries = [row for row in rows if row and row[0] == metadata.relative_to(vendor).as_posix()]
+    if len(entries) != 1 or entries[0][1:] != fields(raw):
+        raise ValueError('Invalid pinned PyYAML metadata record')
+    entries[0][1:] = fields(updated)
+    metadata.write_bytes(updated)
+    with record.open('w', encoding='utf-8', newline='') as stream:
+        csv.writer(stream, lineterminator='\n').writerows(rows)
+
+
 def project_files() -> list[str]:
     # Only program roots are eligible. Source/user YAML, profiles, credentials,
     # CI fixtures and existing runtime/state directories are never copied.
@@ -114,6 +150,7 @@ def stage(target: Path, *, asset_cache: Path | None = None, **legacy_options) ->
         raise ValueError('Fixed embedded Python layout changed')
     (target / 'python' / PYTHON_PTH).write_text(PTH_TEXT, encoding='ascii', newline='')
     safe_extract(download(PYYAML_URL, PYYAML_SHA256), target / 'vendor')
+    prepare_yaml_metadata(target / 'vendor')
     install_runtime.install_windows_proxy(target, cache=ASSET_CACHE)
     if not install_runtime.installed_windows_proxy(target):
         raise ValueError('Windows product runtime failed verification')

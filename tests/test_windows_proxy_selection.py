@@ -1,6 +1,6 @@
 """Safety and discovery checks for movable Windows application installations."""
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import socket
 import subprocess
 import tempfile
@@ -31,6 +31,21 @@ class SelectionTests(unittest.TestCase):
             current.unlink()
             with self.assertRaises(ValueError):
                 selection.current_image(str(old), None)
+
+    def test_ordinary_selection_rejects_remote_names_before_reading_any_metadata(self):
+        inputs = [PureWindowsPath(name) for name in (
+            r"\\host.example.org\share\app.exe", r"\\?\C:\Tools\Program.exe",
+            r"C:\Apps\..\Program.exe", r"D:\Apps\Other.exe:stream")]
+        with patch.object(selection, "os", SimpleNamespace(name="nt")), patch.object(selection, "_plain") as read, \
+                patch.object(selection.ctypes, "WinDLL", create=True) as library:
+            for path in inputs:
+                with self.subTest(path=path), self.assertRaisesRegex(ValueError, "本地磁盘"):
+                    selection.check_image_path(path)
+            library.assert_not_called()
+            library.return_value.GetDriveTypeW.return_value = 4
+            with self.assertRaisesRegex(ValueError, "固定本地磁盘"):
+                selection.check_image_path(PureWindowsPath(r"Z:\Example\app.exe"))
+            read.assert_not_called()
 
     def test_reject_unanchored_broad_or_custom_pattern_before_opening_files(self):
         for value in (r"C:\**", r"D:\Other\**", r"C:\Apps\Example\**\*.exe", r"C:\Apps\Example\..\**",

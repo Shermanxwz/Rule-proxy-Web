@@ -1,6 +1,7 @@
 """Ordinary-user Windows application discovery and node capability checks."""
 from __future__ import annotations
 
+import ctypes
 import ipaddress
 import ntpath
 import os
@@ -23,10 +24,26 @@ def _plain(path: Path, *, directory: bool) -> None:
         raise ValueError("自动更新路径包含链接或重解析点，请重新选择实际安装目录内的程序。")
 
 
+def _local_drive(path: Path) -> None:
+    # Reject network namespaces, drive-relative and device paths before
+    # querying file attributes. The broker repeats fixed-drive verification.
+    if os.name != "nt":
+        return
+    if (not re.fullmatch(r"[a-zA-Z]:\\", path.anchor) or ".." in path.parts
+            or any(":" in part for part in path.parts[1:])):
+        raise ValueError("程序必须使用固定本地磁盘上的绝对路径，不能使用网络或设备路径。")
+    drive_type = ctypes.WinDLL("kernel32", use_last_error=True).GetDriveTypeW
+    drive_type.argtypes = [ctypes.c_wchar_p]
+    drive_type.restype = ctypes.c_uint
+    if drive_type(path.anchor) != 3:
+        raise ValueError("请选择固定本地磁盘上的程序。")
+
+
 def check_image_path(path: Path, *, propagate_missing=False) -> None:
     # Check before Path.resolve can hide a junction in an application selection.
     if not path.is_absolute():
         raise ValueError("请选择本地绝对程序路径。")
+    _local_drive(path)
     try:
         for parent in reversed(path.parents):
             _plain(parent, directory=True)
@@ -55,6 +72,7 @@ def versioned_image(root: Path, name: str, *, fallback: Path | None = None) -> s
     if (not name or name != ntpath.basename(name) or not name.casefold().endswith(".exe")
             or not root.is_absolute()):
         raise ValueError("应用版本入口无效。")
+    _local_drive(root)
     try:
         for parent in reversed((root, *root.parents)):
             _plain(parent, directory=True)

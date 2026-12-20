@@ -47,6 +47,14 @@ ENGINE_FILES = {
     "socksify.dll": "b0f65dbf45b6a41ee0b44027e5646ef0d049fc0cd614fc69ccd485cc7faf04ca",
 }
 
+# CI checks this separate upstream release archive. The product installs
+# through the official bundle and does not ship the portable distribution.
+PROXIFYRE_PORTABLE = {
+    "name": "ProxiFyre-v2.11.0-x64.zip", "size": 1906765,
+    "url": "https://github.com/wiresock/proxifyre/releases/download/v2.11.0/ProxiFyre-v2.11.0-x64.zip",
+    "sha256": "bfa21ffb13a5bf6af9c304d276988b5df0e31ec6f829c87512c4eb88330c7150",
+}
+
 ASSETS = {
     "proxifyre_setup": {"name": "ProxiFyre-2.11.0-win-x64-setup.exe", "size": 2985256,
         "url": "https://github.com/wiresock/proxifyre/releases/download/v2.11.0/ProxiFyre-2.11.0-win-x64-setup.exe",

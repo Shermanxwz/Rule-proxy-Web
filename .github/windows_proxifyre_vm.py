@@ -66,6 +66,7 @@ SOURCE_IDENTITIES = frozenset({"manager.py", "server.py", "launcher.py", "window
     "windows_proxy_pins.py", "windows_app_process.py", "windows_core_process.py",
     "windows_appcontainer.py", "windows_proxy_selection.py", "windows_proxy_diagnostics.py", "windows_proxy_sample.py"})
 ROUTE_CHECKS = frozenset({
+    "ordinary_write_denied_15_files",
     "auto_node_initial", "auto_node_positive", "auto_node_return", "launcher_exited_before_first_socket",
     "panel_crash_during_debug", "panel_crash_restores_info", "controller_crash_during_debug",
     "scm_recovers_controller", "controller_crash_restores_info",
@@ -371,6 +372,7 @@ def verify_result(result, *, package_sha256=None):
     user_checks = user.get("checks", {}) if isinstance(user, dict) else None
     if (not all(isinstance(value, dict) for value in (checks, user, identities, package, user_checks))
             or not isinstance(receiver, list) or any(not isinstance(row, dict) for row in receiver)
+            or checks.get("all_12_engine_digests") is not True or checks.get("idle_etw_warning") is not True
             or checks.get("ipv6_node_probe_receiver") is not True
             or checks.get("install_and_reinstall") is not True
             or checks.get("uninstall_preserves_user_state_and_shared_driver") is not True

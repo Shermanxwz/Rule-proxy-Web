@@ -42,7 +42,7 @@ def successful_result():
             "actual_os": {"major": 10, "build": 26200, "product_type": 1, "architecture": "AMD64"},
             "checks": {"install_and_reinstall": True, "uninstall_preserves_user_state_and_shared_driver": True,
                        "proxifyre_2_11_installed": True, "temporary_ipv6_removed": True,
-                       "ipv6_node_probe_receiver": True},
+                       "ipv6_node_probe_receiver": True, "all_12_engine_digests": True, "idle_etw_warning": True},
             "source_matches_bundle": {name: True for name in vm.SOURCE_IDENTITIES},
             "package": {"manifest_verified": True, "sha256": "a" * 64},
             "receiver_phase_evidence": [{"label": "real_edge_visible", "passed": True}] + [
@@ -57,6 +57,11 @@ def successful_result():
 
 class NativeProductEvidenceTests(unittest.TestCase):
     def test_missing_installed_scope_assertion_or_receiver_never_passes(self):
+        for name in ("ipv6_node_probe_receiver", "all_12_engine_digests", "idle_etw_warning"):
+            result = successful_result()
+            del result["reports"]["product"]["checks"][name]
+            with self.assertRaises(RuntimeError):
+                vm.verify_result(result)
         for name in vm.ROUTE_CHECKS:
             result = successful_result()
             del result["reports"]["product"]["ordinary_suite"]["checks"][name]

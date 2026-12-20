@@ -28,6 +28,11 @@ class WindowsOfflineDeploymentTests(unittest.TestCase):
         self.assertEqual(pins.digest(root / 'windows_proxy_burn_manifest.xml'), pins.BURN_MANIFEST_SHA256)
         setup = (root.parent / 'scripts/windows-setup.ps1').read_text()
         uninstall = (root.parent / 'scripts/windows-uninstall.ps1').read_text()
+        notices = (root.parent / 'THIRD-PARTY.md').read_text(encoding='utf-8')
+        for asset in (pins.ASSETS['proxifyre_setup'], pins.ASSETS['proxifyre_msi'], pins.PROXIFYRE_PORTABLE):
+            self.assertIn(asset["sha256"], notices)
+            self.assertTrue(asset["url"].endswith("/v" + pins.PROXIFYRE_VERSION + "/" + asset["name"]))
+        self.assertNotIn(pins.PROXIFYRE_PORTABLE, pins.ASSETS.values())
         self.assertIn(pins.BURN_REGISTRATION, setup)
         self.assertIn(pins.ASSETS['proxifyre_setup']['name'], uninstall)
         self.assertIn(pins.ASSETS['proxifyre_setup']['sha256'], uninstall)

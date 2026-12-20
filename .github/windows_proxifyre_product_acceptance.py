@@ -666,6 +666,22 @@ try {
             "screenshot_png_base64": base64.b64encode(path.read_bytes()).decode("ascii")}
 
 
+def assert_no_file_write(path):
+    """Request FILE_WRITE_DATA on an existing file, without modifying it."""
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                   wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel.CreateFileW(str(path), 2, 7, None, 3, 0, None)
+    if handle != ctypes.c_void_p(-1).value:
+        kernel.CloseHandle(handle)
+        raise RuntimeError("Ordinary users must not be able to write to " + path.name)
+    error = ctypes.get_last_error()
+    if error != 5:
+        raise ctypes.WinError(error)
+
+
 def ordinary_suite(spec_path, result_path):
     spec = json.loads(Path(spec_path).read_text(encoding="ascii"))
     result = {"schema_version": 1, "status": "running", "checks": {}, "phases": [],
@@ -914,6 +930,13 @@ print(os.getpid(), child.pid)
         result["loaded_package"] = str(Path(ruleproxy.__file__).resolve())
         check("installed_package_loaded", Path(ruleproxy.__file__).resolve().parent.parent == INSTALLED)
         result["loaded_manager_sha256"] = digest(INSTALLED / "ruleproxy/manager.py")
+        from ruleproxy.windows_proxy_pins import ENGINE_FILES
+        protected = [INSTALLED / "deployment.json", INSTALLED / "ruleproxy/windows_proxy_service.py",
+                     Path(spec["engine"]) / "app-config.json"]
+        protected.extend(Path(spec["engine"]) / name for name in ENGINE_FILES)
+        for path in protected:
+            assert_no_file_write(path)
+        check("ordinary_write_denied_15_files", len(protected) == 15)
         result["native_proxy_environment"] = native_proxy_environment_probe(spec)
         check("native_proxy_environment_ordinary", result["native_proxy_environment"]["passed"])
         panel = start_panel()
@@ -1175,6 +1198,24 @@ def controller(package_dir, output):
         deployment = json.loads((INSTALLED / "deployment.json").read_text(encoding="utf-8-sig"))
         report["installed_deployment"] = {key: deployment[key] for key in
             ("schema_version", "owner_sid", "root", "proxifyre_root", "service_name", "pipe_name")}
+        engine = Path(deployment["proxifyre_root"])
+        pins = module(source_root / "ruleproxy/windows_proxy_pins.py", "qualification_pins")
+        expected = pins.ENGINE_FILES
+        if (engine != INSTALLED.parent / "ProxiFyre" or len(expected) != 12
+                or deployment.get("proxifyre_files") != expected):
+            raise RuntimeError("Deployment does not match the checked-out MSI inventory")
+        report["engine_sha256"] = {name: digest(engine / name) for name in expected}
+        if report["engine_sha256"] != expected:
+            raise RuntimeError("Installed engine file mismatch")
+        report["checks"]["all_12_engine_digests"] = True
+        # Inspect the actual missing ETW session before any lease starts it.
+        # This read-only negative control leaves all Windows trace sessions alone.
+        diagnostics = module(INSTALLED / "ruleproxy/windows_proxy_diagnostics.py", "qualification_diagnostics")
+        idle = diagnostics.engine_report(engine, diagnostics.log_cursor(engine), children=True)
+        report["idle_etw"] = idle["etw"]
+        if idle["etw"]["state"] != "missing" or "etw_off" not in idle["alerts"]:
+            raise RuntimeError("Missing ETW session was not identified before engine startup")
+        report["checks"]["idle_etw_warning"] = True
         report["installed_file_hashes"] = {name: digest(INSTALLED / "ruleproxy" / name) for name in compared}
         if any(value != digest(bundle / "ruleproxy" / name) for name, value in report["installed_file_hashes"].items()):
             raise RuntimeError("Installed implementation differs from final ZIP")
