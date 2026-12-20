@@ -171,11 +171,11 @@ def configure(shell, config, daemon):
 def exercise(shell, server, fixture):
     before = server.requests
 
-    def query(label, expected, cold):
+    def query(label, expected, cold, op="check"):
         index, attempts, errors = len(server.answers), len(server.attempts), len(server.errors)
         host = f"scope{label}"
         started = time.monotonic()
-        output = shell(f"am instrument -w -e name {host}.example.com {PKG}/.Check")
+        output = shell(f"am instrument -w -e op {op} -e name {host}.example.com {PKG}/.Check")
         evidence = (fixture, host, expected, output, server.attempts[attempts:],
                     server.answers[index:], server.errors[errors:])
         print("Probe", fixture, host, round(time.monotonic() - started, 2),
@@ -199,7 +199,10 @@ def exercise(shell, server, fixture):
     query("alternate", "853", True)
     server.blocked = {"853"}
     query("return", "443", True)
-    assert server.requests - before == 4, server.requests
+    # Clients that explicitly scope both DNS and a socket to Android's
+    # current Network must still traverse the selected proxy.
+    query("bound", "443", True, "bound")
+    assert server.requests - before == 5, server.requests
     if fixture.endswith("VISION"):
         # Fail closed when both secure paths are unavailable. Recovery must
         # work for the identical name without restarting the proxy/engine.
@@ -207,14 +210,14 @@ def exercise(shell, server, fixture):
         pos = len(server.attempts)
         failed = shell(f"am instrument -w -e name scopesilent.example.com {PKG}/.Check")
         assert "resolver=negative" in failed and "queries=0" in failed, failed
-        assert server.requests == before + 4 and set(server.attempts[pos:]) == {
+        assert server.requests == before + 5 and set(server.attempts[pos:]) == {
             ("443", "blocked"), ("853", "blocked")
         }, server.attempts[pos:]
         server.blocked = {"853"}
         query("silent", "443", True)
-        assert server.requests == before + 5, server.requests
+        assert server.requests == before + 6, server.requests
         print("PASS secure DNS outage and same-name recovery without engine restart", flush=True)
-    print("PASS", fixture, "real application UID, cold and warm Android resolver, DoT and DoH fault reversal, HTTP through selected node", flush=True)
+    print("PASS", fixture, "real application UID, explicitly bound network, cold and warm Android resolver, DoT and DoH fault reversal, HTTP through selected node", flush=True)
 
 
 def run(adb, check_engine):

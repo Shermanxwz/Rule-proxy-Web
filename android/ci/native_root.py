@@ -68,6 +68,43 @@ def as_uid(uid, command):
     return shell(shlex.join(["su", f"{uid},3003", "sh", "-c", command]))
 
 
+def check_default_tracking(during):
+    # Simulate overlapping netd defaults on an AVD without moving traffic
+    # to a real second interface. The extra table is verified empty and
+    # RuleProxy must never take ownership of this foreign rule.
+    default = [r for r in during["ip rule show"] if r.startswith("31000:")]
+    assert len(default) == 1 and "lookup wlan0" in default[0], default
+    assert any(r.startswith("12999:") and "0x20000000" in r for r in during["ip rule show"])
+    assert not shell("ip -4 route show table 28883 2>/dev/null || true")
+    assert not any("28883" in r for r in during["ip rule show"])
+
+    def await_supplement(present):
+        end = time.monotonic() + 7
+        while True:
+            rows = shell("ip -4 rule show").splitlines()
+            supplemental = [r for r in rows if r.startswith("31989:")]
+            if bool(supplemental) == present:
+                if present:
+                    assert len(supplemental) == 1
+                    rule = supplemental[0]
+                    assert "iif lo" in rule and "uidrange 0-0" in rule and "lookup wlan0" in rule, rule
+                    assert re.search(r"fwmark 0x0(?:/0xffffffff)?\s", rule), rule
+                return rows
+            if time.monotonic() >= end:
+                raise AssertionError(("root egress", present, rows))
+            time.sleep(.25)
+
+    await_supplement(True)
+    extra = "priority 31000 iif lo fwmark 0x0/0xffff lookup 28883"
+    shell("ip -4 rule add " + extra)
+    try:
+        assert any(r.startswith("31000:") and "28883" in r for r in await_supplement(False))
+    finally:
+        shell("ip -4 rule del " + extra)
+    await_supplement(True)
+    print("PASS TPROXY default route validation, root-only fallback withdrawal and recovery")
+
+
 def check_sparse_scope(mode, during, request):
     # These UIDs deliberately straddle both the app's own UID and holes
     # between two allowed apps. Run the *shipped* route manager, not a mock.
@@ -85,6 +122,7 @@ def check_sparse_scope(mode, during, request):
             uids = {int(m[1]) for r in rules if r.startswith("-A "+chain+" ")
                     if (m := re.search(r"--uid-owner (\d+)", r))}
             assert uids == {0,1051,1052,2000,10324,10328}, (family,uids)
+        check_default_tracking(during)
         # A synthetic in-core host answer proves receipt before private CIDR bypass.
         # An unselected UID querying the same address must never see that answer.
         question = r"\022\064\001\000\000\001\000\000\000\000\000\000\005scope\004test\000\000\001\000\001"

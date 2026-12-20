@@ -29,7 +29,7 @@ internal fun fakeDnsPool(value: Any?): String {
     return listOf(24,16,8,0).joinToString(".") { ((network ushr it) and 255L).toString() } + "/$prefix"
 }
 
-// asteriskd v2.4.3 requires closed schema-v7 objects including disabled fields.
+// asteriskd v2.5.3 requires closed schema-v7 objects including disabled fields.
 internal fun daemonConfig(dir: String, policy: Policy, ports: Ports, dns: Map<*,*>): JSONObject {
     require(policy.mode != Mode.VPN)
     val tproxy = policy.mode == Mode.TPROXY
@@ -54,6 +54,7 @@ internal fun daemonConfig(dir: String, policy: Policy, ports: Ports, dns: Map<*,
         "directCidrPathV4" to JSONObject.NULL,"directCidrPathV6" to JSONObject.NULL)
     val network = mapOf("enableIpv6" to policy.ipv6,"disableSystemIpv6" to false,
         "enableLocalDns" to (tproxy && dns["enable"]!=false),"enableFakeDns" to fake,
+        "enableFakeIcmp" to false,
         "fakeDnsIpv4Pool" to if (fake) fakeDnsPool(dns["fake-ip-range"]) else JSONObject.NULL,
         "ignoredInterfaces" to emptyList<String>(), "virtualInterfaces" to emptyList<String>(),
         "hotspotInterfaces" to policy.sharing,"proxyPrivateCidrs" to emptyList<String>(),

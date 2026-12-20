@@ -114,8 +114,9 @@ public final class Check extends Instrumentation {
         }
     }
 
-    private boolean checkHttp(InetAddress destination) throws Exception {
+    private boolean checkHttp(InetAddress destination, Network binding) throws Exception {
         try (Socket s = new Socket()) {
+            if (binding != null) binding.bindSocket(s);
             s.setSoTimeout(3500);
             s.connect(new java.net.InetSocketAddress(destination, 8080), 2500);
             s.getOutputStream().write(("GET /rpcheck HTTP/1.1\r\nHost: " + name + "\r\nConnection: close\r\n\r\n")
@@ -131,7 +132,7 @@ public final class Check extends Instrumentation {
     // Instrumentation force-stops the UID between probes. Do not issue
     // getaddrinfo during its teardown or while Android blocks that UID.
     // This waits for connectivity, never retries or warms up DNS or HTTP.
-    private void awaitDefaultNetwork(Bundle result) throws Exception {
+    private Network awaitDefaultNetwork(Bundle result) throws Exception {
         ConnectivityManager manager = getTargetContext().getSystemService(ConnectivityManager.class);
         CountDownLatch allowed = new CountDownLatch(1);
         ConnectivityManager.NetworkCallback callback = new ConnectivityManager.NetworkCallback() {
@@ -142,7 +143,10 @@ public final class Check extends Instrumentation {
         manager.registerDefaultNetworkCallback(callback);
         try {
             if (!allowed.await(6, TimeUnit.SECONDS)) throw new IllegalStateException("no usable network");
-            result.putString("network", String.valueOf(manager.getActiveNetwork()));
+            Network network = manager.getActiveNetwork();
+            if (network == null) throw new IllegalStateException("lost default network");
+            result.putString("network", network.toString());
+            return network;
         } finally {
             manager.unregisterNetworkCallback(callback);
         }
@@ -162,19 +166,20 @@ public final class Check extends Instrumentation {
                     for (int i = 0; i < 150 && hits.get() == 0; i++) Thread.sleep(100);
                     Thread.sleep(150);
                 } else {
-                    awaitDefaultNetwork(result);
+                    Network network = awaitDefaultNetwork(result);
+                    Network binding = "bound".equals(operation) ? network : null;
                     String resolved;
                     InetAddress destination = null;
                     try {
-                        destination = InetAddress.getByName(name);
+                        destination = binding == null ? InetAddress.getByName(name) : binding.getByName(name);
                         resolved = ADDRESS.equals(destination.getHostAddress()) ? "fixture" : "other";
                     } catch (java.net.UnknownHostException e) {
                         resolved = "negative";
                         result.putString("reason", String.valueOf(e.getCause()));
                     }
                     result.putString("resolver", resolved);
-                    if ("check".equals(operation) && "fixture".equals(resolved)) {
-                        result.putString("http", checkHttp(destination) ? "fixture" : "failed");
+                    if (("check".equals(operation) || binding != null) && "fixture".equals(resolved)) {
+                        result.putString("http", checkHttp(destination, binding) ? "fixture" : "failed");
                     }
                 }
                 status = Activity.RESULT_OK;
