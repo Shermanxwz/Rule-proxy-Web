@@ -40,19 +40,34 @@ def successful_result():
             "gui_verified": True,
             "ordinary_launcher": {"method": "WTSQueryUserToken+CreateProcessAsUserW", "session_id": 1},
             "actual_os": {"major": 10, "build": 26200, "product_type": 1, "architecture": "AMD64"},
-            "checks": {"install_and_reinstall": True, "uninstall_preserves_user_state_and_shared_driver": True},
+            "checks": {"install_and_reinstall": True, "uninstall_preserves_user_state_and_shared_driver": True,
+                       "proxifyre_2_11_installed": True, "temporary_ipv6_removed": True},
             "source_matches_bundle": {name: True for name in vm.SOURCE_IDENTITIES},
             "package": {"manifest_verified": True, "sha256": "a" * 64},
-            "receiver_phase_evidence": [{"label": "real_edge_visible", "passed": True}],
+            "receiver_phase_evidence": [{"label": "real_edge_visible", "passed": True}] + [
+                {"label": label, "passed": True} for label in sorted(vm.ROUTE_PHASES)],
             "ordinary_suite": {"status": "passed", "is_elevated": False, "panel_is_elevated": False,
                 "interactive_session_id": 1, "visible_gui_local_checks_passed": True,
                 "browser_visible": {"screenshot_png_base64": base64.b64encode(screenshot).decode("ascii"),
                                     "screenshot_sha256": hashlib.sha256(screenshot).hexdigest()},
-                "checks": {name: True for name in vm.VISIBLE_GUI_CHECKS | {
+                "checks": {name: True for name in vm.VISIBLE_GUI_CHECKS | vm.ROUTE_CHECKS | {
                     "suite_ordinary", "panel_ordinary", "installed_package_loaded", "holder_ordinary"}}}}}}
 
 
 class NativeProductEvidenceTests(unittest.TestCase):
+    def test_missing_installed_scope_assertion_or_receiver_never_passes(self):
+        for name in vm.ROUTE_CHECKS:
+            result = successful_result()
+            del result["reports"]["product"]["ordinary_suite"]["checks"][name]
+            with self.assertRaises(RuntimeError):
+                vm.verify_result(result)
+        for label in vm.ROUTE_PHASES:
+            result = successful_result()
+            report = result["reports"]["product"]
+            report["receiver_phase_evidence"] = [r for r in report["receiver_phase_evidence"] if r["label"] != label]
+            with self.assertRaises(RuntimeError):
+                vm.verify_result(result)
+
     def test_native_pass_requires_the_same_positive_interactive_session_at_every_layer(self):
         cases = [("outer", "actor_session_id", value) for value in (None, 0, -1, True, "1", 2)]
         cases += [("launcher", "session_id", value) for value in (None, 0, True, "1", 2)]

@@ -235,6 +235,21 @@ class Fixture:
             if command == 3:
                 self._associate(node, connection)
                 return
+            if host in (self.dns_target_ipv4, self.dns_target_ipv6) and port in self.dns_ports:
+                connection.sendall(b"\x05\x00\x00\x01\x7f\x00\x00\x01\x00\x00")
+                length, = struct.unpack("!H", _exact(connection, 2))
+                if not 17 <= length <= 4096:
+                    return
+                response, qname, query_type, answer_ip = _dns_response(_exact(connection, length), node)
+                if self.nonce not in qname.split("."):
+                    return
+                declined = qname.startswith("decline-")
+                self._record(node, "tcp_dns", host, port, nonce=self.nonce, qname=qname,
+                             query_type=query_type, answer_ip=None if declined else answer_ip,
+                             declined=declined, evidence_role="actor")
+                if not declined:
+                    connection.sendall(struct.pack("!H", len(response)) + response)
+                return
             if host not in (self.target_ipv4, self.target_ipv6, self.target_host) or port != self.http_port:
                 connection.sendall(b"\x05\x02\x00\x01\x7f\x00\x00\x01\x00\x00")
                 return

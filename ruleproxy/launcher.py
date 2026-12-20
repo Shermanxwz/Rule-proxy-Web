@@ -842,11 +842,11 @@ def validate_app(data: dict, *, check_exists: bool = True) -> dict[str, Any]:
     original_data = _original_data_mode(data, restoring_windows_web_app=(
         not check_exists and path.suffix.lower() == '.exe'))
     if check_exists:
-        if os.name == "nt":
-            from .windows_proxy_selection import check_image_path
-            check_image_path(path)
         selected_path = path
         try:
+            if os.name == "nt":
+                from .windows_proxy_selection import check_image_path
+                check_image_path(path, propagate_missing=True)
             path = path.resolve(strict=True)
         except (OSError, RuntimeError) as exc:
             if sys.platform == 'win32' and any(part.casefold() == 'windowsapps' for part in path.parts):

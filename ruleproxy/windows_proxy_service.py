@@ -1629,7 +1629,8 @@ class Broker:
                 or status.get("dns", {}).get("active") is True)
 
     def snapshot(self):
-        engine_state = self.control.status()["state"]
+        engine = self.control.status()
+        engine_state = engine["state"]
         engine_running = engine_state == 4
         lease_alive = (self.panel is not None and self.core is not None
                        and self.panel.alive() and self.core.alive())
@@ -1651,7 +1652,8 @@ class Broker:
         return {"backend": "ProxiFyre", "mode": "application_proxy", "strict_isolation": False,
             "state": state, "running": state == "running",
             "policy_protocol": policy.SCHEMA_VERSION, "sample": self._sample_state(),
-            "engine_running": engine_running, "engine_owned": self.engine_owned, "generation": self.generation,
+            "engine_running": engine_running, "engine_pid": engine.get("pid"),
+            "engine_owned": self.engine_owned, "generation": self.generation,
             "owner_pid": self.panel.pid if self.panel else None, "path_count": len(self.paths),
             "proxy_port": self.port, "limitations": list(policy.LIMITATIONS), "error": error,
             "global_active": global_active, "container_count": len(self.containers),

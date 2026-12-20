@@ -1,0 +1,312 @@
+"""Installed-product tests inside a disposable Windows ordinary-user session.
+
+Only the independent SOCKS receivers supply success markers. Actor binaries
+are copies of the verified embedded runtime, not third-party applications.
+"""
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+from pathlib import Path
+import secrets
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import time
+
+
+def held_socket(port, ready, release, marker):
+    """Keep an attributable TCP connection and an unrelated UDP binding open."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp, socket.create_connection(
+            ("127.0.0.1", port) if port else ("1.1.1.1", 80), timeout=6) as stream:
+        udp.bind(("127.0.0.1", 0))
+        if port:
+            stream.sendall(b"CONNECT 1.1.1.1:80 HTTP/1.1\r\nHost: 1.1.1.1:80\r\n\r\n")
+            header = stream.recv(1024)
+            if b" 200 " not in header:
+                raise RuntimeError("Mihomo CONNECT failed")
+        stream.sendall(b"G")
+        Path(ready).write_text(json.dumps({"pid": os.getpid(), "tcp": stream.getsockname()[1],
+                                           "udp": udp.getsockname()[1]}), encoding="ascii")
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline and not Path(release).exists():
+            time.sleep(.05)
+        if port:
+            stream.sendall(("ET /diagnostics/" + marker + " HTTP/1.1\r\nHost: example.com\r\n\r\n").encode("ascii"))
+            if b" 200 " not in stream.recv(4096):
+                raise RuntimeError("Held route did not reach the fixture")
+
+
+def discover_resolver(candidates):
+    """Require valid UDP and length-prefixed TCP DNS replies from one endpoint."""
+    for address in dict.fromkeys([*candidates, "1.1.1.1", "8.8.8.8"]):
+        try:
+            for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
+                identifier = secrets.token_bytes(2)
+                question = identifier + b"\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07example\x03com\x00\x00\x01\x00\x01"
+                with socket.socket(socket.AF_INET, kind) as stream:
+                    stream.settimeout(3)
+                    stream.connect((address, 53))
+                    if kind == socket.SOCK_STREAM:
+                        stream.sendall(struct.pack("!H", len(question)) + question)
+                        data = b""
+                        while len(data) < 14:
+                            chunk = stream.recv(1024)
+                            if not chunk:
+                                break
+                            data += chunk
+                        data = data[2:]
+                    else:
+                        stream.send(question)
+                        data = stream.recv(8192)
+                    if len(data) < 12 or data[:2] != identifier or not data[2] & 128:
+                        raise ValueError("Unverified direct DNS reply")
+            return address
+        except (OSError, ValueError):
+            continue
+    raise RuntimeError("No working IPv4 UDP+TCP DNS resolver for the Direct control")
+
+
+def qualify(lab, spec, result, api, phase, check, wait_for, write, url):
+    root = lab / "actors/ScopeFixtures"
+    runtime = lab / "runtime"
+    file = Path(spec["engine"]) / "app-config.json"
+    evidence = result["route_evidence"] = {"reloads": 0, "scope_changes": [], "families": [],
+                                            "synthetic_applications": True}
+
+    def config():
+        return json.loads(file.read_text(encoding="utf-8-sig"))
+
+    def status():
+        return api()["protection"]["status"]
+
+    def diagnostic(action="inspect", **fields):
+        return api("/api/windows/diagnostics", {"action": action, **fields})
+
+    def reload(name, path, body, *, changed=True):
+        before = status()
+        state = api(path, body)
+        after = status()
+        moved = (after["generation"] == before["generation"] + 1 and
+                 before["engine_pid"] != after["engine_pid"] and after["engine_pid"] > 0)
+        stable = (after["generation"] == before["generation"] and after["engine_pid"] == before["engine_pid"])
+        check(name, (moved if changed else stable) and after["running"] and config()["logLevel"] == "Info")
+        evidence["reloads"] += int(moved)
+        return state
+
+    def network(name, *, excludes=(), ipv6="ipv4", dns=None, changed=True):
+        value = {"excludes": list(excludes), "ipv6": ipv6, "dns": dns or {"mode": "Direct"}}
+        state = reload(name, "/api/windows/network", value, changed=changed)
+        evidence["families"].append(config()["proxies"][0]["supportedAddressFamilies"])
+        return state
+
+    def scope(ident, value):
+        reload("scope_" + value + "_reload", "/api/apps/" + ident + "/scope", {"scope": value})
+        evidence["scope_changes"].append(value)
+
+    def add(image, args=()):
+        reply = api("/api/apps", {"label": image.stem, "path": str(image),
+                                  "adapter": "environment", "args": list(args)})
+        return next(item for item in reply["apps"] if Path(item["path"]) == image.resolve())
+
+    def remove(ident):
+        api("/api/apps/" + ident, method="DELETE")
+
+    def copy_image(folder, name):
+        shutil.copytree(runtime, folder)
+        path = folder / name
+        shutil.copyfile(folder / "python.exe", path)
+        return path
+
+    def held(image, state, *, parent=None):
+        marker = secrets.token_hex(8)
+        ready, release = root / (marker + ".ready"), root / (marker + ".release")
+        port = spec["proxy_port"] if state == "proxied" else 0
+        command = [str(image), "-I", "-S", str(Path(__file__)), "--hold", str(port),
+                   str(ready), str(release), spec["nonce"] + "/" + marker]
+        if parent:
+            command = [str(parent), "-I", "-S", "-c",
+                       "import subprocess,sys,time;time.sleep(.35);sys.exit(subprocess.call(sys.argv[1:]))", *command]
+        process = subprocess.Popen(command)
+        try:
+            ports = wait_for(lambda: json.loads(ready.read_text("ascii")), timeout=8)
+            def observed():
+                report = diagnostic()
+                rows = [row for row in report["rows"] if row.get("pid") == ports["pid"]]
+                evidence["held_" + state] = [{k: row.get(k) for k in ("protocol", "state", "depth")}
+                                             for row in rows[:4]]
+                return (report["controller_available"] and
+                        any(row["state"] == state and row["port"] == ports["tcp"] and
+                            row["protocol"] == "TCP" and row["depth"] == int(bool(parent)) for row in rows) and
+                        any(row["state"] == "unknown" and row["port"] == ports["udp"] and
+                            row["protocol"] == "UDP" for row in rows))
+            check("live_" + state + "_and_unattributed_udp", wait_for(observed, timeout=4))
+        finally:
+            release.touch()
+            process.wait(timeout=15)
+        check("held_" + state + "_actor", process.returncode == 0)
+        if port:
+            result["phases"].append({"label": "live_mihomo_confirmed", "token": marker,
+                                     "expected_node": "B", "actor": {"rows": [{"token": marker}]}})
+
+    initial = api()
+    check("v2_service_direct_defaults", status()["policy_protocol"] == 2 and not initial["windows_app_guard"]
+          and initial["windows_network"] == {"dns": {"mode": "Direct"}, "excludes": [], "ipv6": "auto"}
+          and config()["dns"] == {"mode": "Direct"} and config()["logLevel"] == "Info")
+    check("auto_fails_closed_for_fixture", initial["ipv6_available"] is False and all(
+          item["supportedAddressFamilies"] == ["IPv4"] for item in config()["proxies"]))
+    with contextlib.ExitStack() as stack:
+        root.mkdir()
+        stack.callback(shutil.rmtree, root, ignore_errors=True)
+        main = copy_image(root / "Orbit", "Orbit.exe")
+        inner = copy_image(root / "Orbit/app-1.0", "assistant.exe")
+        external = copy_image(root / "Separate", "RdpSync.exe")
+        parent = add(main)
+        check("unknown_program_defaults_exact", parent["effective_scope"] == "exact")
+        phase("only_main_direct_helper", inner, None)
+        phase("only_main_proxy", main, "B")
+        scope(parent["id"], "directory")
+        phase("recursive_folder_helper", inner, "B")
+        newer = copy_image(root / "Orbit/app-2.0/nested", "assistant.exe")
+        phase("recursive_folder_after_update", newer, "B")
+        phase("outside_folder_direct", external, None)
+        scope(parent["id"], "children")
+        phase("children_not_entire_folder", inner, None)
+        phase("etw_external_child", external, "B", parent=main)
+        phase("etw_grandchild", external, "B", parent=[main, inner])
+        probe = diagnostic()
+        evidence["etw"] = probe.get("etw")
+        check("etw_tracking_running", probe["etw"]["state"] == "running" and
+              not probe["etw"]["events_lost"] and not probe["etw"]["buffers_lost"])
+        network("exclusion_alone_restarter", excludes=["RdpSync"])
+        check("default_and_user_excludes", {r"**\RdpSync.exe", r"**\mihomo.exe", r"**\ProxiFyre.exe"}.issubset(
+              config()["excludes"]))
+        phase("excluded_etw_child_direct", external, None, parent=main)
+        phase("excluded_ancestor_breaks_chain", inner, None, parent=[main, external])
+        network("same_policy_no_restart", excludes=["RDPSYNC.exe"], changed=False)
+        rejected = api("/api/windows/network", {"excludes": ["pwsh.exe"], "ipv6": "ipv4",
+                                               "dns": {"mode": "Direct"}}, expected=400)
+        check("shell_exclusion_refused", "shell" in rejected["error"])
+        stable = status()
+        held(external, "direct", parent=main)
+        held(main, "proxied")
+        for _ in range(3):
+            check("inspect_does_not_restart", diagnostic()["sample"]["log_level"] == "Info" and
+                  status()["engine_pid"] == stable["engine_pid"] and status()["generation"] == stable["generation"])
+        network("remove_exclusion_reload")
+        phase("etw_restored_child", external, "B", parent=main)
+
+        # Change one field each time, verifying SCM process identity as well
+        # as the policy file and the independently received connection token.
+        resolver = discover_resolver(spec["resolvers"])
+        phase("selected_direct_tcp_53", main, None, "tcp_dns", target=resolver)
+        phase("selected_direct_udp_53", main, None, "udp", target=resolver, udp_port=53, connected=True)
+        phase("node_b_before_dns_override", main, "B")
+        network("dns_only_reload", dns={"mode": "Proxy", "serverOverride": "1.1.1.1:39017"})
+        try:
+            policy = config()
+            check("global_dns_bound_to_enabled_rule", policy["dns"]["proxyId"] == policy["proxies"][0]["id"])
+            phase("unselected_proxy_tcp_53", external, "B", "tcp_dns", target=resolver, dns_override=True)
+            phase("unselected_proxy_udp_53", external, "B", "udp", target=resolver, dns_override=True,
+                  udp_port=53, connected=True)
+            phase("system_dns_client", external, "B", "system_dns", dns_override=True)
+            phase("dns_does_not_fallback", external, "B", "tcp_dns", target=resolver, dns_override=True,
+                  decline=True, count=1)
+        finally:
+            network("dns_direct_restored")
+        phase("direct_tcp_53_after_dns_error", main, None, "tcp_dns", target=resolver)
+        result["system_dns_leak_prevention_tested"] = True
+
+        check("ndis_ipv6_documentation_prefix", spec["ipv6_ready"] is True)
+        network("family_only_allow_both", ipv6="dual")
+        phase("selected_ipv6_to_ipv4_socks", main, "B", family="ipv6")
+        network("family_only_block_v6")
+        phase("selected_ipv6_block", main, None, family="ipv6", blocked=True, count=1)
+        check("ipv6_block_confirmed_in_log", wait_for(lambda: diagnostic()["counts"]["blocked"] > 0, timeout=6))
+        phase("selected_ipv4_fallback", main, "B")
+        network("family_restore_dual", ipv6="dual")
+        phase("ipv6_recovered", main, "B", family="ipv6")
+        network("family_restore_auto", ipv6="auto")
+
+        # Use real executable processes and standard per-user layouts. No
+        # vendor signing, commercial account, or specific application build
+        # is needed for the compatibility contract.
+        from ruleproxy.windows_gemini import is_gemini
+        from ruleproxy.windows_antigravity import is_antigravity
+        local = Path(os.environ["LOCALAPPDATA"]).resolve()
+        google = local / "Google/Gemini"
+        agy = local / "Programs/antigravity"
+        for folder in (google, agy):
+            if folder.exists():
+                raise RuntimeError("Only fresh disposable user profiles are allowed")
+            stack.callback(shutil.rmtree, folder, ignore_errors=True)
+        old = copy_image(google / "app-1.17.0", "Gemini.exe")
+        (old.parent / "resources").mkdir()
+        (old.parent / "resources/app.asar").write_bytes(b"synthetic first version")
+        check("gemini_layout_recognized", is_gemini(old))
+        holder = root / "launch.json"
+        args = [str(lab / "acceptance.py"), "--hold", str(holder), "--child"]
+
+        def launch(app, name):
+            holder.unlink(missing_ok=True)
+            response = api("/api/apps/" + app["id"] + "/launch", {})
+            record = wait_for(lambda: json.loads(holder.read_text("ascii")), timeout=10)
+            check(name, response["pid"] == record["pid"] and record["is_elevated"] is False)
+            api("/api/apps/" + app["id"] + "/stop", {})
+
+        app = add(old, args)
+        check("gemini_smart_children_before_directory",
+              app["effective_scope"] == "children" and config()["proxies"][0]["includeChildren"]
+              and any(p.endswith("\\**") for p in config()["proxies"][-1]["appNames"]))
+        launch(app, "gemini_non_pinned_asar_launch")
+        phase("gemini_original_child", external, "B", parent=old)
+        new = copy_image(google / "app-99.2.0", "Gemini.exe")
+        (new.parent / "resources").mkdir()
+        (new.parent / "resources/app.asar").write_bytes(b"synthetic new content")
+        helper = copy_image(new.parent / "resources/nested", "renderer.exe")
+        shutil.rmtree(old.parent)
+        generation = status()["generation"]
+        phase("gemini_updated_child_before_reapply", external, "B", parent=new)
+        phase("gemini_updated_helper_before_reapply", helper, "B")
+        launch(app, "gemini_updated_asar_launch")
+        check("same_version_pattern_rebind_no_restart",
+              status()["generation"] == generation and any(
+                  record["id"] == app["id"] and Path(record["path"]) == new for record in api()["apps"]))
+        remove(app["id"])
+        entry = copy_image(agy, "Antigravity.exe")
+        other = copy_image(agy / "resources/app-3", "new_server.exe")
+        check("agy_layout_recognized", is_antigravity(entry) and not (agy / "resources/bin/language_server.exe").exists())
+        app = add(entry, args)
+        launch(app, "agy_without_fixed_server_launch")
+        phase("agy_moved_server", other, "B")
+        phase("agy_external_descendant", external, "B", parent=entry)
+        remove(app["id"])
+
+        # The service timeout must restore Info without an open browser.
+        stable = status()
+        refused = api("/api/windows/diagnostics", {"action": "start", "confirmed": False}, expected=400)
+        check("deep_consent_required", bool(refused["error"]) and stable["engine_pid"] == status()["engine_pid"])
+        sample = diagnostic("start", confirmed=True)
+        check("deep_debug_on_demand", sample["sample"]["active"] and config()["logLevel"] == "Debug"
+              and status()["engine_pid"] != stable["engine_pid"])
+        phase("deep_capture_selected", main, "B")
+        sampled = diagnostic("cancel")
+        evidence["decisions"] = len(sampled["decisions"])
+        check("deep_connection_snapshot", any(row.get("network") == "tcp" and row.get("remote") == "1.1.1.1"
+              and row.get("remote_port") == 80 for row in sampled["decisions"]))
+        check("deep_cancel_restores_info", config()["logLevel"] == "Info"
+              and sampled["sample"]["state"] == "cancelled" and not sampled["sample"]["active"])
+        sample = diagnostic("start", confirmed=True)
+        check("second_sample_started", sample["sample"]["active"] and config()["logLevel"] == "Debug")
+        wait_for(lambda: config()["logLevel"] == "Info", timeout=35)
+        check("deep_automatic_info_restore", wait_for(lambda: diagnostic()["sample"]["state"] == "completed"))
+        phase("etw_after_info_restore", external, "B", parent=main)
+        remove(parent["id"])
+        check("scenario_cleanup", len(api()["apps"]) == 1 and config()["logLevel"] == "Info")
+
+
+if __name__ == "__main__" and sys.argv[1] == "--hold":
+    held_socket(int(sys.argv[2]), *sys.argv[3:])

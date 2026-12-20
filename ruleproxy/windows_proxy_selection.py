@@ -22,7 +22,7 @@ def _plain(path: Path, *, directory: bool) -> None:
         raise ValueError("自动更新路径包含链接或重解析点，请重新选择实际安装目录内的程序。")
 
 
-def check_image_path(path: Path) -> None:
+def check_image_path(path: Path, *, propagate_missing=False) -> None:
     # Check before Path.resolve can hide a junction in an application selection.
     if not path.is_absolute():
         raise ValueError("请选择本地绝对程序路径。")
@@ -31,6 +31,8 @@ def check_image_path(path: Path) -> None:
             _plain(parent, directory=True)
         _plain(path, directory=False)
     except OSError as exc:
+        if propagate_missing:
+            raise
         raise ValueError("找不到这个程序。") from exc
 
 
