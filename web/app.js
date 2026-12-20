@@ -121,6 +121,7 @@
   function setBusy(value) {
     busy = value;
     renderControls();
+    if (routePanel && !stopped) diagnosticControls(state?.protection?.status?.sample);
   }
 
   function renderControls() {
@@ -967,7 +968,7 @@
     ui.advancedNetwork.hidden = !isWindows() || isGlobal();
     ui.advancedNetworkSummary.textContent = guardSummary(state);
     if (isWindows() && !isGlobal() && state.windows_network) renderNetwork(state);
-    const systemOption = ui.captureMode?.querySelector('option[value="global"]');
+    const systemOption = ui.captureMode?.querySelector?.('option[value="global"]');
     if (systemOption) systemOption.textContent = isWindows() ? '全局系统代理（WinINet）' : '全局（系统代理）';
     ui.coreSettings.hidden = isWindows();
     ui.relatedField.hidden = !isWindows();
@@ -1297,7 +1298,7 @@
     if (!state.running || !state.apps.some(app => app.enabled)) return;
     const body = { action };
     if (action === 'start') {
-      if (!window.confirm('开启 20 秒深度采样？开始与结束会短暂重启 ProxiFyre 服务，可能影响现有连接及已退出父进程的在跑子进程继承链。结束或取消后自动恢复 Info。')) return;
+      if (!window.confirm('开启 20 秒深度采样？开始与结束会短暂重启 ProxiFyre 服务，可能影响现有连接及已退出父进程的在跑子进程继承链。临时抓包可能包含全机报文内容。结束或取消后清除本次临时文件并自动恢复 Info。')) return;
       body.confirmed = true;
     }
     let sample = state.protection?.status?.sample;

@@ -379,7 +379,7 @@
             <button type="button" class="button button-secondary" id="start-sample">深度采样 20 秒</button>
             <button type="button" class="button button-danger-subtle" id="cancel-sample" hidden>结束采样并恢复</button>
           </div>
-          <p class="route-caution">深度采样开始与结束会短暂重启 ProxiFyre 服务，可能影响现有连接及已退出父进程的在跑子进程继承链。临时 Debug 日志可能包含地址，只保存在本机。</p>
+          <p class="route-caution">深度采样开始与结束会短暂重启 ProxiFyre 服务，可能影响现有连接及已退出父进程的在跑子进程继承链。临时 Debug 日志和抓包可能包含全机地址与报文内容。仅系统和管理员可读，结束时清除本次临时文件。</p>
           <p id="diagnostic-summary" role="status">请先启动核心，并启用至少一个应用。</p>
           <ul id="diagnostic-warnings"></ul>
           <div id="diagnostic-rows"></div>

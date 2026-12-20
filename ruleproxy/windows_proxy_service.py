@@ -279,7 +279,7 @@ def load_deployment(root: Path, *, secure=True) -> dict:
     required = {"python/python.exe", "ruleproxy/windows_proxy_service.py", "ruleproxy/windows_proxy_policy.py",
                 "ruleproxy/windows_proxy_pins.py", "ruleproxy/windows_proxy_client.py",
                 "ruleproxy/windows_proxy_runtime.py", "ruleproxy/windows_proxy_selection.py",
-                "ruleproxy/windows_proxy_diagnostics.py"}
+                "ruleproxy/windows_proxy_diagnostics.py", "ruleproxy/windows_proxy_sample.py"}
     if "global_backend_version" in value:
         expected_state = Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "RuleProxy-Web/global"
         if (type(value["global_backend_version"]) is not int or value["global_backend_version"] != 1
@@ -1176,7 +1176,7 @@ class Broker:
         self.compiled = None
         self.started = 0
         self.log_cursor = None
-        self.sample_base = self.last_sample = None
+        self.sample_base = self.last_sample = self.sample_files = None
         self.sample_until = 0
         self.sample_result = "idle"
         self.port = None
@@ -1500,22 +1500,36 @@ class Broker:
     @property
     def _sample_marker(self):
         root = Path(self.metadata.get("global_state_dir", self.metadata["root"]))
-        return root / "route-sample.sha256"
+        return root / "route-sample.json"
+
+    def _cleanup_sample_files(self):
+        from ruleproxy.windows_proxy_sample import SampleFiles
+        data = _config_bytes(self._sample_marker)
+        if data is not None:
+            SampleFiles(self._config.parent, json.loads(data)).cleanup()
+            self._sample_marker.unlink()
+        self.sample_files = None
 
     def recover_sample(self):
-        """Stop only an interrupted Debug session with our exact protected receipt."""
+        """Only restore a Debug epoch with a matching service-owned receipt."""
+        from ruleproxy.windows_proxy_sample import SampleFiles
         marker = _config_bytes(self._sample_marker)
         if marker is None:
             return
+        receipt = SampleFiles(self._config.parent, json.loads(marker)).receipt
         data = _config_bytes(self._config)
-        if data and marker == hashlib.sha256(data).hexdigest().encode("ascii"):
+        digest = hashlib.sha256(data or b"").hexdigest()
+        if digest not in (receipt["debug"], receipt["info"]):
+            raise ProxyError("sample_conflict", "检测到外部配置变化，拒绝改写或删除采样文件。")
+        if digest == receipt["debug"]:
             value = json.loads(data)
-            if value.get("logLevel") != "Debug":
+            info = _encode_config({**value, "logLevel": "Info"})
+            if value.get("logLevel") != "Debug" or hashlib.sha256(info).hexdigest() != receipt["info"]:
                 raise ProxyError("invalid_deployment", "深度采样恢复记录无效，请修复安装。")
             if self.control.set_running(False).get("state") != 1:
                 raise ProxyError("cleanup_incomplete", "无法停止中断的深度采样。")
-            _write_config(self._config, _encode_config({**value, "logLevel": "Info"}))
-        self._sample_marker.unlink(missing_ok=True)
+            _write_config(self._config, info)
+        self._cleanup_sample_files()
 
     def _start_engine(self):
         from ruleproxy.windows_proxy_diagnostics import log_cursor
@@ -1554,6 +1568,7 @@ class Broker:
 
     def _begin_sample(self):
         from ruleproxy.windows_proxy_diagnostics import SAMPLE_SECONDS
+        from ruleproxy.windows_proxy_sample import SampleFiles
         if self.sample_base is not None:
             raise ProxyError("sample_active", "深度采样进行中，不会重复重启服务。")
         if (not self.compiled or not self.engine_owned or self.control.status()["state"] != 4
@@ -1563,11 +1578,16 @@ class Broker:
         self.control.verify(self.metadata)
         debug = {**self.compiled, "logLevel": "Debug"}
         data = _encode_config(debug)
-        _write_config(self._sample_marker, hashlib.sha256(data).hexdigest().encode("ascii"))
+        if _config_bytes(self._sample_marker) is not None:
+            raise ProxyError("sample_conflict", "上一次采样仍在恢复中。")
+        if self.metadata.get("global_state_dir"):
+            protected_path(self._sample_marker.parent, private=True)
         self.sample_base, self.last_sample = self.compiled, None
         self.sample_result = "starting"
         try:
             self._stop_owned_engine()
+            self.sample_files = SampleFiles.reserve(self._config.parent, data, _encode_config(self.sample_base),
+                                                    lambda data: _write_config(self._sample_marker, data))
             _write_config(self._config, data)
             self.compiled = debug
             self._start_engine()
@@ -1592,7 +1612,7 @@ class Broker:
             self._stop_owned_engine()
             _write_config(self._config, _encode_config(self.sample_base))
             self.compiled = self.sample_base
-            self._sample_marker.unlink(missing_ok=True)
+            self._cleanup_sample_files()
             self.sample_base = None
             if restart and self.panel and self.panel.alive() and self.core and self.core.alive():
                 self.control.verify(self.metadata)
@@ -1701,7 +1721,8 @@ class Broker:
     def check_lease(self, *, refresh_ipc: bool = True):
         with self.lock:
             if self.sample_base is not None and (
-                    time.monotonic() >= self.sample_until or not self.panel or not self.panel.alive()
+                    time.monotonic() >= self.sample_until or (self.sample_files and self.sample_files.full())
+                    or not self.panel or not self.panel.alive()
                     or not self.core or not self.core.alive()):
                 try:
                     self._finish_sample("completed")

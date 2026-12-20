@@ -912,7 +912,8 @@ def ordinary_suite(spec_path, result_path):
         phase("reenabled_path_proxy", node="B")
         phase("reenabled_helper_proxy", exe="helper", node="B")
         scenarios = module(LAB / "scenarios.py", "route_scenarios")
-        scenarios.qualify(LAB, spec, result, api, phase, check, wait_for, write, url)
+        edge = module(LAB / "edge.py", "edge_dashboard")
+        scenarios.qualify(LAB, spec, result, api, phase, check, wait_for, edge, url)
         holder = launch_holder(selected_id)
         api("/api/stop", {})
         check("stop_closes_owned_job", wait_for(lambda: not alive(holder["pid"]) and not alive(holder["child_pid"])))
@@ -1006,14 +1007,14 @@ def product_digest(report):
     rows = last.get("actor", {}).get("rows", [])
     output = {"status": report["status"], "build": report.get("actual_os", {}).get("build"),
               "verified_files": report.get("package", {}).get("files_verified"),
-              "checks": len(checks), "passed": sum(v is True for v in checks.values()),
+              "lifecycle": report["checks"], "checks": len(checks), "passed": sum(v is True for v in checks.values()),
               "failed": [k for k, v in checks.items() if not v],
               "phases": len(phases), "receiver_verified": sum(
                   row["passed"] for row in report.get("receiver_phase_evidence", [])),
               "last_phase": last.get("label"), "last_checks": list(checks)[-4:],
               "ipv6_fixture": report.get("network_fixture"), "route_evidence": suite.get("route_evidence")}
     if report["status"] == "failed_or_incomplete":
-        output.update(error=report.get("error", "")[:220],
+        output.update(error=report.get("error", "")[:220], residue=report.get("engine_residue"),
                       cause=suite.get("error", "")[:380] if "token" not in suite.get("error", "") else "actor error",
                       frames=re.findall(r'line (\d+), in (\w+)', suite.get("traceback", "") + report.get("traceback", ""))[-8:],
                       last_attempts=[{k: row.get(k) for k in ("node", "connected", "response_received", "error")}
@@ -1061,7 +1062,7 @@ def controller(package_dir, output):
         source_root = Path(__file__).resolve().parent.parent
         compared = ["manager.py", "server.py", "launcher.py", "windows_proxy_service.py", "windows_proxy_policy.py",
                     "windows_proxy_client.py", "windows_proxy_runtime.py", "windows_proxy_pins.py",
-                    "windows_proxy_selection.py", "windows_proxy_diagnostics.py",
+                    "windows_proxy_selection.py", "windows_proxy_diagnostics.py", "windows_proxy_sample.py",
                     "windows_app_process.py", "windows_core_process.py", "windows_appcontainer.py"]
         report["source_matches_bundle"] = {name: digest(source_root / "ruleproxy" / name) == digest(bundle / "ruleproxy" / name)
                                              for name in compared}
@@ -1103,6 +1104,7 @@ def controller(package_dir, output):
         report['fixture_runtime_source_files'] = fixture_runtime_manifest(LAB / 'runtime', bundle / 'python')
         shutil.copyfile(__file__, LAB / "acceptance.py")
         shutil.copyfile(Path(__file__).with_name("windows_proxifyre_scenarios.py"), LAB / "scenarios.py")
+        shutil.copyfile(Path(__file__).with_name("windows_proxifyre_edge.py"), LAB / "edge.py")
         shutil.copyfile(Path(__file__).with_name("windows_proxy_compare.py"), LAB / "actor.py")
         fixture_module = module(Path(__file__).with_name("windows_proxy_compare_fixture.py"), "product_fixture")
         fixture = fixture_module.Fixture(INSTALLED / "bin/windows-amd64/mihomo.exe", output / "fixture",
@@ -1226,6 +1228,8 @@ def controller(package_dir, output):
             report["gui_verified"] = True
         report["uninstall"] = execute_script(INSTALLED / "scripts/windows-uninstall.ps1", owner)
         if report["uninstall"]["returncode"]:
+            # This disposable folder is fixed and protected. List names only.
+            report["engine_residue"] = [p.name for p in Path(deployment["proxifyre_root"]).glob("*")][:30]
             raise RuntimeError("Product uninstall failed or requested an unverified reboot")
         for name, expected in report["ordinary_suite"]["user_state_hashes"].items():
             if digest(LAB / "actors/user-state" / name) != expected:
@@ -1250,6 +1254,9 @@ def controller(package_dir, output):
         if report["post_reinstall_uninstall"]["returncode"] or INSTALLED.exists():
             raise RuntimeError("Repeated uninstall after fresh reinstall failed")
         report["checks"]["uninstall_then_fresh_reinstall"] = True
+        if report["actual_os"]["product_type"] != 1:
+            upgrade = module(Path(__file__).with_name("windows_proxifyre_upgrade.py"), "upgrade")
+            upgrade.check_upgrade(sys.modules[__name__], bundle, spec, username, password, owner, report)
         client_windows = (report["actual_os"]["product_type"] == 1
                           and report["actual_os"]["build"] >= 22000
                           and report["actual_os"]["architecture"] == "AMD64")

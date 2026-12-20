@@ -62,6 +62,13 @@ class BrokerTests(unittest.TestCase):
         self.patch = mock.patch.object(service, "verify_selected_paths")
         self.patch.start()
         self.addCleanup(self.patch.stop)
+        for target, replacement in (("_private_file", lambda path: path.open("xb").close()),
+                                    ("_trusted", lambda *_args, **_kwargs: None)):
+            # Unit tests run as an ordinary account. The real LocalSystem
+            # DACL is verified by the installed-product workflow.
+            patcher = mock.patch("ruleproxy.windows_proxy_sample." + target, replacement)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def request(self, operation="apply", **fields):
         value = {"op": operation, "client_pid": 101}
@@ -198,12 +205,49 @@ class BrokerTests(unittest.TestCase):
         self.assertEqual(json.loads(restarted._config.read_bytes())["logLevel"], "Info")
         self.assertEqual(self.control.state, 1)
         self.assertFalse(restarted._sample_marker.exists())
-        restarted._sample_marker.write_bytes(b"x" * 64)
+        self.control.state = 4
+        self.handle("sample_start", confirmed=True)
         restarted._config.write_bytes(b"external")
         self.control.state = 4
-        restarted.recover_sample()
+        with self.assertRaisesRegex(policy.ProxyError, "外部配置"):
+            restarted.recover_sample()
         self.assertEqual(restarted._config.read_bytes(), b"external")
         self.assertEqual(self.control.state, 4)
+
+    def test_sample_preserves_info_log_and_never_overwrites_external_capture(self):
+        self.handle()
+        logs = self.engine / "logs"
+        logs.mkdir()
+        original = logs / "logfile.txt"
+        original.write_bytes(b"previous Info")
+        pcap = self.engine / "proxifyre_log.pcap"
+        pcap.write_bytes(b"unrelated")
+        with self.assertRaisesRegex(policy.ProxyError, "已有抓包"):
+            self.handle("sample_start", confirmed=True)
+        self.assertEqual(pcap.read_bytes(), b"unrelated")
+        self.assertEqual(original.read_bytes(), b"previous Info")
+        self.assertEqual(self.control.state, 4)
+        pcap.unlink()
+        self.handle("sample_start", confirmed=True)
+        pcap.write_bytes(b"sample packets")
+        original.write_bytes(b"sample log")
+        self.handle("sample_cancel")
+        self.assertEqual(original.read_bytes(), b"previous Info")
+        self.assertFalse(pcap.exists())
+        self.assertFalse(self.broker._sample_marker.exists())
+
+    def test_sample_file_substitution_is_preserved_for_recovery(self):
+        self.handle()
+        self.handle("sample_start", confirmed=True)
+        pcap = self.engine / "proxifyre_log.pcap"
+        pcap.rename(self.engine / "original")
+        pcap.write_bytes(b"external")
+        with self.assertRaises(policy.ProxyError):
+            self.handle("sample_cancel")
+        self.assertTrue(self.broker._sample_marker.exists())
+        self.assertEqual(pcap.read_bytes(), b"external")
+        self.assertEqual(self.control.state, 1)
+        self.assertEqual(json.loads(self.broker._config.read_bytes())["logLevel"], "Info")
 
     def test_identity_and_generation_rejected_before_mutation(self):
         for pid, sid, fields in ((999, self.sid, {}), (101, "S-1-5-21-1-2-3-1001", {}),

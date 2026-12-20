@@ -1,0 +1,153 @@
+"""Upgrade the published v0.5.6 package in a disposable hosted Server VM."""
+from __future__ import annotations
+
+from hashlib import sha256
+import io
+import json
+from pathlib import PurePosixPath
+import stat
+import subprocess
+import sys
+import time
+import urllib.request
+import zipfile
+
+
+RELEASE_NAME = "RuleProxy-Web-0.5.6-windows-x64-online-setup.zip"
+RELEASE_URL = "https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.6/" + RELEASE_NAME
+RELEASE_SHA256 = "5d3430c09eb2d0d0a47636a7d605967752575be528da87b97edf240decfa906a"
+
+
+def extract_release(data, dest):
+    if len(data) != 461680 or sha256(data).hexdigest() != RELEASE_SHA256:
+        raise ValueError("Unexpected Windows v0.5.6 setup digest")
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        seen, total = set(), 0
+        for item in archive.infolist():
+            name = PurePosixPath(item.filename)
+            total += item.file_size
+            if (name.is_absolute() or '..' in name.parts or ':' in item.filename or '\\' in item.filename
+                    or item.filename != item.orig_filename or stat.S_ISLNK(item.external_attr >> 16)
+                    or item.filename.casefold() in seen or total > 16 * 1024**2):
+                raise ValueError("Unsafe v0.5.6 setup artifact")
+            seen.add(item.filename.casefold())
+        archive.extractall(dest)
+    scripts = list(dest.glob("*/.github/build_windows_package.py"))
+    if len(scripts) != 1:
+        raise ValueError("Unexpected v0.5.6 online installation layout")
+    return scripts[0]
+
+
+def stage_release(lab, bundle):
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(RELEASE_URL, timeout=35) as response:
+                data = response.read(461681)
+            break
+        except OSError:
+            if attempt == 2:
+                raise
+            time.sleep(2)
+    builder = extract_release(data, lab / "legacy-source")
+    old = lab / "legacy-stage"
+    cache = lab / "legacy-assets"
+    cache.mkdir()
+    # The v0.5.6 builder independently checks every reused asset against
+    # that release's pins. The old engine and bundle come from its own URLs.
+    for path in (bundle / "installers").iterdir():
+        if path.name in {"VC_redist.x64.exe", "Windows.Packet.Filter.3.6.2.1.x64.msi"}:
+            (cache / path.name).write_bytes(path.read_bytes())
+    build = subprocess.run([sys.executable, "-I", "-S", "-B", str(builder), str(old),
+                            "--stage-only", "--asset-cache", str(cache)], capture_output=True, timeout=420)
+    if build.returncode:
+        cause = build.stderr.decode("utf-8", "replace").splitlines()[-1:]
+        raise RuntimeError("v0.5.6 stage failed: " + str(cause)[:190])
+    return old
+
+
+def check_upgrade(harness, bundle, spec, username, password, owner, report):
+    lab, installed = harness.LAB, harness.INSTALLED
+    state_dir = lab / "actors/legacy-state"
+    # Use a separate state directory and the same ordinary installation owner.
+    def panel(previous=None):
+        process = harness.launch_user([installed / "python/python.exe", "-I", "-S", "-m", "ruleproxy",
+            "--no-browser", "--state-dir", str(state_dir), "--port", "29879", "--proxy-port", "21809",
+            "--controller-port", "30097"], username, password, owner)
+        url = "http://127.0.0.1:29879"
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        headers = {"Origin": url, "Content-Type": "application/json"}
+        def api(path="/api/state", data=None):
+            request = urllib.request.Request(url + path, headers=headers,
+                                             data=None if data is None else json.dumps(data).encode())
+            with opener.open(request, timeout=60) as response:
+                return json.loads(response.read(2 * 1024**2))
+        try:
+            state = harness.wait_for(api, timeout=45)
+            if harness.process_elevated(process.pid) or not state["protection"]["supported"]:
+                raise RuntimeError("Unable to verify the ordinary installed panel")
+            headers["X-RuleProxy-Token"] = state["token"]
+            if previous is None:
+                api("/api/import", {"yaml": spec["yaml"]})
+                api("/api/apps", {"path": str(lab / "runtime/selected.exe"), "label": "Saved",
+                                  "adapter": "environment", "related_paths": [str(lab / "runtime/helper.exe")]})
+                state = api("/api/node", {"name": "B"})
+            if (state["selected_node"] != "B" or len(state["apps"]) != 1
+                    or state["apps"][0]["related_paths"] != [str(lab / "runtime/helper.exe")]):
+                raise RuntimeError("Legacy settings and node choice did not survive")
+            ident = state["apps"][0]["id"]
+            running = api("/api/start", {})
+            status = running["protection"]["status"]
+            if not running["running"] or not status["engine_running"] or status["path_count"] != 2:
+                raise RuntimeError("Legacy selection did not start the installed engine")
+            if previous is None:
+                if "policy_protocol" in status or "windows_network" in running:
+                    raise RuntimeError("v0.5.6 control fixture unexpectedly uses the new protocol")
+            elif (ident != previous or status["policy_protocol"] != 2 or running["windows_app_guard"]
+                    or running["windows_network"] != {"dns": {"mode": "Direct"}, "ipv6": "auto", "excludes": []}):
+                raise RuntimeError("The upgraded controller changed an application or network default")
+            api("/api/stop", {})
+            api("/api/quit", {})
+            if process.wait(timeout=30):
+                raise RuntimeError("Upgrade panel did not exit cleanly")
+            return ident
+        finally:
+            process.terminate()
+            process.close()
+
+    def install(source, step):
+        receipt = harness.execute_script(source / "scripts/windows-setup.ps1", owner, source)
+        report["upgrade"][step] = receipt
+        if receipt["returncode"]:
+            raise RuntimeError("Upgrade setup failed at " + step + ": " + receipt["stderr"][:130])
+        deployment = json.loads((installed / "deployment.json").read_text(encoding="utf-8-sig"))
+        if deployment["owner_sid"] != owner:
+            raise RuntimeError("Unexpected upgrade owner")
+        return deployment["proxifyre_version"]
+
+    report["upgrade"] = {"release": RELEASE_NAME, "sha256": RELEASE_SHA256}
+    legacy = stage_release(lab, bundle)
+    if install(legacy, "install_legacy") != "2.6.4":
+        raise RuntimeError("Upgrade must start on ProxiFyre 2.6.4")
+    ident = panel()
+    # The new code must direct the operator to Setup before sending a v2 apply.
+    probe = subprocess.run([str(bundle / "python/python.exe"), "-I", "-S", "-B", "-c",
+        "import sys;sys.path.insert(0,sys.argv[1]);from ruleproxy.windows_proxy_runtime import Runtime;"
+        "r=Runtime(sys.argv[2]).probe();sys.exit(0 if r.get('code')=='setup_required' "
+        "and 'Setup-Windows.cmd' in r.get('detail','') else 1)", str(bundle), str(installed)],
+        timeout=40, capture_output=True)
+    if probe.returncode:
+        raise RuntimeError("New panel did not identify the legacy service")
+    report["checks"]["legacy_upgrade_hint"] = True
+    def hashes():
+        return {name: harness.digest(state_dir / name) for name in ("settings.json", "source.yaml")}
+    before = hashes()
+    for step in ("upgrade_in_place", "repair_in_place"):
+        if install(bundle, step) != "2.11.0" or hashes() != before:
+            raise RuntimeError("Setup failed to preserve v0.5.6 user files")
+    panel(ident)
+    report["upgrade"]["preserved_sha256"] = before
+    report["checks"]["upgrade_0_5_6_to_2_11_and_repair"] = True
+    result = harness.execute_script(installed / "scripts/windows-uninstall.ps1", owner)
+    if result["returncode"] or installed.exists():
+        raise RuntimeError("Upgraded installation did not uninstall cleanly")
+    report["checks"]["upgrade_uninstall"] = True

@@ -70,7 +70,7 @@ def discover_resolver(candidates):
     raise RuntimeError("No working IPv4 UDP+TCP DNS resolver for the Direct control")
 
 
-def qualify(lab, spec, result, api, phase, check, wait_for, write, url):
+def qualify(lab, spec, result, api, phase, check, wait_for, edge, url):
     root = lab / "actors/ScopeFixtures"
     runtime = lab / "runtime"
     file = Path(spec["engine"]) / "app-config.json"
@@ -293,7 +293,16 @@ def qualify(lab, spec, result, api, phase, check, wait_for, write, url):
         check("deep_debug_on_demand", sample["sample"]["active"] and config()["logLevel"] == "Debug"
               and status()["engine_pid"] != stable["engine_pid"])
         phase("deep_capture_selected", main, "B")
+        packet_file = file.parent / "proxifyre_log.pcap"
+        def inaccessible(path):
+            try:
+                with path.open("rb"):
+                    return False
+            except PermissionError:
+                return True
+        check("deep_captures_private", inaccessible(packet_file) and inaccessible(file.parent / "logs/logfile.txt"))
         sampled = diagnostic("cancel")
+        check("deep_capture_removed", not packet_file.exists() and (file.parent / "logs/logfile.txt").exists())
         evidence["decisions"] = len(sampled["decisions"])
         check("deep_connection_snapshot", any(row.get("network") == "tcp" and row.get("remote") == "1.1.1.1"
               and row.get("remote_port") == 80 for row in sampled["decisions"]))
@@ -303,7 +312,9 @@ def qualify(lab, spec, result, api, phase, check, wait_for, write, url):
         check("second_sample_started", sample["sample"]["active"] and config()["logLevel"] == "Debug")
         wait_for(lambda: config()["logLevel"] == "Info", timeout=35)
         check("deep_automatic_info_restore", wait_for(lambda: diagnostic()["sample"]["state"] == "completed"))
+        check("automatic_capture_removal", not packet_file.exists())
         phase("etw_after_info_restore", external, "B", parent=main)
+        edge.verify(url, root, check, wait_for, status, config, phase, main)
         remove(parent["id"])
         check("scenario_cleanup", len(api()["apps"]) == 1 and config()["logLevel"] == "Info")
 
