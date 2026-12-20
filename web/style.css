@@ -1728,3 +1728,12 @@ details[open] > .disclosure-summary { border-bottom: 1px solid var(--divider); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+.route-scope { margin-block: 4px; min-width: 0; }
+.route-scope summary { color: var(--ink-secondary); font-size: 12px; cursor: pointer; }
+.route-scope select { margin-top: 8px; font-size: 12px; }
+.route-settings { padding: 8px 0 16px; border-bottom: 1px solid var(--divider); }
+.route-settings p, .route-scope p { margin: 6px 0; font-size: 12px; color: var(--ink-muted); line-height: 1.6; }
+.route-fields { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr)); }
+.route-fields .text-input, .route-scope select { max-width: 100%; min-width: 0; }
+.route-scope .route-reset { font-size: 12px; min-height: 30px; }

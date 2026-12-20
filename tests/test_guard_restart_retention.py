@@ -119,7 +119,7 @@ class GuardRestartRetentionTests(unittest.TestCase):
 
     def apply(self, pid=102, port=10809):
         return self.request('apply', generation=self.broker.generation + 1,
-                            paths=['fixture.exe'], proxy_port=port, mihomo_pid=pid)
+                            paths=[r'C:\Apps\fixture.exe'], proxy_port=port, mihomo_pid=pid)
 
     def assert_retained(self):
         self.assertTrue(self.guard.active)
@@ -140,7 +140,7 @@ class GuardRestartRetentionTests(unittest.TestCase):
         self.assertEqual(self.containers.purges, 1)
         self.assert_retained()
         self.request('app_guard_apply', proxy_port=10809)
-        self.assertEqual(self.guard.applies, [(['fixture.exe'], 10809)])
+        self.assertEqual(self.guard.applies, [([r'C:\Apps\fixture.exe'], 10809)])
         self.assertTrue(self.broker.app_guard_intent)
         self.assertEqual(self.events[-1], ('guard-replace', True, 10809))
         self.assert_retained()
@@ -163,7 +163,7 @@ class GuardRestartRetentionTests(unittest.TestCase):
         self.assertEqual(self.containers.purges, 2)
         self.assert_retained()
         self.request('app_guard_apply', proxy_port=10810)
-        self.assertEqual(self.guard.applies, [(['fixture.exe'], 10810)])
+        self.assertEqual(self.guard.applies, [([r'C:\Apps\fixture.exe'], 10810)])
         self.assert_retained()
 
     def test_fresh_backend_start_failure_retains_guard_and_restores_config(self):

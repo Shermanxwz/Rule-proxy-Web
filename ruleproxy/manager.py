@@ -161,6 +161,8 @@ class Manager:
         self._windows_paths = []
         self._windows_ipc_groups = []
         self._windows_family_paths = {}
+        self._ipv6_probe_key = None
+        self._ipv6_available = False
         self._global_backend = None
         self._global_fault = False
         self._legacy_recovered = False
@@ -314,6 +316,13 @@ class Manager:
             self.settings["capture_mode"] = mode
         else:
             invalid = True
+        if "windows_network" in data:
+            from .windows_proxy_policy import ProxyError, normalize_network
+            try:
+                self.settings["windows_network"] = normalize_network(data["windows_network"])
+            except ProxyError:
+                invalid = True
+                self.storage_warnings.append("Windows 高级网络配置无效，已恢复默认直连 DNS，请重新检查排除名单。")
         if "windows_app_guard" in data:
             if isinstance(data["windows_app_guard"], bool):
                 self.settings["windows_app_guard"] = data["windows_app_guard"]
@@ -499,13 +508,19 @@ class Manager:
                 continue
             app = copy.deepcopy(saved_app)
             self._bind_store_app(app)
+            if not app.get('store_binding'):
+                from .windows_proxy_selection import current_image
+                app['path'] = current_image(app['path'], app.get('windows_scope'))
             selected = [app["path"], *app.get("related_paths", [])]
-            from .windows_gemini import is_gemini, routing_paths
-            if is_gemini(app['path']):
-                selected = [*routing_paths(app['path']), *app.get('related_paths', [])]
-            from .windows_antigravity import is_antigravity, routing_paths as antigravity_paths
-            if is_antigravity(app['path']):
-                selected = [*antigravity_paths(app['path']), *app.get('related_paths', [])]
+            # WFP binds literal executables. Its explicit opt-in retains the
+            # narrower verification and original-profile recovery path.
+            if self.settings.get("windows_app_guard") and app.get("windows_scope") != "exact":
+                from .windows_gemini import is_gemini, routing_paths
+                from .windows_antigravity import is_antigravity, routing_paths as antigravity_paths
+                if is_gemini(app['path']):
+                    selected = [*routing_paths(app['path']), *app.get('related_paths', [])]
+                elif is_antigravity(app['path']):
+                    selected = [*antigravity_paths(app['path']), *app.get('related_paths', [])]
             binding = app.get('store_binding')
             if binding:
                 from .windows_app_family import resolve_store_family
@@ -520,6 +535,8 @@ class Manager:
                 selected.extend(path for path in previous if path not in selected and Path(path).is_file())
                 if app['path'] != family.entry_path and Path(app['path']).is_file():
                     selected.append(app['path'])
+                if app.get("windows_scope") in ("exact", "children"):
+                    selected = [family.entry_path, *app.get("related_paths", [])]
                 retained[app['id']] = tuple(dict.fromkeys(selected))
                 app['path'] = str(family.entry_path)
             ipc_groups.append(list(dict.fromkeys(selected)))
@@ -554,7 +571,9 @@ class Manager:
         paths = self._selected_windows_paths()
         backend = self.windows_backend()
         if paths:
-            backend.apply(paths, self.mixed_port, self.core.pid)
+            from .windows_proxy_selection import routing_options
+            routing = routing_options(self, live=True)
+            backend.apply(paths, self.mixed_port, self.core.pid, **({"routing": routing} if routing else {}))
             if self.settings.get("windows_app_guard"):
                 backend.app_guard_apply(self.mixed_port)
                 # Send application boundaries, never ports or process identities.
@@ -565,13 +584,61 @@ class Manager:
         self._windows_paths = paths
         self._probe_cache = None
 
+    def _validate_windows_policy(self):
+        from .windows_proxy_policy import build_policy
+        from .windows_proxy_selection import routing_options
+        paths = self._selected_windows_paths()
+        if paths:
+            # An offline edit can be validated without sending a probe.
+            options = routing_options(self, live=False)
+            options["ipv6_available"] = True
+            build_policy(paths, self.mixed_port, routing=options, root=str(ROOT))
+
+    def _require_windows_apps(self):
+        if sys.platform != "win32" or self.capture_mode != "applications":
+            raise ValueError("此功能只适用于 Windows 选中应用模式。")
+
+    def set_windows_scope(self, ident, scope):
+        from .windows_proxy_policy import SCOPES, install_root
+        with self.lock:
+            self._require_windows_apps()
+            app = self.app(ident)
+            if not app or (scope is not None and scope not in SCOPES):
+                raise ValueError("请选择有效的应用和接管范围。")
+            if scope in ("children", "directory"):
+                install_root(app["path"])
+            previous = copy.deepcopy(self.settings["apps"])
+            if scope is None:
+                app.pop("windows_scope", None)
+            else:
+                app["windows_scope"] = scope
+            self._save_app_changes(previous)
+
+    def set_windows_network(self, value):
+        from .windows_proxy_policy import normalize_network
+        with self.lock:
+            self._require_windows_apps()
+            updated = normalize_network(value)
+            previous = copy.deepcopy(self.settings)
+            self.settings["windows_network"] = updated
+            self._ipv6_probe_key = None
+            try:
+                self._validate_windows_policy()
+                self._sync_windows_policy()
+                self._save()
+            except Exception:
+                self.settings = previous
+                try:
+                    self._sync_windows_policy()
+                except Exception:
+                    self.error = "旧网络策略未能恢复，请停止核心并检查高级设置。"
+                    self.stop(retain_app_guard=True)
+                raise
+
     def _save_app_changes(self, previous):
         try:
             if sys.platform == "win32":
-                from .windows_proxy_policy import normalize_paths
-                paths = self._selected_windows_paths()
-                if paths:
-                    normalize_paths(paths, root=str(ROOT))
+                self._validate_windows_policy()
             self._sync_windows_policy()
             self._save()
         except Exception:
@@ -744,6 +811,10 @@ class Manager:
                     # A disabled row can still share a currently routed exe.
                     record["routed"] = running and (self.capture_mode == 'global' or
                         app['path'].replace('/', '\\').casefold() in routed_paths)
+                if sys.platform == "win32":
+                    from .windows_proxy_policy import recommended_scope
+                    record["recommended_scope"] = recommended_scope(app["path"])
+                    record["effective_scope"] = app.get("windows_scope", record["recommended_scope"])
                 task = getattr(self, '_antigravity_recovery', {}).get(app['id'])
                 if alive and task is not None and task.process is owned[0]:
                     recovery = task.result
@@ -759,6 +830,9 @@ class Manager:
                 "running": running,
                 "capture_mode": self.capture_mode,
                 "windows_app_guard": bool(self.settings.get("windows_app_guard", False)),
+                "windows_network": copy.deepcopy(self.settings.get("windows_network", {
+                    "dns": {"mode": "Direct"}, "ipv6": "auto", "excludes": []})),
+                "ipv6_available": self._ipv6_available if running and getattr(self, "_ipv6_probe_key", None) else None,
                 "local_ipc_automatic": sys.platform == 'win32' and self.capture_mode == 'applications',
                 "uses_system_proxy": self.uses_system_proxy,
                 # This is lifecycle state, not a network-success assertion or
@@ -937,6 +1011,7 @@ class Manager:
                     except Exception:
                         time.sleep(0.1)
                         continue
+                    self._ipv6_probe_key = None
                     self._sync_windows_policy()
                     if self.uses_system_proxy:
                         from . import system_proxy
@@ -1000,9 +1075,25 @@ class Manager:
                     self._controller("PUT", "/proxies/" + urllib.parse.quote(compiled.primary_group, safe=""), {"name": name})
                 except (OSError, ValueError, RuntimeError) as exc:
                     raise ValueError("切换节点失败：核心没有响应，请稍后重试。") from exc
+            previous = self.compiled
             self.compiled = compiled
             self.settings["selected_node"] = name
-            self._save()
+            try:
+                if (sys.platform == "win32" and self.capture_mode == "applications" and self._windows_paths
+                        and self.settings.get("windows_network", {}).get("ipv6", "auto") == "auto"):
+                    self._sync_windows_policy()
+                self._save()
+            except Exception:
+                self.compiled = previous
+                self.settings["selected_node"] = previous.selected_node if previous else None
+                if previous and self.core and self.core.poll() is None:
+                    try:
+                        self._controller("PUT", "/proxies/" + urllib.parse.quote(previous.primary_group, safe=""),
+                                         {"name": previous.selected_node})
+                        self._sync_windows_policy()
+                    except Exception:
+                        self.stop(retain_app_guard=True)
+                raise
 
     def test_node(self, name):
         """Probe one configured node through Mihomo without changing selection."""
@@ -1355,7 +1446,7 @@ class Manager:
                 # Native proxy inheritance must be an explicit launch option;
                 # the Windows launcher distrusts all proxy values in ``env``.
                 resource = None
-                if not global_mode:
+                if not global_mode and self.settings.get("windows_app_guard"):
                     from .windows_gemini_native_proxy import prepare as prepare_gemini_proxy
                     resource = prepare_gemini_proxy(command, self.mixed_port)
                 try:

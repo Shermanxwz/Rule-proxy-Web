@@ -8,7 +8,7 @@ import os
 import time
 import uuid
 
-from .windows_proxy_policy import MAX_MESSAGE, SERVICE_NAME, ProxyError
+from .windows_proxy_policy import MAX_MESSAGE, SCHEMA_VERSION, SERVICE_NAME, V2_OPS, ProxyError
 
 _READ_ONLY_OPS = frozenset({"status", "global_status"})
 _TRANSIENT_PIPE_WINERRORS = frozenset({2, 109, 121, 231, 232, 233})
@@ -123,7 +123,10 @@ class Client:
             response = json.loads(output.raw[:returned].decode("utf-8"))
         except (ValueError, UnicodeError) as exc:
             raise ProxyError("invalid_response", "Windows 控制服务返回无效响应。") from exc
-        if (not isinstance(response, dict) or response.get("schema_version") != 1
+        version = SCHEMA_VERSION if operation in V2_OPS else 1
+        if version > 1 and isinstance(response, dict) and response.get("schema_version") == 1:
+            raise ProxyError("setup_required", "控制服务协议过旧或策略无效，请运行新版 Setup-Windows.cmd 修复安装。")
+        if (not isinstance(response, dict) or response.get("schema_version") != version
                 or response.get("request_id") != request_id):
             raise ProxyError("invalid_response", "Windows 控制服务响应身份不匹配。")
         if response.get("ok") is not True:
@@ -140,7 +143,8 @@ class Client:
 
         def build_frame():
             request_id = uuid.uuid4().hex
-            request = {"schema_version": 1, "request_id": request_id,
+            version = SCHEMA_VERSION if operation in V2_OPS else 1
+            request = {"schema_version": version, "request_id": request_id,
                        "op": operation, "client_pid": os.getpid(), **fields}
             encoded = json.dumps(request, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
             if len(encoded) > MAX_MESSAGE:

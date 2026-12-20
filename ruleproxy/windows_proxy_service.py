@@ -16,6 +16,7 @@ import os
 import ntpath
 from pathlib import Path, PurePosixPath
 import socket
+import stat
 import secrets
 import subprocess
 import sys
@@ -181,14 +182,72 @@ def _file_hash(path):
     return digest.hexdigest()
 
 
-def verify_selected_paths(paths):
-    for value in paths:
-        target = Path(value)
-        if not target.is_file():
-            raise ProxyError("invalid_policy", "所选程序不存在。")
-        for part in (target, *target.parents):
-            if part.is_symlink() or getattr(part.lstat(), "st_file_attributes", 0) & 0x400:
-                raise ProxyError("invalid_policy", "所选程序路径不能包含重解析点。")
+def _plain_entry(path):
+    value = path.lstat()
+    if stat.S_ISLNK(value.st_mode) or getattr(value, "st_file_attributes", 0) & 0x400:
+        raise ProxyError("invalid_policy", "程序或安装目录包含链接或重解析点，请改用安全的具体 EXE。")
+    return value
+
+
+def _verify_tree(root, budget, deadline):
+    """Inspect metadata only, never traverse reparse points or unbounded trees."""
+    pending = [(root, 0)]
+    while pending:
+        directory, depth = pending.pop()
+        if depth > 32 or time.monotonic() > deadline:
+            raise ProxyError("invalid_policy", "目录过大，无法安全核对，请改选仅主程序。")
+        if not stat.S_ISDIR(_plain_entry(directory).st_mode):
+            raise ProxyError("invalid_policy", "安装目录无效。")
+        with os.scandir(directory) as items:
+            for item in items:
+                budget[0] -= 1
+                if budget[0] < 0 or time.monotonic() > deadline:
+                    raise ProxyError("invalid_policy", "安装目录超出检查上限，请选择更具体的目录或仅主程序。")
+                child = Path(item.path)
+                info = _plain_entry(child)
+                if stat.S_ISDIR(info.st_mode):
+                    pending.append((child, depth + 1))
+                elif ntpath.basename(item.name).lower() in policy.SHELL_NAMES:
+                    raise ProxyError("invalid_policy", "目录包含终端或系统程序，请改选仅主程序。")
+
+
+def verify_selected_paths(paths, compiled=None, **directories):
+    """Concrete paths remain the sole source of trust, including for WFP/IPC."""
+    selected = policy.normalize_paths(paths, **directories)
+    patterns = {p for rule in (compiled or {}).get("proxies", []) for p in rule["appNames"]
+                if "*" in p or "?" in p}
+    allowed = {}
+    for path in selected:
+        try:
+            anchor = policy.install_root(path, **directories)
+        except ProxyError:
+            continue
+        allowed[ntpath.normcase(ntpath.join(anchor, "**"))] = anchor
+        allowed[ntpath.normcase(ntpath.join(anchor, "app-*", ntpath.basename(path)))] = anchor
+    if any(ntpath.normcase(p) not in allowed for p in patterns):
+        raise ProxyError("invalid_policy", "目录规则必须锚定在所选程序的安装目录内。")
+    try:
+        for value in selected:
+            target = Path(value)
+            if os.name == "nt":
+                drive_type = _dll("kernel32").GetDriveTypeW
+                drive_type.argtypes = [wintypes.LPCWSTR]
+                if drive_type(target.anchor) != 3:
+                    raise ProxyError("invalid_policy", "仅支持固定本地磁盘上的程序。")
+            for part in reversed(target.parents):
+                if not stat.S_ISDIR(_plain_entry(part).st_mode):
+                    raise ProxyError("invalid_policy", "程序目录无效。")
+            if not stat.S_ISREG(_plain_entry(target).st_mode):
+                raise ProxyError("invalid_policy", "所选程序不是普通文件。")
+            if os.name == "nt" and ntpath.normcase(str(target.resolve(strict=True))) != ntpath.normcase(value):
+                raise ProxyError("invalid_policy", "请使用实际安装路径，不能通过短名称或目录别名接管。")
+        budget, deadline = [65536], time.monotonic() + 8
+        for root in {allowed[ntpath.normcase(p)] for p in patterns}:
+            _verify_tree(Path(root), budget, deadline)
+    except (OSError, RuntimeError) as exc:
+        if isinstance(exc, ProxyError):
+            raise
+        raise ProxyError("invalid_policy", "所选程序不存在或无法安全核对安装目录，请重新选择。") from exc
 
 
 def load_deployment(root: Path, *, secure=True) -> dict:
@@ -219,7 +278,7 @@ def load_deployment(root: Path, *, secure=True) -> dict:
         raise ProxyError("setup_required", "需要升级 Windows 控制服务与 ProxiFyre，请运行新版 Setup-Windows.cmd。")
     required = {"python/python.exe", "ruleproxy/windows_proxy_service.py", "ruleproxy/windows_proxy_policy.py",
                 "ruleproxy/windows_proxy_pins.py", "ruleproxy/windows_proxy_client.py",
-                "ruleproxy/windows_proxy_runtime.py"}
+                "ruleproxy/windows_proxy_runtime.py", "ruleproxy/windows_proxy_selection.py"}
     if "global_backend_version" in value:
         expected_state = Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "RuleProxy-Web/global"
         if (type(value["global_backend_version"]) is not int or value["global_backend_version"] != 1
@@ -1073,6 +1132,35 @@ class GlobalCore:
             raise
 
 
+def _encode_config(value):
+    return (json.dumps(value, ensure_ascii=True, indent=2) + "\n").encode("ascii")
+
+
+def _config_bytes(path):
+    try:
+        info = _plain_entry(path)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink > 1 or info.st_size > policy.MAX_MESSAGE * 2:
+        raise ProxyError("unsafe_installation", "代理配置文件类型、链接数或大小异常，请修复安装。")
+    return path.read_bytes()
+
+
+def _write_config(path, data):
+    temporary = path.with_suffix(".ruleproxy.tmp")
+    _config_bytes(path)
+    if _config_bytes(temporary) is not None:
+        temporary.unlink()
+    try:
+        with temporary.open("xb") as output:
+            output.write(data)
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 class Broker:
     def __init__(self, metadata, control=None, lease_factory=None, global_factory=None, container_factory=None,
                  app_guard_factory=None, ipc_factory=None, local_ipc_factory=None):
@@ -1084,6 +1172,7 @@ class Broker:
         self.engine_owned = False
         self.generation = 0
         self.paths = []
+        self.compiled = None
         self.port = None
         self.error = None
         self.global_factory = global_factory or GlobalCore
@@ -1438,6 +1527,7 @@ class Broker:
             state = "failed" if self.panel is not None or self.engine_owned else "idle"
         return {"backend": "ProxiFyre", "mode": "application_proxy", "strict_isolation": False,
             "state": state, "running": state == "running",
+            "policy_protocol": policy.SCHEMA_VERSION,
             "engine_running": engine_running, "engine_owned": self.engine_owned, "generation": self.generation,
             "owner_pid": self.panel.pid if self.panel else None, "path_count": len(self.paths),
             "proxy_port": self.port, "limitations": list(policy.LIMITATIONS), "error": error,
@@ -1453,6 +1543,7 @@ class Broker:
                 process.close()
         self.panel = self.core = None
         self.paths, self.port = [], None
+        self.compiled = None
 
     def stop(self, *, retain_app_guard=False):
         self._close_ipc()
@@ -1655,19 +1746,26 @@ class Broker:
                 raise ProxyError("mode_conflict", "全局接管或故障保护仍在生效，请先显式停止全局模式。")
             if request["generation"] != self.generation + 1:
                 raise ProxyError("generation_conflict", "配置状态已改变，请刷新后重试。")
-            compiled = policy.build_policy(request["paths"], request["proxy_port"],
-                root=self.metadata["root"], proxifyre_root=self.metadata["proxifyre_root"],
-                windows_root=os.environ.get("SystemRoot", r"C:\Windows"))
-            verify_selected_paths(compiled["proxies"][0]["appNames"])
+            directories = dict(root=self.metadata["root"], proxifyre_root=self.metadata["proxifyre_root"],
+                               windows_root=os.environ.get("SystemRoot", r"C:\Windows"))
+            selected = policy.normalize_paths(request["paths"], **directories)
+            compiled = policy.build_policy(selected, request["proxy_port"],
+                                           routing=request.get("routing"), **directories)
+            verify_selected_paths(selected, compiled, **directories)
             if self.ipc_tracker is not None and (self.core is None
                     or self.core.pid != request['mihomo_pid'] or self.port != request['proxy_port']
-                    or not set(self.ipc_pair) <= {ntpath.normcase(ntpath.normpath(p))
-                        for p in compiled['proxies'][0]['appNames']}):
+                    or not set(self.ipc_pair) <= {ntpath.normcase(p) for p in selected}):
                 self._close_ipc()
-            if (self.engine_owned and self.panel is not None and self.core.pid == request["mihomo_pid"]
-                    and self.port == request["proxy_port"] and self.control.status()["state"] == 4
-                    and {os.path.normcase(path) for path in self.paths} == {
-                        os.path.normcase(path) for path in compiled["proxies"][0]["appNames"]}):
+            config = Path(self.metadata["proxifyre_root"]) / "app-config.json"
+            old = _config_bytes(config)
+            if (self.engine_owned and self.panel is not None and self.core is not None
+                    and self.core.pid == request["mihomo_pid"] and self.port == request["proxy_port"]
+                    and self.control.status()["state"] == 4 and self.compiled is not None
+                    and policy.policy_identity(self.compiled) == policy.policy_identity(compiled)
+                    and old == _encode_config(self.compiled)):
+                # An updater may replace a concrete image under the same glob.
+                # WFP and local IPC must still bind the new concrete paths.
+                self.paths = selected
                 return {**self.snapshot(), "unchanged": True}
             panel = self.lease_factory(caller_pid, caller_sid)
             core = None
@@ -1677,8 +1775,6 @@ class Broker:
                 if os.path.normcase(core.image_path()) != os.path.normcase(str(expected_core)):
                     raise ProxyError("invalid_process", "必须使用安装包内的 Mihomo 核心。")
                 self.control.verify(self.metadata)
-                config = Path(self.metadata["proxifyre_root"]) / "app-config.json"
-                old = config.read_bytes() if config.is_file() else None
                 engine_state = self.control.status()["state"]
                 was_running = engine_state == 4
                 if engine_state != 1 and not self.engine_owned:
@@ -1695,14 +1791,7 @@ class Broker:
                 except Exception as exc:
                     self._cleanup_failed([("ProxiFyre", exc)])
                 try:
-                    temporary = config.with_suffix(".ruleproxy.tmp")
-                    if temporary.is_symlink() or config.is_symlink():
-                        raise ProxyError("unsafe_installation", "代理配置不能是链接。")
-                    with temporary.open("wb") as output:
-                        output.write((json.dumps(compiled, ensure_ascii=True, indent=2) + "\n").encode("ascii"))
-                        output.flush()
-                        os.fsync(output.fileno())
-                    os.replace(temporary, config)
+                    _write_config(config, _encode_config(compiled))
                     # StartService may time out after starting the process. Keep
                     # cleanup authority until a confirmed stop even on failure.
                     self.engine_owned = True
@@ -1715,7 +1804,7 @@ class Broker:
                         if old is None:
                             config.unlink(missing_ok=True)
                         else:
-                            config.write_bytes(old)
+                            _write_config(config, old)
                         if was_running:
                             self.engine_owned = True
                             result = self.control.set_running(True)
@@ -1728,7 +1817,8 @@ class Broker:
                 self.panel, self.core = panel, core
                 panel = core = None
                 self.generation = request["generation"]
-                self.paths, self.port = compiled["proxies"][0]["appNames"], request["proxy_port"]
+                self.paths, self.port = selected, request["proxy_port"]
+                self.compiled = compiled
                 self.error = None
                 return self.snapshot()
             finally:
@@ -1864,9 +1954,9 @@ def serve(broker, stopping):
                     request = policy.decode_request(data.raw[:count])
                     pid, sid = api.caller(handle)
                     result = broker.handle(request, pid, sid)
-                    response = {"schema_version": 1, "request_id": request["request_id"], "ok": True, "result": result}
+                    response = {"schema_version": request["schema_version"], "request_id": request["request_id"], "ok": True, "result": result}
                 except Exception as exc:
-                    response = {"schema_version": 1, "request_id": locals().get("request", {}).get("request_id"),
+                    response = {"schema_version": request.get("schema_version", 1), "request_id": request.get("request_id"),
                         "ok": False, "code": getattr(exc, "code", "backend_error"), "message": str(exc)[:1500]}
                 if not stopping.is_set():
                     raw = json.dumps(response, ensure_ascii=True).encode("ascii")

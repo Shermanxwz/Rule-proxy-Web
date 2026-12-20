@@ -204,6 +204,10 @@ class Handler(BaseHTTPRequestHandler):
                 manager.start()
             elif path == "/api/autostart":
                 manager.set_autostart(data.get("enabled"))
+            elif path == "/api/windows/network":
+                if set(data) != {"dns", "ipv6", "excludes"}:
+                    raise ValueError("高级网络设置必须包含 DNS、IPv6 策略与排除项。")
+                manager.set_windows_network(data)
             elif path == "/api/app-guard":
                 if set(data) != {"enabled"}:
                     raise ValueError("出站守卫请求只能包含 enabled。")
@@ -251,6 +255,10 @@ class Handler(BaseHTTPRequestHandler):
                 parts = path.split("/")
                 if len(parts) == 4:
                     manager.change_app(parts[3], data.get("enabled"))
+                elif len(parts) == 5 and parts[4] == "scope":
+                    if set(data) != {"scope"}:
+                        raise ValueError("应用范围请求只能包含 scope。")
+                    manager.set_windows_scope(parts[3], data["scope"])
                 elif len(parts) == 5 and parts[4] == "shortcut":
                     created = manager.create_shortcuts(parts[3])
                     return self.reply(200, {**self.state_payload(), "created": created})

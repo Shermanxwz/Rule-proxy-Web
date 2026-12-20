@@ -81,7 +81,34 @@ class WindowsManagerTests(unittest.TestCase):
         launch.assert_called_once_with([self.app['path']], {}, native_proxy_port=self.manager.mixed_port)
         self.assertIsNone(self.manager.active["app"][1])
 
+    def test_default_launch_ignores_legacy_preference_hash_and_fixed_helpers(self):
+        self.use_core()
+        for name in ('Gemini', 'Antigravity'):
+            self.manager.settings['apps'][0]['path'] = 'C:\\Program Files\\Example\\' + name + '.exe'
+            with patch('ruleproxy.manager.prepare_app', return_value=([name + '.exe'], {}, '')), \
+                    patch('ruleproxy.windows_gemini_native_proxy.prepare', side_effect=AssertionError('profile write')), \
+                    patch('ruleproxy.windows_antigravity.routing_paths', side_effect=AssertionError('fixed pair')), \
+                    patch('ruleproxy.windows_gemini.routing_paths', side_effect=AssertionError('legacy list')), \
+                    patch('ruleproxy.windows_app_process.launch',
+                          return_value=Mock(pid=123, poll=Mock(return_value=None))):
+                self.assertEqual(self.manager.launch('app')['pid'], 123)
+                self.manager.active.clear()
+
+    def test_scope_network_rollback_and_defaults(self):
+        self.use_core()
+        self.manager.settings['apps'][0]['path'] = r'C:\Program Files\Example\Editor.exe'
+        self.manager.set_windows_scope('app', 'children')
+        self.assertEqual(self.manager.app('app')['windows_scope'], 'children')
+        self.manager.set_windows_network({'dns': {'mode': 'Proxy'}, 'ipv6': 'ipv4', 'excludes': ['RdpSync']})
+        self.assertEqual(self.backend.apply.call_args.kwargs['routing']['network']['excludes'], ['RdpSync.exe'])
+        self.backend.apply.side_effect = [OSError('failed to reload'), {}]
+        with self.assertRaises(OSError):
+            self.manager.set_windows_network({'dns': {'mode': 'Direct'}, 'ipv6': 'dual', 'excludes': []})
+        self.assertEqual(self.manager.settings['windows_network']['dns']['mode'], 'Proxy')
+        self.assertEqual(self.backend.apply.call_args.kwargs['routing']['network']['ipv6'], 'ipv4')
+
     def test_native_preference_lease_order_and_cleanup(self):
+        self.manager.settings["windows_app_guard"] = True
         self.use_core()
         order = []
         self.backend.apply.side_effect = lambda *a: order.append('policy')
@@ -98,6 +125,7 @@ class WindowsManagerTests(unittest.TestCase):
         self.assertNotIn('app', self.manager.active)
 
     def test_failed_native_launch_restores_preference_lease(self):
+        self.manager.settings["windows_app_guard"] = True
         self.use_core(); lease = Mock()
         with patch('ruleproxy.manager.prepare_app', return_value=([self.app['path']], {}, '')), \
                 patch('ruleproxy.windows_gemini_native_proxy.prepare', return_value=lease), \
@@ -107,6 +135,7 @@ class WindowsManagerTests(unittest.TestCase):
         self.assertNotIn('app', self.manager.active)
 
     def test_preference_failure_prevents_native_launch(self):
+        self.manager.settings["windows_app_guard"] = True
         self.use_core()
         with patch('ruleproxy.manager.prepare_app', return_value=([self.app['path']], {}, '')), \
                 patch('ruleproxy.windows_gemini_native_proxy.prepare', side_effect=ValueError('preference conflict')), \

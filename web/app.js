@@ -21,6 +21,8 @@
     coreSettings: $('core-path-settings'), relatedField: $('related-paths-field'), relatedPaths: $('app-related-paths'),
     hostedNote: $('hosted-note'), filesNote: $('files-note'), configNotes: $('config-notes'), configWarnings: $('config-warnings'),
     autostartRow: $('autostart-row'), autostart: $('autostart-toggle'), autostartDetail: $('autostart-detail'), quit: $('quit-button'),
+    networkSave: $('save-windows-network'), dnsProxy: $('dns-proxy-toggle'), dnsServer: $('dns-server-override'),
+    ipv6: $('ipv6-policy'), excludes: $('direct-excludes'), networkFeedback: $('network-feedback'),
     appGuardRow: $('app-guard-row'), appGuard: $('app-guard-toggle'),
     localIpcRow: $('local-ipc-row'), localIpcSummary: $('local-ipc-summary'),
     advancedNetwork: $('advanced-network-settings'), advancedNetworkSummary: $('advanced-network-summary'),
@@ -166,8 +168,9 @@
       || !(state.apps || []).some((app) => app.enabled && !app.active && !app.cleanup_pending);
     ui.autostart.disabled = busy || !ready;
     ui.appGuard.disabled = busy || !ready;
+    if (ui.networkSave) ui.networkSave.disabled = busy || !ready;
     ui.quit.disabled = busy || !ready;
-    ui.apps.querySelectorAll('.app-toggle input, .remove-app, .app-shortcut').forEach((control) => {
+    ui.apps.querySelectorAll('.app-toggle input, .remove-app, .app-shortcut, .route-scope-select, .route-reset').forEach((control) => {
       const app = (state.apps || []).find((item) => String(item.id) === control.dataset.appId);
       control.disabled = busy || !!app?.profile_preparing;
     });
@@ -203,6 +206,44 @@
     if (className) element.className = className;
     if (text !== undefined) element.textContent = text;
     return element;
+  }
+
+  const scopeNames = { exact: '仅主程序', directory: '主程序及安装目录内辅助程序', children: '主程序及全部子进程' };
+  const expandedScopes = new Set();
+  function scopeEditor(app) {
+    const details = textElement('details', 'route-scope');
+    details.open = expandedScopes.has(app.id);
+    details.addEventListener('toggle', () => {
+      if (details.open) expandedScopes.add(app.id);
+      else expandedScopes.delete(app.id);
+    });
+    const auto = !app.windows_scope;
+    const summary = textElement('summary', '', '接管范围 · ' + (auto ? '智能推荐' : scopeNames[app.effective_scope]));
+    const select = textElement('select', 'text-input route-scope-select');
+    select.setAttribute('aria-label', (app.label || '应用') + ' 的接管范围');
+    select.dataset.appId = app.id;
+    select.dataset.appControl = app.id + ':scope';
+    for (const [key, label] of Object.entries(scopeNames)) {
+      const option = textElement('option', '', label + (key === app.recommended_scope ? '（推荐）' : ''));
+      option.value = key;
+      select.append(option);
+    }
+    select.value = app.effective_scope;
+    const reset = textElement('button', 'button button-secondary route-reset', '恢复智能推荐');
+    reset.type = 'button';
+    reset.dataset.appId = app.id;
+    reset.hidden = auto;
+    async function change(scope) {
+      const saved = await mutate('/api/apps/' + encodeURIComponent(app.id) + '/scope', { body: { scope } });
+      if (!saved) select.value = app.effective_scope;
+    }
+    select.addEventListener('change', () => change(select.value));
+    reset.addEventListener('click', () => change(null));
+    const hint = auto && app.effective_scope === 'children'
+      ? '智能推荐同时覆盖安装目录和更新版本。手选子进程仅跟随启动链。'
+      : '目录包含所有子目录。子进程跟随 ETW 启动链，可跨目录。';
+    details.append(summary, select, textElement('p', '', hint + ' 已填的相关程序单独保留。更改规则会短暂重启引擎。'), reset);
+    return details;
   }
 
   function renderApps() {
@@ -278,13 +319,15 @@
       const appPath = textElement('span', 'app-path', app.path || '未设置路径');
       appPath.title = app.path || '未设置路径';
       appInfo.append(appPath);
-      if (app.store_binding) appInfo.append(textElement('span', 'app-path', '自动跟随当前商店软件包版本；包含包内全部辅助程序。'));
+      if (app.store_binding && !app.windows_scope) appInfo.append(textElement('span', 'app-path', '自动跟随当前商店软件包版本；包含包内全部辅助程序。'));
       if (app.related_paths?.length) {
         const relatedText = `相关程序：${app.related_paths.join('；')}`;
         const relatedEl = textElement('span', 'app-path', relatedText);
         relatedEl.title = relatedText;
         appInfo.append(relatedEl);
       }
+
+      if (isWindows() && !isGlobal() && app.effective_scope) appInfo.append(scopeEditor(app));
 
       const launch = textElement('button', 'button button-launch app-action', app.profile_preparing ? '检查应用资料…' : (app.cleanup_pending ? '关闭守卫' : (app.active ? (sharedWebApp ? '关闭共享实例' : '关闭实例') : (isWindows() || isGlobal() ? '启动应用 ↗' : '启动隔离实例 ↗'))));
       launch.type = 'button';
@@ -431,7 +474,7 @@
   }
 
   function compatibilityHint(adapter) {
-    if (isWindows()) return '按完整程序路径接管；不同 exe 的联网子进程需作为相关程序显式添加。';
+    if (isWindows()) return '按应用设置接管范围，可展开选择安装目录或子进程。';
     if (adapter === 'chromium' || adapter === 'chrome' || adapter === 'edge' || adapter === 'brave') return '使用独立配置；已有窗口不会自动接管。';
     if (adapter === 'firefox') return '使用独立 Firefox 配置；已有窗口不会接管。';
     if (adapter === 'environment' || adapter === 'env') return '应用若不遵循代理设置，其联网请求会被阻断。';
@@ -923,6 +966,9 @@
     ui.localIpcRow.classList.toggle('is-stale', !!protection.status?.local_ipc?.error || protection.status?.local_ipc?.state === 'failed');
     ui.advancedNetwork.hidden = !isWindows() || isGlobal();
     ui.advancedNetworkSummary.textContent = guardSummary(state);
+    if (isWindows() && !isGlobal() && state.windows_network) renderNetwork(state);
+    const systemOption = ui.captureMode?.querySelector('option[value="global"]');
+    if (systemOption) systemOption.textContent = isWindows() ? '全局系统代理（WinINet）' : '全局（系统代理）';
     ui.coreSettings.hidden = isWindows();
     ui.relatedField.hidden = !isWindows();
     const ordinaryOption = ui.appAdapter.querySelector('option[value="environment"]');
@@ -1206,6 +1252,36 @@
       notice: enabled ? '已开启：登录后会在后台自动启动面板。' : '已关闭登录后自动启动。',
     });
     if (!result && state) render(state);  // put the switch back when the change failed
+  });
+
+  let savedNetwork = '';
+  function renderNetwork(next) {
+    const network = next.windows_network;
+    const signature = JSON.stringify(network);
+    if (signature !== savedNetwork) {
+      savedNetwork = signature;
+      ui.dnsProxy.checked = network.dns.mode === 'Proxy';
+      ui.dnsServer.value = network.dns.serverOverride || '';
+      ui.dnsServer.disabled = !ui.dnsProxy.checked;
+      ui.ipv6.value = network.ipv6;
+      ui.excludes.value = network.excludes.join('\n');
+    }
+    const result = next.ipv6_available == null ? '待启动检测' : (next.ipv6_available ? '允许双栈' : '仅 IPv4');
+    $('ipv6-probe').textContent = '自动模式检查本机路由，并通过当前节点访问 Cloudflare IPv6 测试地址。无法确认时仅用 IPv4。'
+      + (network.ipv6 === 'auto' ? ' 当前：' + result + '。' : '') + 'IPv6 分片可能直连。';
+  }
+
+  ui.dnsProxy?.addEventListener('change', () => { ui.dnsServer.disabled = !ui.dnsProxy.checked; });
+  ui.networkSave?.addEventListener('click', async () => {
+    const dns = { mode: ui.dnsProxy.checked ? 'Proxy' : 'Direct' };
+    if (ui.dnsProxy.checked && ui.dnsServer.value.trim()) dns.serverOverride = ui.dnsServer.value.trim();
+    const excludes = ui.excludes.value.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+    const body = { dns, excludes, ipv6: ui.ipv6.value };
+    ui.networkFeedback.textContent = '正在核对设置…';
+    savedNetwork = '';
+    const result = await mutate('/api/windows/network', { body });
+    ui.networkFeedback.textContent = result ? '已保存。策略变化后请重新建立连接。' : '未保存，请查看错误提示。';
+    if (!result && state) renderNetwork(state);
   });
 
   ui.appGuard.addEventListener('change', async () => {

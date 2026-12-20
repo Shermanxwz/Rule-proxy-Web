@@ -88,6 +88,40 @@ class BrokerTests(unittest.TestCase):
         self.assertEqual(self.control.calls, before)
         self.assertEqual(self.broker.generation, 1)
 
+    def test_same_paths_reload_each_distinct_policy_and_repair_disk_drift(self):
+        path = r'C:\Program Files\Example\main.exe'
+        file = self.engine / 'app-config.json'
+        network = {}
+        routing = {'network': network, 'scopes': {path: 'exact'}}
+        def apply():
+            return self.handle(paths=[path], routing=routing)
+        self.assertEqual(apply()['generation'], 1)
+        routing['scopes'][path] = 'children'
+        self.assertEqual(apply()['generation'], 2)
+        network['excludes'] = ['RdpSync']
+        self.assertEqual(apply()['generation'], 3)
+        network['dns'] = {'mode': 'Proxy'}
+        self.assertEqual(apply()['generation'], 4)
+        network['ipv6'] = 'dual'
+        self.assertEqual(apply()['generation'], 5)
+        network['excludes'] = ['RDPSYNC.exe']
+        self.assertTrue(apply()['unchanged'])
+        config = json.loads(file.read_text())
+        config['logLevel'] = 'Debug'
+        self.assertNotEqual(policy.policy_identity(config), policy.policy_identity(self.broker.compiled))
+        file.write_text(json.dumps(config))
+        self.assertEqual(apply()['generation'], 6)
+        self.assertEqual(json.loads(file.read_text())['logLevel'], 'Info')
+        self.assertEqual(self.control.calls.count('start'), 6)
+        self.assertEqual(self.control.calls.count('stop'), 5)
+
+    def test_rules_never_replace_concrete_guard_paths(self):
+        paths = [r'C:\Apps\Demo\helper.exe', r'C:\Apps\Demo\Main.exe']
+        self.handle(paths=paths, routing={'scopes': {paths[0]: 'directory', paths[1]: 'children'}})
+        self.assertEqual(self.broker.paths, paths)
+        self.assertEqual(len(self.broker.compiled['proxies']), 2)
+        self.assertEqual(self.broker.snapshot()['path_count'], 2)
+
     def test_identity_and_generation_rejected_before_mutation(self):
         for pid, sid, fields in ((999, self.sid, {}), (101, "S-1-5-21-1-2-3-1001", {}),
                                  (101, self.sid, {"generation": 9})):
