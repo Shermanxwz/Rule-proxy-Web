@@ -45,6 +45,8 @@ jobs:
           base=platforms/android-37
           if ! grep -Fxq "$base" <<< "$packages"; then base=platforms/android-37.0; fi
           "${sdk[@]}" install platform-tools "$base" platforms/android-37.2 build-tools/37.0.0 ndk/30.0.16248370
+      - name: Build an independent resolver test UID
+        run: bash ci/netcheck/build.sh
       - name: Verify bundled runtime and GEO digests
         env:
           GH_TOKEN: ${{ github.token }}

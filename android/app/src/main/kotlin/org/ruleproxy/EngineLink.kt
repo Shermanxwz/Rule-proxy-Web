@@ -55,6 +55,7 @@ private const val UNWATCH=4
 // Android's own VPN binding still goes to VpnService.onBind.
 internal class EngineReporter(private val tunnel: VpnHost?=null) {
     var onDemandChanged: () -> Unit={}
+    var onNodeChanged: () -> Unit={}
     @Volatile var visible=false
         private set
     private var dashboard: Messenger?=null
@@ -75,8 +76,12 @@ internal class EngineReporter(private val tunnel: VpnHost?=null) {
                 Store.english=msg.data.getBoolean("english")
                 onDemandChanged()
                 val selected=msg.data.getString("selected")
-                Store.profile?.let { if (selected!=null && selected in it.names && selected!=it.active)
-                    Store.profile=it.copy(selected=selected) }
+                Store.profile?.let {
+                    if (selected!=null && selected in it.names && selected!=it.active) {
+                        Store.profile=it.copy(selected=selected)
+                        onNodeChanged()
+                    }
+                }
             }
         }
         true

@@ -10,6 +10,7 @@ import time
 from zipfile import ZipFile
 
 from acceptance import Handler, ThreadingHTTPServer, traffic
+import secure_dns
 
 BASE = "/data/local/tmp/rp-accept"
 FILES = Path("app/build/ci-inputs")
@@ -37,14 +38,20 @@ def snapshot():
         if p.returncode:
             raise RuntimeError((cmd,p.returncode,p.stderr[:240]))
         result[cmd] = [line.strip() for line in p.stdout.splitlines()]
+    # 2.5.x may provision a scoped IPv6 route on an IPv4-only uplink.
+    # Address and table lifetimes are independent of the policy rules.
+    for cmd, marker in (("ip -6 route show table all", "table 28661"),
+                        ("ip -6 addr show", "2001:db8:a57e:7269:")):
+        result[cmd] = [line.strip() for line in shell(cmd).splitlines() if marker in line]
     return result
 
 
 def settle_network():
-    # At early boot netd may still remove the emulator's temporary eth0
-    # registration after Wi-Fi has become the default. Take no baseline
-    # until the physical route tables have settled. No rule is ignored.
-    shell("svc wifi enable")
+    # On this AVD eth0 is the metered cellular network (transport 0).
+    # If left idle it is unregistered asynchronously several minutes after
+    # wlan0 takes over. Keep one uplink for exact before/after comparisons.
+    # Restore mobile data for the subsequent handover and offline UI suite.
+    shell("svc wifi enable; svc data disable")
     deadline=time.monotonic()+100
     previous=None
     since=time.monotonic()
@@ -54,15 +61,53 @@ def settle_network():
         if current!=previous:
             since=now
             previous=current
-        if now-since>=15 and float(shell("cut -d' ' -f1 /proc/uptime"))>=75:
-            print("Stable network baseline",shell("ip -o link show | cut -d: -f2").splitlines())
+        if ("lookup wlan0" in current and "lookup eth0" not in current and now-since>=12
+                and "dev wlan0" in shell("ip -4 route get 10.0.2.2 2>/dev/null || true")):
+            print("Stable single uplink for exact policy and firewall snapshots",flush=True)
             return
         time.sleep(1)
-    raise AssertionError("Android physical policy routes never settled")
+    raise AssertionError(("Android uplink not ready",previous,shell("ip -4 route get 10.0.2.2 || true")))
 
 
 def as_uid(uid, command):
     return shell(shlex.join(["su", f"{uid},3003", "sh", "-c", command]))
+
+
+def check_default_tracking(during):
+    # Simulate overlapping netd defaults on an AVD without moving traffic
+    # to a real second interface. The extra table is verified empty and
+    # RuleProxy must never take ownership of this foreign rule.
+    default = [r for r in during["ip rule show"] if r.startswith("31000:")]
+    assert len(default) == 1 and "lookup wlan0" in default[0], default
+    assert any(r.startswith("12999:") and "0x20000000" in r for r in during["ip rule show"])
+    assert not shell("ip -4 route show table 28883 2>/dev/null || true")
+    assert not any("28883" in r for r in during["ip rule show"])
+
+    def await_supplement(present):
+        end = time.monotonic() + 7
+        while True:
+            rows = shell("ip -4 rule show").splitlines()
+            supplemental = [r for r in rows if r.startswith("31989:")]
+            if bool(supplemental) == present:
+                if present:
+                    assert len(supplemental) == 1
+                    rule = supplemental[0]
+                    assert "iif lo" in rule and "uidrange 0-0" in rule and "lookup wlan0" in rule, rule
+                    assert re.search(r"fwmark 0x0(?:/0xffffffff)?\s", rule), rule
+                return rows
+            if time.monotonic() >= end:
+                raise AssertionError(("root egress", present, rows))
+            time.sleep(.25)
+
+    await_supplement(True)
+    extra = "priority 31000 iif lo fwmark 0x0/0xffff lookup 28883"
+    shell("ip -4 rule add " + extra)
+    try:
+        assert any(r.startswith("31000:") and "28883" in r for r in await_supplement(False))
+    finally:
+        shell("ip -4 rule del " + extra)
+    await_supplement(True)
+    print("PASS TPROXY default route validation, root-only fallback withdrawal and recovery")
 
 
 def check_sparse_scope(mode, during, request):
@@ -82,6 +127,18 @@ def check_sparse_scope(mode, during, request):
             uids = {int(m[1]) for r in rules if r.startswith("-A "+chain+" ")
                     if (m := re.search(r"--uid-owner (\d+)", r))}
             assert uids == {0,1051,1052,2000,10324,10328}, (family,uids)
+        extra = [r for r in during["ip -6 rule show"] if r.startswith("31990:")]
+        if extra:
+            included = set()
+            for row in extra:
+                span = re.search(r"uidrange (\d+)-(\d+)", row)
+                assert span and "lookup 28661" in row, row
+                low, high = map(int, span.groups())
+                assert 0 <= high - low <= 1, row
+                included.update(range(low, high + 1))
+            assert included == {0,1051,1052,2000,10324,10328}, (included, extra)
+            print("PASS IPv6 fallback UID ranges exclude neighbours and the controller")
+        check_default_tracking(during)
         # A synthetic in-core host answer proves receipt before private CIDR bypass.
         # An unselected UID querying the same address must never see that answer.
         question = r"\022\064\001\000\000\001\000\000\000\000\000\000\005scope\004test\000\000\001\000\001"
@@ -95,7 +152,7 @@ def check_sparse_scope(mode, during, request):
     print("PASS", mode, "sparse app UIDs, neighbours, self and DNS scope")
 
 
-def check_engine(mode, fixture=None, crash=False):
+def check_engine(mode, fixture=None, crash=False, resolver=None):
     fixture = fixture or mode
     cfg = json.loads((FILES / (fixture + ".json")).read_text())
     for node in cfg["proxies"]:
@@ -104,9 +161,13 @@ def check_engine(mode, fixture=None, crash=False):
     if fixture == "SCOPED-TPROXY":
         cfg["hosts"] = {"scope.test": "192.0.2.123"}
         cfg["dns"]["use-hosts"] = True
+    daemon = json.loads((FILES / (fixture + ".root.json")).read_text())
+    if resolver is not None:
+        secure_dns.configure(shell, cfg, daemon)
+    (TEMP / "daemon.json").write_text(json.dumps(daemon))
     (TEMP / "config.yaml").write_text(json.dumps(cfg))
     adb("push", TEMP / "config.yaml", BASE + "/source/config.yaml")
-    adb("push", FILES / (fixture + ".root.json"), BASE + "/source/daemon.json")
+    adb("push", TEMP / "daemon.json", BASE + "/source/daemon.json")
     private_dns = shell("settings get global private_dns_mode")
     before = snapshot()
     command = f"sh {BASE}/root-session.sh {BASE}/active {BASE}/libs {BASE}/source {mode} 8879 28879"
@@ -140,12 +201,26 @@ def check_engine(mode, fixture=None, crash=False):
             assert before["iptables -t mangle -S"] != during["iptables -t mangle -S"]
         else:
             assert shell("test -e /sys/class/net/rp0 && echo present") == "present"
-        request = r"printf 'GET /live HTTP/1.1\r\nHost: check.example.net\r\nConnection: close\r\n\r\n' | toybox nc -w 5 -W 5 198.18.10.17 8080"
-        # Drop to the selected application's UID for the actual traffic probe.
-        reply = as_uid(2000, request)
-        assert "online-A" in reply and traffic[-1][0]==18880,mode
-        if fixture.startswith("SCOPED-"):
-            check_sparse_scope(mode, during, request)
+        if resolver is not None:
+            try:
+                secure_dns.exercise(shell, resolver, fixture)
+            except AssertionError:
+                # The only names in the fixture are synthetic example.com names.
+                trace = shell(f"tail -n 250 {BASE}/active/error.log | grep -Ei 'scope[a-z0-9-]*[.]example[.]com|192[.]0[.]2[.]53' | tail -35")
+                print("Controlled resolver trace", trace[-6300:], flush=True)
+                print("Default", shell("dumpsys connectivity | grep -i 'active default' | head -3"),
+                      "private", shell("settings get global private_dns_mode"), flush=True)
+                print("Resolver", shell("dumpsys dnsresolver | head -36"), flush=True)
+                print("UID counters", shell("iptables -t mangle -nvxL ASTERISK_DNS_UID4 2>/dev/null || true"), flush=True)
+                print("netd", shell("logcat -d -t 680 | grep -Ei 'dnsresolver|resolv(_|er)|netd|scopealternate' | tail -24"), flush=True)
+                raise
+        else:
+            request = r"printf 'GET /live HTTP/1.1\r\nHost: check.example.net\r\nConnection: close\r\n\r\n' | toybox nc -w 5 -W 5 198.18.10.17 8080"
+            # Drop to the selected application's UID for the actual traffic probe.
+            reply = as_uid(2000, request)
+            assert "online-A" in reply and traffic[-1][0]==18880,mode
+            if fixture.startswith("SCOPED-"):
+                check_sparse_scope(mode, during, request)
         if crash:
             child=int(snap["corePid"])
             assert child>1 and shell(f"readlink /proc/{child}/exe")==BASE+"/active/mihomo"
@@ -193,20 +268,24 @@ def main():
             adb("push", path, f"{BASE}/{dest}{path.name}")
     for name in ("geoip.dat","geosite.dat","country.mmdb","GeoLite2-ASN.mmdb"):
         adb("push", Path("app/build/generated/runtime/assets")/name, BASE+"/source/"+name)
-    settle_network()
+    data=shell("settings get global mobile_data")
     with ThreadingHTTPServer(("127.0.0.1",18880),Handler) as server:
         threading.Thread(target=server.serve_forever,daemon=True).start()
         try:
+            settle_network()
             for mode in ("TPROXY","TUN"):
                 check_engine(mode)
             check_engine("TPROXY","FAKE")
             for mode in ("TPROXY","TUN"):
                 check_engine(mode, "SCOPED-" + mode)
+            secure_dns.run(adb, check_engine)
             check_engine("TPROXY",crash=True)
             from resident import test_resident
             test_resident(adb,shell,snapshot,traffic)
         finally:
             server.shutdown()
+            if data!="0":
+                shell("svc data enable")
             adb("unroot")
             adb("wait-for-device")
     assert shell("id -u")=="2000"

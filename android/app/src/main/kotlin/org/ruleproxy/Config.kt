@@ -19,8 +19,23 @@ internal enum class Mode(val title: String) {
 internal data class Policy(
     val mode: Mode, val ipv6: Boolean, val prefer6: Boolean,
     val apps: Set<String>?, val uids: List<Int>, val self: Int, val sharing: List<String>,
-    val strictPrivateDns: Boolean = false
+    val strictPrivateDns: Boolean = false,
+    val packageUids: Map<String,Int> = emptyMap()
 )
+
+// Resolve the exact selection once, including packages restored from another
+// device. Only current PackageManager answers are eligible. A removed package,
+// a cross-user UID or an alias of RuleProxy must never widen the whitelist.
+internal fun resolveSelection(
+    apps: Set<String>, owner: String, self: Int,
+    uid: (String)->Int?, info: (String)->Int?
+): Map<String,Int> = buildMap {
+    for (pkg in apps) {
+        if (pkg==owner || pkg.isBlank()) continue
+        val current=uid(pkg) ?: info(pkg) ?: continue
+        if (current>=0 && current!=self && current/100000==self/100000) put(pkg,current)
+    }
+}
 
 internal class Ports {
     private val taken = mutableSetOf<Int>()
@@ -65,6 +80,24 @@ private fun rewriteDnsDetour(entry: String): String {
 private fun rewriteDnsList(value: Any?): List<String>? =
     (value as? List<*>)?.mapNotNull { (it as? String)?.let(::rewriteDnsDetour) }?.takeIf { it.isNotEmpty() }
 
+// A fallback-filter domain can only use the fallback list. Adding an endpoint
+// to nameserver alone cannot rescue it. Keep every query on the same proxy,
+// with the same resolver operator, including when Android switches app scope.
+private val alternateDot = Regex(
+    """tls://(8\.8\.8\.8|8\.8\.4\.4|dns\.google|1\.1\.1\.1|1\.0\.0\.1|cloudflare-dns\.com)(?::853)?/?""",
+    RegexOption.IGNORE_CASE
+)
+
+private fun List<String>.withRootDnsRecovery(policy: Policy): List<String> {
+    if (policy.mode != Mode.TPROXY || size != 1) return this
+    val source = single()
+    // Do not reinterpret DIRECT, local resolvers, nonstandard ports, transport
+    // options, hostname overrides or an existing multi-resolver configuration.
+    if (source.substringAfter('#', "") != SELECT) return this
+    val match = alternateDot.matchEntire(source.substringBefore('#')) ?: return this
+    return this + "https://${match.groupValues[1]}/dns-query#$SELECT"
+}
+
 internal fun compileDns(raw: Map<*, *>?, policy: Policy): Map<String, Any> {
     if (raw == null || raw.isEmpty()) {
         return linkedMapOf(
@@ -83,15 +116,19 @@ internal fun compileDns(raw: Map<*, *>?, policy: Policy): Map<String, Any> {
     }
     if (out["enable"] == false) return out
 
-    rewriteDnsList(out["nameserver"])?.let { out["nameserver"] = it }
-    rewriteDnsList(out["fallback"])?.let { out["fallback"] = it }
+    for (key in listOf("nameserver", "fallback")) {
+        rewriteDnsList(out[key])?.let { out[key] = it.withRootDnsRecovery(policy) }
+    }
     (out["nameserver-policy"] as? Map<*, *>)?.let { policyMap ->
         val rewritten = linkedMapOf<String, Any>()
         for ((k, v) in policyMap.entries) {
             val domain = k as? String ?: continue
             when (v) {
-                is String -> rewritten[domain] = rewriteDnsDetour(v)
-                is List<*> -> rewriteDnsList(v)?.let { rewritten[domain] = it }
+                is String -> {
+                    val paths = listOf(rewriteDnsDetour(v)).withRootDnsRecovery(policy)
+                    rewritten[domain] = paths.singleOrNull() ?: paths
+                }
+                is List<*> -> rewriteDnsList(v)?.let { rewritten[domain] = it.withRootDnsRecovery(policy) }
             }
         }
         if (rewritten.isNotEmpty()) out["nameserver-policy"] = rewritten
@@ -170,6 +207,8 @@ internal fun Profile.runtime(p: Ports, policy: Policy): Fields {
     } else null
     val dns = compileDns(source["dns"] as? Map<*, *>, policy)
     val rules = (source["rules"] as? List<*>)?.map { it as String }.orEmpty()
+    // Imported DNS adapters are resolvers, not selectable proxy nodes.
+    val dnsAliases=proxies.filter { it["type"]=="dns" }.map { it.name }.toSet()
     val routing = buildList {
         if (!tun && dns["enable"] != false) {
             val inbound = if (policy.mode == Mode.VPN) "IN-TYPE,SOCKS5" else "IN-NAME,RPTransparent"
@@ -186,7 +225,11 @@ internal fun Profile.runtime(p: Ports, policy: Policy): Fields {
             var target = fields.lastIndex
             while (target>0 && fields[target] in listOf("no-resolve","src")) target--
             require(target>0)
-            if (fields[target] !in listOf("DIRECT","REJECT","REJECT-DROP","PASS")) fields[target] = SELECT
+            fields[target] = when (val action = fields[target]) {
+                "DIRECT","REJECT","REJECT-DROP","PASS" -> action
+                in dnsAliases -> if (dns["enable"]!=false) DNS else action
+                else -> SELECT
+            }
             add(fields.joinToString(","))
         }
         if (rules.none { it.startsWith("MATCH,",true) }) add("MATCH,$SELECT")

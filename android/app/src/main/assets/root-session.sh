@@ -13,7 +13,11 @@ echo RP_AUTH
 IFS= read -r request && [ "$request" = start ] || exit 1
 
 flush_dns() {
-    for net in $(dumpsys dnsresolver 2>/dev/null | awk '/^[[:space:]]*NetId:[[:space:]]*[0-9]+/{print $2}'); do
+    for net in $(dumpsys dnsresolver 2>/dev/null | awk '
+        /^[[:space:]]*[Nn]et[Ii][Dd][[:space:]]*:[[:space:]]*[0-9]+([[:space:]]|$)/ {
+            sub(/^[^:]*:[[:space:]]*/, "")
+            if ($1 > 0 && $1 <= 65535 && !seen[$1]++) print $1
+        }'); do
         case "$net" in ''|*[!0-9]*) continue ;; esac
         # IDnsResolver.flushNetworkCache(netId) only. Legacy network-DNS
         # clearing commands can erase the configured servers themselves.

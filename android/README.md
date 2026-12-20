@@ -31,6 +31,16 @@ VPN Service runs in `:vpn`. In the default controlled mode TPROXY and TUN run in
 
 Android may recreate the foreground owner of an interrupted session. A VPN core failure keeps the existing descriptor during recovery. A controlled Root session requires a confirmed exit and a valid grant. A force stop, permission loss or explicit stop cannot rearm an interrupted Android service.
 
+### TPROXY ROOT and per-app DNS
+
+RuleProxy compiles DNS settings for the current session without writing back to the source profile or WebDAV. A fallback-filter domain may use only its fallback group. A healthy primary resolver alone cannot cover a blocked fallback.
+
+* The pinned [asteriskd v2.5.3](https://github.com/Asterisk4Magisk/asteriskd/tree/83194dd066559702f1b7ac63b8502bf70a5de019) processes TPROXY marks at priority 12999. During Android network validation the supervisor can follow a unique default table for unmarked local UID 0 traffic. This includes other unmarked Root processes. A missing or ambiguous default withdraws the extra rule. With IPv6 enabled on a supported IPv4-only uplink, TPROXY can provide a temporary IPv6 source and scoped routes. The address is visible on the device. Ordinary routes have priority and native IPv6 withdraws the temporary route. RuleProxy leaves simulated ICMP disabled.
+* For a single standard Google Public DNS or Cloudflare DoT endpoint explicitly routed via the selected node, the runtime adds a parallel HTTPS query to the same resolver on port 443. Both transports stay in the same `nameserver`, `fallback` or individual `nameserver-policy` group. No direct resolver is added to that group. This can issue two encrypted queries for an uncached name.
+* Existing multi-server lists, direct or private resolvers, custom ports and resolver parameters are preserved. Disabling DNS disables this behavior. An outage of both paths, the selected node or the DNS needed to find the node can still interrupt connectivity.
+* The controlled service coalesces changes to the default link, including DNS server or address changes that keep the same Android network ID. A node change refreshes DNS caches and retires tagged resolver connections without disconnecting ordinary app sockets. A full network handover can reset all old connections. The independent supervisor reports ready after its DNS setup. The observer can refresh a running independent session when attached.
+* Each startup resolves installed applications to UIDs within the current Android user. Android's system resolver and cache may be shared across applications. An app's own DNS client, cached answers and existing connections may outlive a routing change. This feature never adds unselected packages to the list.
+
 ### VPN without root
 
 1. Select VPN Service, a profile and the intended capture scope. Approve Android's initial consent request. **Connect on startup** is off by default. With it on, the locked boot receiver records only a pending flag. The VPN reads its profile after the first unlock. No profile, token or WebDAV account is copied to device-protected storage.

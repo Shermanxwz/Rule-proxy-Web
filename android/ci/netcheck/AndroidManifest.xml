@@ -1,0 +1,10 @@
+<!-- Standalone network fixture. No launcher, persistent component or permission to
+     inspect other apps. Only the shell can start the instrumentation. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.ruleproxy.netcheck" android:versionCode="1" android:versionName="1">
+    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <application android:label="RuleProxy NetCheck" android:allowBackup="false" />
+    <instrumentation android:name=".Check" android:targetPackage="org.ruleproxy.netcheck" />
+</manifest>
