@@ -285,7 +285,7 @@ case "$action" in
         # grant cannot start a session or cause any other root action.
         [ "${2:-}" = "$permit" ] && [ -f "$permit" ] && [ ! -L "$permit" ] &&
             [ ! -e "$base/stopped" ] && ready_for_apps &&
-            [ "$(cat "$d/mode")" = TPROXY ] && flush_dns
+            grep -qxE 'TUN|TPROXY' "$d/mode" && flush_dns
         exit 0 ;;
     *D*|*M*|x)
         # inotifyd receives the event and path. Only a withdrawal of this

@@ -21,7 +21,9 @@ web_dns = []
 
 
 class Resolver(socketserver.BaseRequestHandler):
-    """Only two names have answers. No upstream DNS or network forwarding."""
+    """Only the fixture names have answers. No network forwarding."""
+    cache_octet = 18
+
     def handle(self):
         data, sock = self.request
         if len(data) < 17 or data[4:6] != b"\0\1":
@@ -32,12 +34,15 @@ class Resolver(socketserver.BaseRequestHandler):
             off += 1 + data[off]
         if off + 5 > len(data) or data[off]:
             return
-        last = HOSTS.get(b".".join(names).lower())
+        name = b".".join(names).lower()
+        cache_probe = name == b"refresh.example.net"
+        last = self.cache_octet if cache_probe else HOSTS.get(name)
         if last:
             web_dns.append((b".".join(names), data[off+1:off+3].hex()))
         answer = b""
         if last and data[off+1:off+5] == b"\0\1\0\1":
-            answer = b"\xc0\x0c\0\1\0\1\0\0\0\6\0\4\xc6\x12\x0a" + bytes([last])
+            ttl = 300 if cache_probe else 6
+            answer = struct.pack("!HHHIH4B", 0xc00c, 1, 1, ttl, 4, 198, 18, 10, last)
         header = data[:2] + b"\x81\x80\0\1" + struct.pack("!H", int(bool(answer))) + b"\0\0\0\0"
         sock.sendto(header + data[12:off+5] + answer, self.client_address)
 

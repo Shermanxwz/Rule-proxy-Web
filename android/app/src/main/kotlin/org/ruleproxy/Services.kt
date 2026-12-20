@@ -215,9 +215,11 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
     // Coalesce on the main dispatcher and never replace a pending handover
     // with a smaller DNS-only refresh. No periodic checks or additional su.
     private fun refreshDns() {
-        if (Store.mode!=Mode.TPROXY || Store.stopping) return
+        if (Store.stopping) return
+        // Every engine can have pooled DNS on the old node. The Android
+        // resolver cache is a separate Root-only operation.
         val core=Store.core ?: return
-        val root=daemon ?: return
+        val root=daemon
         dnsRefresh?.cancel()
         dnsRefresh=Store.scope.launch {
             delay(250)
@@ -225,7 +227,7 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
             withContext(Dispatchers.IO) {
                 core.refreshResolver()
                 ensureActive()
-                root.flushDns()
+                root?.flushDns()
             }
         }
     }
@@ -293,7 +295,7 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
                 if (!direct && links.current==null) main.post { promoteFallback() }
             }
             override fun onLinkPropertiesChanged(network: Network, props: LinkProperties) {
-                if (changes===this && Store.mode==Mode.TPROXY && links.changedPath(network,props.resolverPath())) {
+                if (changes===this && links.changedPath(network,props.resolverPath())) {
                     refreshDns()
                 }
             }

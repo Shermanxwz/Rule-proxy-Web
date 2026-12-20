@@ -311,13 +311,12 @@ internal object Resident {
                 val properties=connectivity.getLinkProperties(activeNetwork)
                 if (activeNetwork!=null) {
                     val handover=observed.available(activeNetwork) && observed.generation>1
-                    val transparent=Store.mode==Mode.TPROXY
-                    val changed=transparent && properties!=null &&
+                    val changed=properties!=null &&
                         observed.changedPath(activeNetwork,properties.resolverPath())
                     if (handover || changed) {
                         if (handover) core.resetUplink() else core.refreshResolver()
                         currentCoroutineContext().ensureActive()
-                        if (transparent && Store.core===core && !Store.stopping) ResidentFiles.signalDnsRefresh()
+                        if (Store.core===core && !Store.stopping) ResidentFiles.signalDnsRefresh()
                     }
                 }
                 val data=runCatching { core.info("connections") }.getOrNull()
