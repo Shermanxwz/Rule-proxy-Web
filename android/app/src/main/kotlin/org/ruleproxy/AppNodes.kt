@@ -76,8 +76,10 @@ internal class AppRoutes(profile: Profile, policy: Policy, ports: Ports) {
                 require(uid in policy.uids && uid!=policy.self && uid>0)
                 val match=if (policy.mode==Mode.VPN) inbound(alias(),ports.browserPort(uid)) else "UID,$uid"
                 for ((site,node) in sites) {
-                    require(siteName("https://$site")==site)
-                    route("AND,(($match),(DOMAIN,$site))",node)
+                    // Reverse DNS may name a shared IP even on unrelated UDP
+                    // connections. A web route is scoped to the launch port.
+                    require(webSite("https://${site.host}:${site.port}")==site)
+                    route("AND,(($match),(DST-PORT,${site.port}),(DOMAIN,${site.host}))",node)
                 }
                 policy.nodes[uid]?.let { route(match,it) }
             }

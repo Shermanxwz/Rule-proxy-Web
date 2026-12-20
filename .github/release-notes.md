@@ -3,7 +3,7 @@
 ### Android · 指定应用节点与分应用联网修复
 
 - 在「设置 → 接管范围 → 选择应用」中，停止代理后点已选应用旁的「默认」，即可指定当前配置中的其他节点。点「跟随默认」撤销。TPROXY ROOT、TUN ROOT 和 Android 10 及以上的 VPN Service 均支持。
-- 网页应用支持识别 Chromium WebAPK 的宿主浏览器。请同时选中两者。同一浏览器中可识别的同域名连接共享指定节点。
+- 网页应用支持识别 Chromium WebAPK 的宿主浏览器。请同时选中两者。同一浏览器中，匹配该域名和端口的连接共用指定节点，包括普通标签页。
 - 切换默认节点时，指定了节点的应用保持原选择。「全部应用」会暂停这些指定，切回后恢复。设置只保存在当前设备和配置中，直连、拒绝和 DNS 规则保持原样。
 
 - Root 守护升级到 `asteriskd 2.5.3`，改善 Android 切换网络和重新验证期间的连接。TPROXY 提前处理代理标记。开启 IPv6 时，兼容的纯 IPv4 网络可为接管范围内的 UID 提供临时 IPv6 路由。
@@ -15,7 +15,7 @@
 ### Android · Per-app nodes and connectivity fixes
 
 - Stop the proxy, open Settings → App scope → Choose apps and tap Default next to a selected app. Pick a node or choose Follow default to reset it. Available in TPROXY ROOT, TUN ROOT and VPN Service on Android 10+.
-- Select the host browser alongside a Chromium WebAPK to route its recognized site. Regular tabs in that browser visiting the same hostname share this route.
+- Select the host browser alongside a Chromium WebAPK to route its recognized site. Regular tabs in that browser visiting the same hostname and port share this route.
 - Pinned apps keep their node when the default changes. All apps suspends pins until you switch back. Assignments stay on this device per profile. Direct, reject and DNS rules still apply.
 
 - Updated the Root supervisor to `asteriskd 2.5.3` for network handovers and Android validation. TPROXY handles marked traffic earlier and can provide UID-scoped routes on supported IPv4-only networks when IPv6 is enabled.

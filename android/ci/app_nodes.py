@@ -13,7 +13,8 @@ from contextlib import ExitStack
 
 PORTS = (19880, 19881, 19882)
 WEB = "org.chromium.webapk.ruleproxytest"
-HOSTS = {b"webapp.example.net": 17, b"browser.example.net": 18}
+# Both origins and the later raw UDP probe deliberately share one IP.
+HOSTS = {b"webapp.example.net": 17, b"browser.example.net": 17}
 web_hits = []
 
 
@@ -139,7 +140,8 @@ def check_web(shell, mode):
     # real browser UID for both pages. The two HTTPS hosts must differ.
     for host, component, tag in [
         (b"webapp.example.net", WEB + "/org.ruleproxy.netcheck.WebShell", b"C"),
-        (b"browser.example.net", "org.ruleproxy.netcheck/.WebHost -d https://browser.example.net/pinned", b"B")
+        (b"browser.example.net", "org.ruleproxy.netcheck/.WebHost -d https://browser.example.net/pinned", b"B"),
+        (b"webapp.example.net", "org.ruleproxy.netcheck/.WebHost -d https://webapp.example.net/pinned", b"C")
     ]:
         before = len(web_hits)
         launched = shell("am start -W -n " + component)

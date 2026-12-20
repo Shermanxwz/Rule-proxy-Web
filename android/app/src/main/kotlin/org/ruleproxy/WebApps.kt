@@ -9,28 +9,33 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 private const val SHELL="org.chromium.webapk.shell_apk."
 internal fun isWebApk(pkg: String)=pkg.startsWith("org.chromium.webapk.")
 
-// Keep only the exact DNS name. Paths and query strings from launch URLs
+// Keep only the route key. Paths and query strings from launch URLs
 // are never written into the runtime, preferences, logs or sync documents.
-internal fun siteName(value: String?): String? {
+internal data class WebSite(val host: String, val port: Int) {
+    val label get()=if (port==443 || port==80) host else "$host:$port"
+}
+
+internal fun webSite(value: String?): WebSite? {
     val url=value?.toHttpUrlOrNull() ?: return null
     val name=url.host.removeSuffix(".")
     if (url.username.isNotEmpty() || url.password.isNotEmpty() || name.length>253 ||
         name.none { it in 'a'..'z' } || '.' !in name) return null
-    return name.takeIf { it.split('.').all { label ->
+    if (url.port !in 1..65535 || !name.split('.').all { label ->
         label.length in 1..63 && !label.startsWith("-") && !label.endsWith("-") &&
             label.all { c -> c in 'a'..'z' || c in '0'..'9' || c=='-' }
-    } }
+    }) return null
+    return WebSite(name,url.port)
 }
 
-internal data class WebApp(val browser: String, val site: String, val label: String)
+internal data class WebApp(val browser: String, val site: WebSite, val label: String)
 
 internal fun PackageManager.webApp(pkg: String): WebApp? {
     if (!isWebApk(pkg)) return null
     return runCatching {
         val meta=getApplicationInfo(pkg,PackageManager.GET_META_DATA).metaData ?: return null
-        val site=siteName(meta.getString(SHELL+"startUrl")) ?: return null
+        val site=webSite(meta.getString(SHELL+"startUrl")) ?: return null
         val scope=meta.getString(SHELL+"scope")
-        if (!scope.isNullOrBlank() && siteName(scope)!=site) return null
+        if (!scope.isNullOrBlank() && webSite(scope)!=site) return null
         val bound=meta.getString(SHELL+"runtimeHost")?.takeIf { it.isNotBlank() }
         // Do not treat an arbitrary app named by manifest data as a browser.
         val intent=Intent(Intent.ACTION_VIEW,Uri.parse("https://example.com/"))
@@ -43,12 +48,12 @@ internal fun PackageManager.webApp(pkg: String): WebApp? {
 }
 
 // A WebAPK launches a host browser. Match its selected browser UID AND
-// its own exact hostname. Never silently add another UID to the app list.
+// its exact hostname and port. Never silently add another UID to the app list.
 internal fun browserRoutes(
     selected: Map<String,Int>, saved: Map<String,String>, resolve: (String)->WebApp?
-): Map<Int,Map<String,String?>> {
+): Map<Int,Map<WebSite,String?>> {
     if (saved.isEmpty()) return emptyMap()
-    val routes=mutableMapOf<Int,MutableMap<String,String?>>()
+    val routes=mutableMapOf<Int,MutableMap<WebSite,String?>>()
     for (pkg in selected.keys.filter(::isWebApk)) {
         val app=resolve(pkg)
         val uid=app?.let { selected[it.browser] }
@@ -61,8 +66,8 @@ internal fun browserRoutes(
         val node=saved[pkg]
         val hosts=routes.getOrPut(uid) { mutableMapOf() }
         if (app.site in hosts && hosts[app.site]!=node) throw UserError(
-            "同一浏览器中同域名的网页应用需选择同一节点",
-            "Web apps on the same host in one browser must use the same node.")
+            "同一浏览器中使用相同域名和端口的网页应用需选择同一节点",
+            "Web apps on the same host and port in one browser must use the same node.")
         hosts[app.site]=node
     }
     return routes.filter { (uid,hosts) ->

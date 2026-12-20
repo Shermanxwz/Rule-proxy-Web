@@ -43,9 +43,9 @@ Stop the proxy, choose a profile and go to **Settings → App scope → Choose a
 
 #### Browser-hosted web apps
 
-A [Chromium WebAPK](https://web.dev/articles/webapks) can open its site through a separate browser UID. Select the browser as well as the web app. RuleProxy asks before adding a browser to the selection. App scope shows the host browser and site when the WebAPK manifest identifies them. Only the hostname is used. URL paths, query strings and page contents are not needed.
+A [Chromium WebAPK](https://web.dev/articles/webapks) can open its site through a separate browser UID. Select the browser as well as the web app. RuleProxy asks before adding a browser to the selection. App scope shows the host browser and site when the WebAPK manifest identifies them. The route uses only the hostname and destination port. URL paths, query strings and page contents are not needed.
 
-With a web app assigned to a node, RuleProxy checks the browser UID and exact hostname before the ordinary browser rule. The same hostname in a regular browser tab shares that assignment. Separate hosts used for sign-in or content, and connections where the hostname is unavailable, follow the browser's route. Paths on a single host and tabs sharing a connection cannot be distinguished. Plain bookmarks have no separate package and use the browser route.
+With a web app assigned to a node, RuleProxy checks the browser UID, exact hostname and destination port before the ordinary browser rule. The same host and port in a regular browser tab shares that assignment. Separate hosts used for sign-in or content, and connections where the hostname is unavailable, follow the browser's route. When multiple sites share an IP, TLS, HTTP and QUIC hostname detection can distinguish them. An obscured hostname or a reused connection can still prevent that distinction. Paths on a single host and tabs sharing a connection cannot be distinguished. Plain bookmarks have no separate package and use the browser route.
 
 ### TPROXY ROOT and per-app DNS
 

@@ -122,8 +122,8 @@ internal fun AppNodePicker(
                         Text(pkg,color=muted,fontSize=12.sp,lineHeight=18.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
                     }
                 }
-                if (web!=null) Text(text("在 ${web.label} 打开 ${web.site} 时，普通标签页也会使用此节点。",
-                    "Tabs in ${web.label} also use this node for ${web.site}."),
+                if (web!=null) Text(text("在 ${web.label} 打开 ${web.site.label} 时，普通标签页也会使用此节点。",
+                    "Tabs in ${web.label} also use this node for ${web.site.label}."),
                     Modifier.padding(horizontal=24.dp,vertical=4.dp),color=muted,fontSize=13.sp,lineHeight=19.sp)
                 else if (members.size>1) Text(text("共享同一 UID 的已选应用会一起更改。","Selected apps sharing this UID use the same node."),
                     Modifier.padding(horizontal=24.dp,vertical=4.dp),color=muted,fontSize=13.sp)

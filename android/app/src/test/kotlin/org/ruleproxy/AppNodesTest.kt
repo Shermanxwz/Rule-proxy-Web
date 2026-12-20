@@ -38,17 +38,25 @@ class AppNodesTest {
     }
 
     @Test fun webApkUsesOnlySelectedBrowserAndExactHost() {
-        assertEquals("app.example.net",siteName("https://App.Example.net/profile?ref=one"))
+        val host=WebSite("app.example.net",443)
+        assertEquals(host,webSite("https://App.Example.net/profile?ref=one"))
+        assertEquals(WebSite(host.host,8443),webSite("https://app.example.net:8443/"))
+        assertEquals(WebSite(host.host,80),webSite("http://app.example.net/"))
         for (url in listOf(null,"file:///x","http://user@example.com","https://10.1.1.1",
             "https://*.example.net","https://x.example.net,DIRECT","https://x.example.net)"))
-            assertNull(siteName(url))
+            assertNull(webSite(url))
         val web="org.chromium.webapk.one"
         val same="org.chromium.webapk.two"
-        val owner=WebApp("browser","app.example.net","Browser")
+        val owner=WebApp("browser",host,"Browser")
         val installed=mapOf("browser" to 10324,web to 10328)
         val saved=mapOf("browser" to "B",web to "C")
         val sites=browserRoutes(installed,saved) { owner }
         assertEquals(mapOf(10324 to mapOf(owner.site to "C")),sites)
+        val alt=WebSite(host.host,8443)
+        val split=browserRoutes(installed+(same to 10329),saved+(same to "B")) {
+            if (it==same) owner.copy(site=alt) else owner
+        }
+        assertEquals(mapOf(host to "C",alt to "B"),split[10324])
         assertThrows(UserError::class.java) { browserRoutes(installed-"browser",saved) { owner } }
         assertThrows(UserError::class.java) { browserRoutes(installed,saved) { null } }
         assertThrows(UserError::class.java) { browserRoutes(installed+(same to 10329),saved) { owner } }
@@ -63,7 +71,7 @@ class AppNodesTest {
                 assertNotEquals(ports.appPort("C"),inlet["port"])
                 "IN-NAME,"+inlet["name"]
             } else "UID,10324"
-            assertEquals("AND,(($browser),(DOMAIN,app.example.net)),RuleProxyApp2",rules.path[0])
+            assertEquals("AND,(($browser),(DST-PORT,443),(DOMAIN,app.example.net)),RuleProxyApp2",rules.path[0])
             assertEquals("$browser,RuleProxyApp1",rules.path[2])
             val follow=browserRoutes(installed,saved-web) { owner }
             val defaults=AppRoutes(sample,policy.copy(nodes=mapOf(10324 to "B"),browsers=follow),Ports())
@@ -131,7 +139,7 @@ class AppNodesTest {
                     val name="NODES-${mode.name}"
                     val dir=File(output).apply { mkdirs() }
                     val withWeb=sample.runtime(p,policy.copy(
-                        browsers=mapOf(10324 to mapOf("webapp.example.net" to "C"))))
+                        browsers=mapOf(10324 to mapOf(WebSite("webapp.example.net",443) to "C"))))
                     File(dir,"$name.json").writeText(JSONObject(withWeb).toString().yamlText())
                     File(dir,"$name.root.json").writeText(root.toString())
                 }

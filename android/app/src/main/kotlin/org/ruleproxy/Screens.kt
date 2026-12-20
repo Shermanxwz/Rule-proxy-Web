@@ -535,7 +535,7 @@ internal fun Apps() {
     // tapping moves the keyed row and can jump an entire screen away.
     val visible=remember(items,search) {
         val term=search.trim()
-        items.filter { it.label.contains(term,true) || it.info.packageName.contains(term,true) || it.web?.site?.contains(term,true)==true }
+        items.filter { it.label.contains(term,true) || it.info.packageName.contains(term,true) || it.web?.site?.label?.contains(term,true)==true }
             .sortedByDescending { it.info.packageName in selectedApps }
     }
     val scroll=rememberLazyListState()
@@ -585,7 +585,7 @@ internal fun Apps() {
                 (assigned!=null || supported && profile.names.size>1 && (!isWebApk(pkg) || web!=null))
             val below=compact && assigned!=null && canPin
             val sub=when {
-                web!=null -> "${web.label} · ${web.site}"
+                web!=null -> "${web.label} · ${web.site.label}"
                 isWebApk(pkg) -> text("未识别到宿主浏览器","Unknown browser host")
                 else -> pkg
             }

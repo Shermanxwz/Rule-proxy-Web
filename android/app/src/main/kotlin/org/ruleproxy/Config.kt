@@ -22,7 +22,7 @@ internal data class Policy(
     val strictPrivateDns: Boolean = false,
     val packageUids: Map<String,Int> = emptyMap(),
     val nodes: Map<Int,String> = emptyMap(),
-    val browsers: Map<Int,Map<String,String?>> = emptyMap()
+    val browsers: Map<Int,Map<WebSite,String?>> = emptyMap()
 )
 
 // Resolve the exact selection once, including packages restored from another
@@ -176,6 +176,8 @@ internal fun compileDns(raw: Map<*, *>?, policy: Policy): Map<String, Any> {
 
 internal fun Profile.runtime(p: Ports, policy: Policy): Fields {
     val appRoutes=AppRoutes(this,policy,p)
+    val webPorts=policy.browsers.values.flatMap { it.keys }.map { it.port }.distinct()
+        .filter { it!=80 && it!=443 }
     val groups = source.entriesFor("proxy-groups")
     val candidates = listOf(active) + (names - active)
     fun selector(name: String) = mapOf("type" to "select","name" to name,"hidden" to (name == PROBE),
@@ -250,8 +252,8 @@ internal fun Profile.runtime(p: Ports, policy: Policy): Fields {
         "log-level" to "error", "unified-delay" to true,"ipv6" to policy.ipv6,
         "geodata-mode" to rules.any { it.contains("GEOIP",true) }, "geodata-loader" to "memconservative",
         "sniffer" to mapOf("enable" to true, "force-dns-mapping" to true, "parse-pure-ip" to true,
-            "sniff" to mapOf("HTTP" to mapOf("ports" to listOf(80,"8080-8880")),
-                "TLS" to mapOf("ports" to listOf(443,853)),"QUIC" to mapOf("ports" to listOf(443)))),
+            "sniff" to mapOf("HTTP" to mapOf("ports" to (listOf(80,"8080-8880") + webPorts.filterNot { it in 8080..8880 })),
+                "TLS" to mapOf("ports" to (listOf(443,853)+webPorts).distinct()),"QUIC" to mapOf("ports" to (listOf(443)+webPorts)))),
         "dns" to dns, "listeners" to listeners, "rules" to routing,
         "proxies" to (proxies.map {
             if (it.name in names && policy.prefer6 && policy.ipv6) it + ("ip-version" to "ipv6-prefer") else it
