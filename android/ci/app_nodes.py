@@ -139,20 +139,27 @@ def bind_apps(shell, mode, cfg, daemon):
     return uids
 
 
-def check_lan_dns(as_uid, selected, outside):
+def check_lan_dns(shell, as_uid, selected, outside):
     # A direct outgoing DNS packet from a selected UID must follow the same
     # resolver as getaddrinfo. Never send test traffic to an external resolver.
     query = b"\x51\x49\x01\x00\x00\x01" + b"\x00"*6 + b"\x06webapp\x07example\x03net\x00\x00\x01\x00\x01"
+    app = shell("am instrument -w -e op landns org.ruleproxy.netcheck/.Check")
+    assert "tcp=fixture" in app and "INSTRUMENTATION_CODE: -1" in app, app[:240]
+    print("PASS TUN installed app, two DNS queries on one TCP connection", flush=True)
     for transport in ("udp", "tcp"):
         udp = transport == "udp"
         wire = query if udp else struct.pack("!H", len(query)) + query
         packet = base64.b64encode(wire).decode()
-        cmd = (f"printf %s {packet} | base64 -d | timeout 5 toybox nc -4 "
+        # nc half-closes its TCP socket at EOF on stdin. A DNS client waits
+        # for the length-prefixed answer before closing the connection.
+        cmd = (f"(printf %s {packet} | base64 -d; sleep 1) | timeout 5 toybox nc -4 "
                f"{'-u ' if udp else ''}-w 2 -W 2 -q 2 10.0.2.2 53 2>/dev/null | base64")
         for uid in (selected, outside):
             answer = base64.b64decode(as_uid(uid, cmd))
             body = answer if udp else answer[2:]
-            matched = body[:2] == query[:2] and b"\xc6\x12\x0a\x11" in body
+            matched = (len(body) >= 12 and body[:2] == query[:2] and body[2] & 128 != 0
+                       and body[3] & 15 == 0 and b"\xc6\x12\x0a\x11" in body
+                       and (udp or answer[:2] == struct.pack("!H", len(body))))
             assert matched == (uid == selected), (uid, transport, len(answer), matched)
         print("PASS TUN local", transport, "DNS, selected UID only", flush=True)
 

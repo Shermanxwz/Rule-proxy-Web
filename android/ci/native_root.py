@@ -245,7 +245,7 @@ def check_engine(mode, fixture=None, crash=False, resolver=None):
                 app_nodes.check_web(shell, mode)
                 app_nodes.check_app(shell, mode, "org.ruleproxy.netcheck", "B")
                 if mode=="TUN":
-                    app_nodes.check_lan_dns(as_uid, 2000, 10321)
+                    app_nodes.check_lan_dns(shell, as_uid, 2000, 10321)
             except AssertionError:
                 trace=shell(f"tail -140 {BASE}/active/error.log")
                 print("\n".join(line for line in trace.splitlines() if re.search("DNS|webapp|browser[.]example|error|[.]17:443",line,re.I))[-2500:])
