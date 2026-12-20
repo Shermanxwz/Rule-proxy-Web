@@ -1,0 +1,11 @@
+<!-- No network permission. A different, installed UID must issue the HTTPS request. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.chromium.webapk.ruleproxytest" android:versionCode="1" android:versionName="1">
+    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35" />
+    <application android:label="Web Notes" android:allowBackup="false">
+        <meta-data android:name="org.chromium.webapk.shell_apk.runtimeHost" android:value="org.ruleproxy.netcheck" />
+        <meta-data android:name="org.chromium.webapk.shell_apk.startUrl" android:value="https://webapp.example.net/pinned" />
+        <meta-data android:name="org.chromium.webapk.shell_apk.scope" android:value="https://webapp.example.net/" />
+        <activity android:name="org.ruleproxy.netcheck.WebShell" android:exported="true" />
+    </application>
+</manifest>

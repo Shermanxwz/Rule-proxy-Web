@@ -91,7 +91,8 @@ class ProfileTest {
         val profile = base.copy(source=base.source + mapOf("dns" to source,
             "rules" to listOf("DOMAIN-SUFFIX,example.com,A","IP-CIDR,198.18.0.0/15,A,no-resolve","MATCH,DIRECT")))
         val original = profile.json().toString()
-        for ((label,policy) in listOf("SELECTED" to scoped, "ALL" to scoped.copy(apps=null,uids=emptyList()))) {
+        for ((label,policy) in listOf("SELECTED" to scoped, "ALL" to scoped.copy(apps=null,uids=emptyList()),
+            "TUN" to scoped.copy(mode=Mode.TUN), "TUN-ALL" to scoped.copy(mode=Mode.TUN,apps=null,uids=emptyList()))) {
             val ports = Ports()
             val runtime = profile.runtime(ports, policy)
             val dns = runtime.getValue("dns") as Map<*, *>
@@ -106,6 +107,7 @@ class ProfileTest {
                 java.io.File(dir,"RESOLVER-$label.json").writeText(JSONObject(runtime).toString().yamlText())
                 val root = daemonConfig("/data/local/tmp/rp-accept/active", policy, ports, dns)
                 java.io.File(dir,"RESOLVER-$label.root.json").writeText(root.toString())
+                java.io.File(dir,"RESOLVER-$label.dns").writeText(policy.tunDnsSpec(ports,dns))
             }
         }
     }
@@ -169,7 +171,7 @@ class ProfileTest {
         assertEquals("tls://dns.google#DIRECT",rules["+.example.test"])
         assertEquals(compiled,compileDns(compiled,scoped))
         for (mode in listOf(Mode.TUN,Mode.VPN)) {
-            assertEquals(upgraded.take(1),compileDns(raw,scoped.copy(mode=mode))["nameserver"])
+            assertEquals(upgraded,compileDns(raw,scoped.copy(mode=mode))["nameserver"])
         }
         for (list in listOf(
             listOf("tls://8.8.8.8#DIRECT"), listOf("tls://8.8.8.8"),
@@ -237,6 +239,15 @@ class ProfileTest {
             assertTrue(probe.toString().contains(ports.password))
             assertFalse(base.json().toString().contains(ports.password))
             assertEquals(mode==Mode.TUN,(data["tun"] as? Map<*,*>)?.get("enable")==true)
+            val dnsListeners=data.entriesFor("listeners").filter { it["type"]=="tunnel" }
+            if (mode==Mode.TUN) {
+                assertEquals(listOf("127.0.0.1","::1"),dnsListeners.map { it["listen"] })
+                for (item in dnsListeners) {
+                    assertEquals(ports.transparent,item["port"])
+                    assertEquals(DNS,item["proxy"])
+                    assertEquals(listOf("tcp","udp"),item["network"])
+                }
+            } else assertTrue(dnsListeners.isEmpty())
             assertFalse(data.entriesFor("listeners").any { it["type"]=="tun" })
             assertEquals(mode==Mode.TPROXY,data.entriesFor("listeners").any { it["type"]=="tproxy" })
         }
@@ -259,6 +270,7 @@ class ProfileTest {
                 if (mode!=Mode.VPN) {
                     val root=daemonConfig("/data/local/tmp/rp-accept/active",policy,ports,runtime.getValue("dns") as Map<*,*>)
                     java.io.File(dir, "${mode.name}.root.json").writeText(root.toString())
+                    java.io.File(dir, "${mode.name}.dns").writeText(policy.tunDnsSpec(ports,runtime["dns"] as Map<*,*>))
                 }
             }
         }
@@ -296,6 +308,10 @@ class ProfileTest {
                 val global = cfg.runtime(ports,policy.copy(apps=null))["tun"] as Map<*,*>
                 assertEquals(listOf(10321),global["exclude-uid"])
                 assertFalse("include-uid" in global)
+                val dns=runtime["dns"] as Map<*,*>
+                assertEquals("${ports.transparent} 6 only 0 1051 1052 2000 10324 10328\n",policy.tunDnsSpec(ports,dns))
+                assertEquals("${ports.transparent} 4 except 10321\n",policy.copy(apps=null,ipv6=false).tunDnsSpec(ports,dns))
+                assertEquals("off\n",policy.tunDnsSpec(ports,mapOf("enable" to false)))
             } else {
                 val scope = root.getJSONObject("network").getJSONObject("appPolicy")
                 val uids = scope.getJSONArray("uids")
@@ -307,6 +323,7 @@ class ProfileTest {
                 val name = "SCOPED-${mode.name}"
                 java.io.File(dir,"$name.json").writeText(JSONObject(runtime).toString().yamlText())
                 java.io.File(dir,"$name.root.json").writeText(root.toString())
+                java.io.File(dir,"$name.dns").writeText(policy.tunDnsSpec(ports,runtime["dns"] as Map<*,*>))
             }
         }
     }

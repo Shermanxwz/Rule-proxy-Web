@@ -9,6 +9,7 @@ import android.os.Bundle;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.InputStreamReader;
 import java.net.DatagramPacket;
@@ -152,10 +153,86 @@ public final class Check extends Instrumentation {
         }
     }
 
+    // The matching GitHub-hosted test server only speaks two synthetic replies.
+    // Exercise unconnected, wildcard-bound UDP as used by QUIC clients as well
+    // as TCP. Do not bind either socket to a particular Android Network.
+    private void route(Bundle result) throws Exception {
+        awaitDefaultNetwork(result);
+        InetAddress dest = InetAddress.getByName("198.18.10.17");
+        try (Socket socket = new Socket()) {
+            socket.connect(new java.net.InetSocketAddress(dest, 8080), 4000);
+            socket.setSoTimeout(5000);
+            socket.getOutputStream().write(("GET /pinned HTTP/1.1\r\nHost: app.example.net\r\n"
+                    + "Connection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+            BufferedReader input = new BufferedReader(new InputStreamReader(
+                    socket.getInputStream(), StandardCharsets.US_ASCII));
+            for (String line; (line = input.readLine()) != null;) {
+                if (line.matches("exit-[ABC]")) result.putString("tcp", line);
+            }
+        }
+        try (DatagramSocket socket = new DatagramSocket()) {
+            socket.setSoTimeout(5000);
+            byte[] data = "rp-route".getBytes(StandardCharsets.US_ASCII);
+            socket.send(new DatagramPacket(data, data.length, dest, 18888));
+            DatagramPacket reply = new DatagramPacket(new byte[32], 32);
+            socket.receive(reply);
+            if (!dest.equals(reply.getAddress()) || reply.getPort() != 18888)
+                throw new IllegalStateException("unexpected sender");
+            String value = new String(reply.getData(), 0, reply.getLength(), StandardCharsets.US_ASCII);
+            if (value.matches("exit-[ABC]")) result.putString("udp", value);
+        }
+    }
+
+    private void lanDns(Bundle result) throws Exception {
+        awaitDefaultNetwork(result);
+        // Only the isolated emulator's host alias. Never probe a public resolver.
+        try (Socket socket = new Socket()) {
+            socket.connect(new java.net.InetSocketAddress("10.0.2.2", 53), 4000);
+            socket.setSoTimeout(4000);
+            DataOutputStream out = new DataOutputStream(socket.getOutputStream());
+            DataInputStream in = new DataInputStream(socket.getInputStream());
+            byte[] q = new byte[]{81, 73, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0,
+                6, 'w','e','b','a','p','p', 7, 'e','x','a','m','p','l','e',
+                3, 'n','e','t', 0, 0, 1, 0, 1};
+            for (int count=0; count<2; count++) {
+                q[1]++;
+                out.writeShort(q.length);
+                out.write(q);
+                out.flush();
+                int n = in.readUnsignedShort();
+                if (n < q.length + 16 || n > 4096) return;
+                byte[] response = new byte[n];
+                in.readFully(response);
+                if (response[0]!=q[0] || response[1]!=q[1] || (response[2]&128)==0 ||
+                    (response[3]&15)!=0 || response[7]!=1 || (response[n-4]&255)!=198 ||
+                    response[n-3]!=18 || response[n-2]!=10 || response[n-1]!=17) return;
+            }
+            result.putString("tcp", "fixture");
+        }
+    }
+
     @Override public void onStart() {
         Bundle result = new Bundle();
         int status = Activity.RESULT_CANCELED;
         try {
+            if ("landns".equals(operation)) {
+                lanDns(result);
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
+            if ("webdns".equals(operation)) {
+                Network network = awaitDefaultNetwork(result);
+                ConnectivityManager manager = getTargetContext().getSystemService(ConnectivityManager.class);
+                result.putString("resolvers", manager.getLinkProperties(network).getDnsServers().toString());
+                result.putString("target", InetAddress.getByName("webapp.example.net").getHostAddress());
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
+            if ("route".equals(operation)) {
+                route(result);
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
             if (!valid(name)) throw new IllegalArgumentException();
             InetAddress loopback = InetAddress.getByName("127.0.0.1");
             try (DatagramSocket dns = new DatagramSocket(DNS, loopback);

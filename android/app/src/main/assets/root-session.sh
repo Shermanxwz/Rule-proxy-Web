@@ -12,44 +12,7 @@ pdns_file="$dir/private_dns.orig"
 echo RP_AUTH
 IFS= read -r request && [ "$request" = start ] || exit 1
 
-flush_dns() {
-    for net in $(dumpsys dnsresolver 2>/dev/null | awk '
-        /^[[:space:]]*[Nn]et[Ii][Dd][[:space:]]*:[[:space:]]*[0-9]+([[:space:]]|$)/ {
-            sub(/^[^:]*:[[:space:]]*/, "")
-            if ($1 > 0 && $1 <= 65535 && !seen[$1]++) print $1
-        }'); do
-        case "$net" in ''|*[!0-9]*) continue ;; esac
-        # IDnsResolver.flushNetworkCache(netId) only. Legacy network-DNS
-        # clearing commands can erase the configured servers themselves.
-        service call dnsresolver 11 i32 "$net" >/dev/null 2>&1 || true
-    done
-}
-
-# Android 13+ DnsResolver defaults to OPPORTUNISTIC Private DNS (DoH3/DoT),
-# bypassing port-53 DNS hijacking on public resolvers. Temporarily switch
-# opportunistic mode to off while preserving explicit Strict ("hostname") DNS.
-disable_opportunistic_dns() {
-    cur=$(settings get global private_dns_mode 2>/dev/null || true)
-    case "$cur" in
-        hostname|off) ;;
-        *)
-            [ -f "$pdns_file" ] || printf '%s\n' "$cur" > "$pdns_file"
-            settings put global private_dns_mode off >/dev/null 2>&1 || true
-            ;;
-    esac
-}
-
-restore_opportunistic_dns() {
-    [ -f "$pdns_file" ] || return 0
-    orig=$(cat "$pdns_file" 2>/dev/null || true)
-    rm -f "$pdns_file"
-    [ "$(settings get global private_dns_mode 2>/dev/null || true)" = off ] || return 0
-    if [ -z "$orig" ] || [ "$orig" = null ]; then
-        settings delete global private_dns_mode >/dev/null 2>&1 || true
-    else
-        settings put global private_dns_mode "$orig" >/dev/null 2>&1 || true
-    fi
-}
+# ROOT_DNS_HELPERS
 
 # AsteriskMETA and RuleProxy share the abstract control socket. Never address a
 # supervisor until both its executable and the PID in its snapshot match.
@@ -92,6 +55,7 @@ tun_free() {
 if [ "$4" = TUN ] && ! tun_free "$5" "$6"; then echo RP_CONFLICT; exit 2; fi
 
 echo RP_FILES
+tun_dns_release || exit 2
 set -e
 mkdir -p "$dir"
 chmod 700 "$dir"
@@ -101,7 +65,7 @@ for binary in mihomo asteriskd; do
     chmod 700 "$binary.new"
     mv -f "$binary.new" "$binary"
 done
-for item in geoip.dat geosite.dat country.mmdb GeoLite2-ASN.mmdb daemon.json config.yaml; do
+for item in geoip.dat geosite.dat country.mmdb GeoLite2-ASN.mmdb daemon.json config.yaml tun-dns; do
     cp "$home/$item" "$item.new"
     mv -f "$item.new" "$item"
 done
@@ -117,6 +81,7 @@ for tick in $(seq 1 110); do
     if same_owner "$pid"; then
         case "$snapshot" in
             *'"phase":"running"'*)
+                tun_dns_start "$4" "$dir" || break
                 disable_opportunistic_dns
                 flush_dns
                 # Wait for either the parent's flush/stop/EOF or the supervisor,
@@ -157,8 +122,8 @@ if [ -z "$listener" ]; then
     result=$?
 fi
 restore_opportunistic_dns
-if [ ! -e "/proc/$pid/exe" ] && ! socket_busy; then
-    rm -f config.yaml daemon.json
+if tun_dns_release && [ ! -e "/proc/$pid/exe" ] && ! socket_busy; then
+    rm -f config.yaml daemon.json tun-dns
     if [ "$4" != TUN ] || tun_free "$5" "$6"; then
         flush_dns
         echo RP_EXIT

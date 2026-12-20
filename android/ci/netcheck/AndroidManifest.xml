@@ -1,10 +1,21 @@
-<!-- Standalone network fixture. No launcher, persistent component or permission to
-     inspect other apps. Only the shell can start the instrumentation. -->
+<!-- Standalone browser and network fixtures. For isolated test devices only. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="org.ruleproxy.netcheck" android:versionCode="1" android:versionName="1">
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <application android:label="RuleProxy NetCheck" android:allowBackup="false" />
+    <application android:label="RuleProxy NetCheck" android:allowBackup="false" android:networkSecurityConfig="@xml/web">
+        <activity android:name="org.ruleproxy.netcheck.WebHost" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:scheme="https" android:host="example.com"/>
+                <data android:scheme="https" android:host="www.example.com"/>
+                <data android:scheme="https" android:host="webapp.example.net"/>
+                <data android:scheme="https" android:host="browser.example.net"/>
+            </intent-filter>
+        </activity>
+    </application>
     <instrumentation android:name=".Check" android:targetPackage="org.ruleproxy.netcheck" />
 </manifest>

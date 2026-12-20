@@ -2,12 +2,18 @@
 
 ## 0.5.8
 
+- Android 支持为各个选中应用指定代理节点。停止代理，进入「设置 → 接管范围 → 选择应用」，点已选应用旁的「默认」即可指定节点。点「跟随默认」撤销。TPROXY ROOT、TUN ROOT 和 Android 10 及以上的 VPN Service 均支持。
 - Root 守护升级到 `asteriskd 2.5.3`，改善 Android 切换网络和重新验证期间的连接。TPROXY 提前处理代理标记。开启 IPv6 时，兼容的纯 IPv4 网络可为接管范围内的 UID 提供临时 IPv6 路由。
-- Android 修复了 TPROXY ROOT 下部分应用能连接 IP、却在解析域名时断网的问题。对单独经节点转发的标准 Google 或 Cloudflare DoT，运行时并行尝试同一服务的 DoH。保留原有 DNS 分组、代理路径与同步文件。
+- Chromium WebAPK 可关联宿主浏览器并为指定域名和端口选择节点。同一浏览器中访问相同域名和端口的标签页共用该节点。
+- TUN ROOT 补充处理内网 DNS 查询，保留普通局域网直连。
+- Android 修复了部分应用能连接 IP、却在解析域名时断网的问题。对单独经节点转发的标准 Google 或 Cloudflare DoT，运行时并行尝试同一服务的 DoH。保留原有 DNS 分组、代理路径与同步文件。
 - 切换节点或默认网络上的 DNS、地址、网关变化时刷新解析状态。独立守护完成 DNS 初始化后才报告就绪。启动时统一读取所选应用的 UID，保持分应用范围。
 - 可覆盖安装。若首页提示独立守护仍在运行旧版，请停止再启动一次。Windows 和 Linux 仅同步版本号与文档。
+- Assign nodes per app from the new selector beside each selected application. TPROXY ROOT and TUN ROOT use Android UIDs. VPN Service supports pins on Android 10 and later. The selection is local to the profile and leaves DNS, direct and reject rules intact.
 - Updated the Root supervisor to `asteriskd 2.5.3` for network handovers and Android validation. TPROXY handles marked traffic earlier and can provide UID-scoped routes on supported IPv4-only networks when IPv6 is enabled.
-- Android TPROXY ROOT adds a same-provider HTTPS path for a single standard proxied Google or Cloudflare DNS-over-TLS resolver. Both encrypted paths use the selected node. DNS groups, source profiles and sync files stay intact.
+- Chromium WebAPKs can use a chosen node for the site's hostname and port in their selected browser, including ordinary tabs for the same destination.
+- TUN ROOT now handles DNS on private networks within the app scope and preserves other LAN routes.
+- All three Android engines add a same-provider HTTPS path for a single standard proxied Google or Cloudflare DNS-over-TLS resolver. Both encrypted paths use the default node. DNS groups, source profiles and sync files stay intact.
 - Refresh resolver state after node or link changes. Report independent Root readiness after DNS setup and use one package-to-UID mapping throughout startup. Install over the previous APK. Stop and start once if the dashboard reports an older independent session. Desktop changes are limited to versioning and documentation.
 
 ## 0.5.7

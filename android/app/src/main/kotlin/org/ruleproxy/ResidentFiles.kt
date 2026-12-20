@@ -45,7 +45,7 @@ internal object ResidentFiles {
     private val app get()=Store.app
     private val script by lazy {
         require(app.packageName in setOf("org.ruleproxy.android","org.ruleproxy.android.debug"))
-        app.assets.open("resident.sh").bufferedReader().use { it.readText() }
+        app.rootProgram("resident.sh")
             .replace("__PACKAGE__",app.packageName)
             .replace("__VERSION_CODE__",BuildConfig.VERSION_CODE.toString())
     }
@@ -119,6 +119,7 @@ internal object ResidentFiles {
             }
             fun put(name: String,value: String)=File(source,name).persist(value.toByteArray())
             put("mode",policy.mode.name)
+            put("tun-dns",policy.tunDnsSpec(ports,config.getValue("dns") as Map<*,*>))
             put("apps",apps)
             put("uid",uid.toString())
             put("config.yaml",JSONObject(config).toString().yamlText())

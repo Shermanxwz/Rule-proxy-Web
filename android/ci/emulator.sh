@@ -41,7 +41,11 @@ for mode in TPROXY TUN VPN; do
   adb shell "$work/mihomo" -t -d "$work" -f "$work/config.yaml"
   echo "PASS native configuration $mode"
 done
-python3 -u ci/native_root.py
+# Collect both independent routing verdicts, also when one fixture fails.
+native_status=0
+python3 -u ci/native_root.py || native_status=$?
+SSL_CERT_FILE="$RUNNER_TEMP/dav.crt" python3 -u ci/app_nodes_vpn.py
+if [ "$native_status" != 0 ]; then exit "$native_status"; fi
 SSL_CERT_FILE="$RUNNER_TEMP/dav.crt" python3 -u ci/acceptance.py
 if [[ "$GITHUB_REF" == "refs/heads/main" && "$GITHUB_EVENT_NAME" != pull_request ]]; then
   adb install --no-incremental -r RuleProxy-*.apk

@@ -64,6 +64,18 @@ class PullRequestPrivacyTests(unittest.TestCase):
             self.identity = b"ordinary user"
             self.assertIn(self.mailbox, self.gate.commit_metadata(self.commit))
 
+    def test_descriptive_github_merge_keeps_author_body_and_other_committer_checks(self):
+        with patch.dict(os.environ, {"GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/main"}):
+            self.subject = b"Android network recovery (#17)"
+            self.assertNotIn(self.mailbox, self.gate.commit_metadata(self.commit))
+            self.assertIn(self.mailbox, self.gate.commit_metadata(self.parents[0]))
+            for subject in (b"Merge #17", b"Task (#17) extra", b"Task (#0)", b"Task (#x)"):
+                self.subject = subject
+                self.assertIn(self.mailbox, self.gate.commit_metadata(self.commit))
+            self.subject = b"Android network recovery (#17)"
+            self.identity = b"Someone else"
+            self.assertIn(self.mailbox, self.gate.commit_metadata(self.commit))
+
     def test_push_parent_missing_event_and_different_merge_are_strict(self):
         for change in ({"GITHUB_EVENT_NAME": "push"}, {"GITHUB_REF": "refs/heads/main"},
                        {"GITHUB_EVENT_PATH": ""}, {"GITHUB_SHA": "4" * 40}):

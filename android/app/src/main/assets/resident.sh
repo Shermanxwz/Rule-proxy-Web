@@ -18,41 +18,7 @@ owner="RuleProxy independent root v1 $pkg"
 [ "$(id -u)" = 0 ] || exit 1
 action=${1:-status}
 
-flush_dns() {
-    for net in $(dumpsys dnsresolver 2>/dev/null | awk '
-        /^[[:space:]]*[Nn]et[Ii][Dd][[:space:]]*:[[:space:]]*[0-9]+([[:space:]]|$)/ {
-            sub(/^[^:]*:[[:space:]]*/, "")
-            if ($1 > 0 && $1 <= 65535 && !seen[$1]++) print $1
-        }'); do
-        case "$net" in ''|*[!0-9]*) continue ;; esac
-        # IDnsResolver.flushNetworkCache(netId) only. Legacy network-DNS
-        # clearing commands can erase the configured servers themselves.
-        service call dnsresolver 11 i32 "$net" >/dev/null 2>&1 || true
-    done
-}
-
-disable_opportunistic_dns() {
-    cur=$(settings get global private_dns_mode 2>/dev/null || true)
-    case "$cur" in
-        hostname|off) ;;
-        *)
-            [ -f "$pdns_file" ] || printf '%s\n' "$cur" > "$pdns_file"
-            settings put global private_dns_mode off >/dev/null 2>&1 || true
-            ;;
-    esac
-}
-
-restore_opportunistic_dns() {
-    [ -f "$pdns_file" ] || return 0
-    orig=$(cat "$pdns_file" 2>/dev/null || true)
-    rm -f "$pdns_file"
-    [ "$(settings get global private_dns_mode 2>/dev/null || true)" = off ] || return 0
-    if [ -z "$orig" ] || [ "$orig" = null ]; then
-        settings delete global private_dns_mode >/dev/null 2>&1 || true
-    else
-        settings put global private_dns_mode "$orig" >/dev/null 2>&1 || true
-    fi
-}
+# ROOT_DNS_HELPERS
 
 fail() { echo "$1"; exit 1; }
 safe_slot() {
@@ -162,6 +128,7 @@ watch_session() {
         if [ "$(readlink "/proc/$observer/exe" 2>/dev/null)" = "$(readlink -f /system/bin/inotifyd)" ]; then
             kill -TERM "$observer" 2>/dev/null
         fi
+        tun_dns_release || atomic failure RP_UNCONFIRMED
         restore_opportunistic_dns
         flush_dns
     }
@@ -171,6 +138,7 @@ watch_session() {
         generation=$id
         slot="$base/$generation"
         busy && reject RP_BUSY
+        tun_dns_release || reject RP_UNCONFIRMED
         mode=$(cat "$slot/mode")
         if [ "$mode" = TUN ] && ! tun_free; then reject RP_CONFLICT; fi
         (cd "$slot" && sha256sum -c checksums >/dev/null) || reject RP_FILES
@@ -185,6 +153,7 @@ watch_session() {
         for n in $(seq 1 125); do
             [ -e "/proc/$child/exe" ] || break
             if running && [ "$pid" = "$child" ]; then
+                tun_dns_start "$mode" "$slot" || break
                 disable_opportunistic_dns
                 flush_dns
                 printf '%s\n' "$pid" >"$slot/dns-ready.tmp" &&
@@ -202,6 +171,7 @@ watch_session() {
         fi
         since=$(date +%s)
         wait "$child"
+        tun_dns_release || reject RP_UNCONFIRMED
         rm -f "$base/pid"
         flush_dns
         [ ! -e "$base/stopped" ] || exit 0
@@ -240,7 +210,7 @@ publish() {
         for binary in asteriskd mihomo; do
             cp "$libs/lib$binary.so" "$binary" && chmod 700 "$binary" || exit 1
         done
-        for item in uid apps mode daemon.json config.yaml control; do
+        for item in uid apps mode tun-dns daemon.json config.yaml control; do
             [ -f "$src/$item" ] && [ ! -L "$src/$item" ] || exit 1
             cp "$src/$item" "$item" && chmod 600 "$item" || exit 1
         done
@@ -251,7 +221,7 @@ publish() {
         grep -qxE 'TUN|TPROXY' mode || exit 1
         printf '%s\n' "$apk_version" > apk-version || exit 1
         : > require-ready || exit 1
-        sha256sum config.yaml daemon.json control uid apps mode apk-version asteriskd mihomo \
+        sha256sum config.yaml daemon.json control uid apps mode tun-dns apk-version asteriskd mihomo \
             geoip.dat geosite.dat country.mmdb GeoLite2-ASN.mmdb > checksums || exit 1
         chmod 700 manager.sh || exit 1
         mv -f manager.sh "$base/manager.sh"
@@ -289,6 +259,7 @@ shutdown_session() {
     if read_slot active && [ "$(cat "$base/$id/mode")" = TUN ] && ! tun_free; then
         fail RP_UNCONFIRMED
     fi
+    tun_dns_release || fail RP_UNCONFIRMED
     restore_opportunistic_dns
     flush_dns
     rm -f "$base/failure"

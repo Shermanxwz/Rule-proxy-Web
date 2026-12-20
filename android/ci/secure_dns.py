@@ -171,6 +171,11 @@ def configure(shell, config, daemon):
             f"DOMAIN-SUFFIX,{zone[2:]},DIRECT" for zone in config["dns"]["nameserver-policy"]
         ]
     policy = daemon["network"]["appPolicy"]
+    if "include-uid" in config.get("tun", {}):
+        uid = int(shell(f"stat -c %u /data/user/0/{PKG}"))
+        assert 10000 <= uid < 20000
+        config["tun"]["include-uid"] = [uid if old == 10324 else old for old in config["tun"]["include-uid"]]
+        assert uid in config["tun"]["include-uid"] and 2000 in config["tun"]["include-uid"]
     if policy["mode"] == "whitelist":
         uid = int(shell(f"stat -c %u /data/user/0/{PKG}"))
         assert 10000 <= uid < 20000 and uid not in policy["bypassUids"]
@@ -245,5 +250,7 @@ def run(adb, check_engine):
         with peer() as server:
             for scope in ("SELECTED", "ALL", "SELECTED", "VISION"):
                 check_engine("TPROXY", "RESOLVER-" + scope, resolver=server)
+            for scope in ("TUN", "TUN-ALL"):
+                check_engine("TUN", "RESOLVER-" + scope, resolver=server)
     finally:
         adb("uninstall", PKG)

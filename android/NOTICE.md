@@ -10,7 +10,7 @@ Derived from [AsteriskMETA v1.3.5](https://github.com/Asterisk4Magisk/AsteriskME
 - [@meow-rs/meow-rs](https://github.com/meow-rs/meow-rs)
 - [@MetaCubeX/ClashMetaForAndroid](https://github.com/MetaCubeX/ClashMetaForAndroid)
 - [@Asterisk4Magisk/AndroidLibClashLite](https://github.com/Asterisk4Magisk/AndroidLibClashLite)
-- [@heiher/hev-socks5-tunnel](https://github.com/heiher/hev-socks5-tunnel)
+- [@heiher/hev-socks5-tunnel](https://github.com/heiher/hev-socks5-tunnel) with RuleProxy changes in [hevtun/src/main/patches](hevtun/src/main/patches) for lifecycle handling and per-flow selection of a local SOCKS listener in Android VPN mode.
 - [@topjohnwu/libsu](https://github.com/topjohnwu/libsu)
 - [@android/material3](https://developer.android.com/develop/ui/compose/designsystems/material3)
 - [@MetaCubeX/meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat)
