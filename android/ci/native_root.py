@@ -38,6 +38,11 @@ def snapshot():
         if p.returncode:
             raise RuntimeError((cmd,p.returncode,p.stderr[:240]))
         result[cmd] = [line.strip() for line in p.stdout.splitlines()]
+    # 2.5.x may provision a scoped IPv6 route on an IPv4-only uplink.
+    # Address and table lifetimes are independent of the policy rules.
+    for cmd, marker in (("ip -6 route show table all", "table 28661"),
+                        ("ip -6 addr show", "2001:db8:a57e:7269:")):
+        result[cmd] = [line.strip() for line in shell(cmd).splitlines() if marker in line]
     return result
 
 
@@ -122,6 +127,17 @@ def check_sparse_scope(mode, during, request):
             uids = {int(m[1]) for r in rules if r.startswith("-A "+chain+" ")
                     if (m := re.search(r"--uid-owner (\d+)", r))}
             assert uids == {0,1051,1052,2000,10324,10328}, (family,uids)
+        extra = [r for r in during["ip -6 rule show"] if r.startswith("31990:")]
+        if extra:
+            included = set()
+            for row in extra:
+                span = re.search(r"uidrange (\d+)-(\d+)", row)
+                assert span and "lookup 28661" in row, row
+                low, high = map(int, span.groups())
+                assert 0 <= high - low <= 1, row
+                included.update(range(low, high + 1))
+            assert included == {0,1051,1052,2000,10324,10328}, (included, extra)
+            print("PASS IPv6 fallback UID ranges exclude neighbours and the controller")
         check_default_tracking(during)
         # A synthetic in-core host answer proves receipt before private CIDR bypass.
         # An unselected UID querying the same address must never see that answer.

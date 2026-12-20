@@ -54,6 +54,15 @@ class Peer(BaseHTTPRequestHandler):
             return
         server.attempts.append((port, "blocked" if port in server.blocked else "open"))
         self.close_connection = True
+        stall = server.stall
+        if stall is not None and port == "853":
+            # No reply, even at the CONNECT layer. The test opens the gate
+            # only after Android has received a real HTTP response via DoH.
+            started, done, expired = stall
+            started.set()
+            if not done.wait(12):
+                expired.set()
+            return
         if port in server.blocked:
             self.send_response(503)
             self.send_header("Connection", "close")
@@ -113,6 +122,7 @@ def peer():
         server.local_tls.load_cert_chain(cert, key)
         server.local_tls.set_alpn_protocols(["http/1.1"])
         server.blocked = {"853"}
+        server.stall = None
         server.attempts, server.answers, server.errors, server.requests = [], [], [], 0
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
@@ -204,18 +214,27 @@ def exercise(shell, server, fixture):
     query("bound", "443", True, "bound")
     assert server.requests - before == 5, server.requests
     if fixture.endswith("VISION"):
+        gate = threading.Event(), threading.Event(), threading.Event()
+        server.stall = gate
+        try:
+            query("wait", "443", True)
+            assert gate[0].is_set() and not gate[2].is_set(), "DoH must complete during the blocked DoT connection"
+        finally:
+            server.stall = None
+            gate[1].set()
+        print("PASS DNS and HTTP finished while DoT was still waiting", flush=True)
         # Fail closed when both secure paths are unavailable. Recovery must
         # work for the identical name without restarting the proxy/engine.
         server.blocked = {"443", "853"}
         pos = len(server.attempts)
         failed = shell(f"am instrument -w -e name scopesilent.example.com {PKG}/.Check")
         assert "resolver=negative" in failed and "queries=0" in failed, failed
-        assert server.requests == before + 5 and set(server.attempts[pos:]) == {
+        assert server.requests == before + 6 and set(server.attempts[pos:]) == {
             ("443", "blocked"), ("853", "blocked")
         }, server.attempts[pos:]
         server.blocked = {"853"}
         query("silent", "443", True)
-        assert server.requests == before + 6, server.requests
+        assert server.requests == before + 7, server.requests
         print("PASS secure DNS outage and same-name recovery without engine restart", flush=True)
     print("PASS", fixture, "real application UID, explicitly bound network, cold and warm Android resolver, DoT and DoH fault reversal, HTTP through selected node", flush=True)
 
