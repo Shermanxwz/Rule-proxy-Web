@@ -17,6 +17,9 @@ class Control:
     def status(self):
         return {"state": self.state, "pid": 77 if self.state == 4 else 0}
 
+    def engine_created(self, pid, expected):
+        return 12345678
+
     def verify(self, _metadata):
         self.calls.append("verify")
 
@@ -150,6 +153,31 @@ class BrokerTests(unittest.TestCase):
             self.handle()
         self.assertEqual(self.broker._config.read_bytes(), original)
         self.assertEqual(self.control.state, 4)
+
+    def test_service_restart_releases_only_the_exact_previous_engine(self):
+        self.handle()
+        other = service.Broker(self.broker.metadata, self.control)
+        marker = other._engine_marker
+        self.assertTrue(marker.is_file())
+        with mock.patch.object(self.control, "engine_created", return_value=888):
+            other.recover_engine()
+        self.assertEqual(self.control.state, 4)
+        original = other._config.read_bytes()
+        other._config.write_bytes(b"external policy")
+        other.recover_engine()
+        self.assertEqual(self.control.state, 4)
+        other._config.write_bytes(original)
+        other.recover_engine()
+        self.assertEqual(self.control.state, 1)
+        self.assertFalse(marker.exists())
+        self.control.state = 4
+        other.recover_engine()
+        self.assertEqual(self.control.state, 4)
+
+    def test_normal_stop_removes_recovery_receipt(self):
+        self.handle()
+        self.handle("stop")
+        self.assertFalse(self.broker._engine_marker.exists())
 
     def test_service_restart_restores_only_its_interrupted_sample(self):
         import hashlib

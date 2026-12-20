@@ -302,7 +302,7 @@ def verify_selected_paths(paths, compiled=None, **directories):
         raise ProxyError("invalid_policy", "所选程序不存在或无法安全核对安装目录，请重新选择。") from exc
 
 
-def load_deployment(root: Path, *, secure=True) -> dict:
+def load_deployment(root: Path, *, secure=True, for_upgrade=False) -> dict:
     root = Path(root).absolute()
     expected = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "RuleProxy-Web"
     if os.path.normcase(str(root)) != os.path.normcase(str(expected.absolute())):
@@ -332,7 +332,15 @@ def load_deployment(root: Path, *, secure=True) -> dict:
                 "ruleproxy/windows_proxy_pins.py", "ruleproxy/windows_proxy_client.py",
                 "ruleproxy/windows_proxy_runtime.py", "ruleproxy/windows_proxy_selection.py",
                 "ruleproxy/windows_proxy_diagnostics.py", "ruleproxy/windows_proxy_sample.py",
-                "ruleproxy/windows_app_guard.py", "ruleproxy/app_routes.py"}
+                "ruleproxy/windows_app_guard.py"}
+    # Setup runs the new verifier against the previous protected installation.
+    # Never allow a running controller to omit the new routing code.
+    legacy = "ruleproxy/app_routes.py" not in value.get("files", {})
+    if legacy:
+        required |= {"package-manifest.json", "ruleproxy/windows_local_ipc.py",
+                     "ruleproxy/windows_gemini_native_proxy.py"}
+    else:
+        required.add("ruleproxy/app_routes.py")
     if "global_backend_version" in value:
         expected_state = Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "RuleProxy-Web/global"
         if (type(value["global_backend_version"]) is not int or value["global_backend_version"] != 1
@@ -367,6 +375,10 @@ def load_deployment(root: Path, *, secure=True) -> dict:
                             checked.add(item)
             if not file.is_file() or _file_hash(file) != digest:
                 raise ProxyError("installation_changed", "Windows 运行组件已改变，请修复安装。")
+    if legacy and json.loads((root / "package-manifest.json").read_bytes()).get("version") != "0.5.7":
+        raise ProxyError("invalid_deployment", "旧版安装清单与组件不匹配。")
+    if legacy and not for_upgrade:
+        raise ProxyError("setup_required", "旧版控制服务需要升级，请运行新版 Setup-Windows.cmd。")
     return value
 
 
@@ -464,6 +476,16 @@ class ServiceControl:
                     raise ProxyError("unsafe_service", "Windows 服务注册与固定组件不一致，请修复安装。")
             finally:
                 self.api.CloseServiceHandle(service)
+
+    @staticmethod
+    def engine_created(pid, expected):
+        process = ProcessLease(pid, "S-1-5-18")
+        try:
+            if os.path.normcase(process.image_path()) != os.path.normcase(str(expected)):
+                raise ProxyError("unsafe_service", "ProxiFyre 进程路径与安装记录不符。")
+            return process.creation_time()
+        finally:
+            process.close()
 
     def set_running(self, running, timeout=18):
         desired = 4 if running else 1
@@ -1124,7 +1146,30 @@ class Broker:
             result = self.control.set_running(False)
             if not isinstance(result, dict) or result.get("state") != 1:
                 raise ProxyError("cleanup_incomplete", "ProxiFyre 停止未能确认。")
+            self._engine_marker.unlink(missing_ok=True)
             self.engine_owned = False
+
+    @property
+    def _engine_marker(self):
+        return self._sample_marker.with_name("application-engine.json")
+
+    def _engine_identity(self, status):
+        pid = status["pid"]
+        return {"pid": pid, "created": self.control.engine_created(pid, self._config.parent / "ProxiFyre.exe"),
+                "owner": self.metadata["owner_sid"], "config": _file_hash(self._config)}
+
+    def recover_engine(self):
+        """An SCM restart loses in-memory ownership. Only retire our exact orphan."""
+        data = _config_bytes(self._engine_marker)
+        if data is None:
+            return
+        status = self.control.status()
+        if status["state"] == 1:
+            self._engine_marker.unlink()
+        elif status["state"] == 4 and _config_bytes(self._config) is not None:
+            if json.loads(data) == self._engine_identity(status) and self.control.status() == status:
+                self.engine_owned = True
+                self._stop_owned_engine()
 
     @property
     def _config(self):
@@ -1171,6 +1216,7 @@ class Broker:
         result = self.control.set_running(True)
         if not isinstance(result, dict) or result.get("state") != 4:
             raise ProxyError("backend_start_failed", "ProxiFyre 启动未能确认。")
+        _write_config(self._engine_marker, _encode_config(self._engine_identity(result)))
         self.started = time.time_ns() // 100 + 116444736000000000
 
     def _diagnostics(self):
@@ -1644,6 +1690,7 @@ def service_main():
             broker = Broker(metadata, control)
             broker.recover_app_guard()
             broker.recover_sample()
+            broker.recover_engine()
             broker.recover_containers()
             report(4)
             serve(broker, stopping)

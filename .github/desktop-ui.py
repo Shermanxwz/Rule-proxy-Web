@@ -317,6 +317,7 @@ def main():
         search.fill("")
         page.set_viewport_size({"width":1440,"height":960})
         page.emulate_media(color_scheme="light")
+        assert page.locator(".picker-detail").evaluate_all("items => items.every(el => el.scrollWidth <= el.clientWidth + 1)")
         page.locator(".node-picker").screenshot(path="desktop-node-search.png", animations="disabled")
         page.keyboard.press("Escape")
         expect(page.locator("#node-picker")).not_to_be_visible()

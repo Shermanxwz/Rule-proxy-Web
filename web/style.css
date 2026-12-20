@@ -1840,11 +1840,14 @@ details[open] > .disclosure-summary { border-bottom: 1px solid var(--divider); }
 .picker-option[aria-pressed=true]::after { content: "✓"; color: var(--accent); }
 .picker-name { min-width: 0; overflow-wrap: anywhere; }
 .picker-option:focus-visible { outline-offset: -2px; }
-.picker-detail { margin-left: auto; max-width: 52%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--ink-muted); font-size: 11.5px; }
+.picker-detail { flex-shrink: 0; margin-left: auto; max-width: 52%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--ink-muted); font-size: 11.5px; }
 .picker-empty { text-align: center; padding: 20px; }
 @container (max-width: 409px) {
   .app-scope { grid-template-columns: minmax(0, 1fr); }
   .scope-caption { display: none; }
+  .app-tools .button, .button-launch { padding-inline: 6px; }
+}
+@container (max-width: 374px) {
   .app-card-footer { justify-content: flex-start; gap: 6px; }
   .app-tools { display: contents; }
   .app-card-footer .button { flex: 1 0 auto; min-height: 34px; padding-inline: 6px; }

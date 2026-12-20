@@ -86,7 +86,7 @@ function Test-ExistingDeployment([string]$ExistingRoot, [string]$Stage, [string]
 import sys
 from pathlib import Path
 from ruleproxy.windows_proxy_service import load_deployment, ServiceControl
-metadata = load_deployment(Path(sys.argv[1]))
+metadata = load_deployment(Path(sys.argv[1]), for_upgrade=True)
 if metadata['owner_sid'] != sys.argv[2] or 'package-manifest.json' not in metadata['files']:
     raise ValueError('Existing deployment identity or package receipt is incomplete')
 ServiceControl().verify(metadata)
@@ -660,8 +660,7 @@ if json.loads(base64.b64decode(sys.argv[1])) != ENGINE_FILES:
     if (-not $existingService) {
         New-Service -Name $serviceName -DisplayName 'RuleProxy Web Control' -BinaryPathName $serviceCommand -StartupType Automatic | Out-Null
     }
-    # The controller owns time-limited Debug sessions. SCM recovery is
-    # required if the process dies before it can restore the engine.
+    # On restart the controller verifies its saved engine identity before cleanup.
     & (Join-Path $env:SystemRoot 'System32\sc.exe') failure $serviceName reset= 86400 actions= restart/2000/restart/5000/restart/15000 | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Could not register controller recovery after a crash' }
     Start-Service -Name $serviceName

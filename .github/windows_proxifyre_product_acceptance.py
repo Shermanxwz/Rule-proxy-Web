@@ -1532,7 +1532,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--package-dir", type=Path)
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--upgrade-only", action="store_true")
+    parser.add_argument("--upgrade-only", nargs="?", const="0.5.6", choices=("0.5.6", "0.5.7"))
     parser.add_argument("--ordinary-suite", type=Path)
     parser.add_argument("--result", type=Path)
     parser.add_argument("--hold", type=Path)
@@ -1546,7 +1546,7 @@ def main():
         parser.error("package-dir and output are required")
     if args.upgrade_only:
         upgrade = module(Path(__file__).with_name("windows_proxifyre_upgrade.py"), "upgrade")
-        return upgrade.run(sys.modules[__name__], args.package_dir, args.output)
+        return upgrade.run(sys.modules[__name__], args.package_dir, args.output, args.upgrade_only)
     return controller(args.package_dir, args.output)
 
 

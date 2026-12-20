@@ -366,6 +366,18 @@ class Manager:
                 identities.add(identity)
             except (OSError, ValueError, UnicodeError, RuntimeError):
                 invalid = True
+        if sys.platform == "win32":
+            # Before per-card nodes only one record might name a shared image's
+            # scope. Keep it stable when that PWA is later disabled or removed.
+            import ntpath
+            scopes = {}
+            for app in self.settings["apps"]:
+                if app["enabled"] and app.get("windows_scope"):
+                    scopes.setdefault(ntpath.normcase(app["path"]), set()).add(app["windows_scope"])
+            for app in self.settings["apps"]:
+                shared = scopes.get(ntpath.normcase(app["path"]))
+                if shared and len(shared) == 1:
+                    app.setdefault("windows_scope", next(iter(shared)))
         if len(records) > MAX_APPS:
             invalid = True
         if invalid:
@@ -708,12 +720,13 @@ class Manager:
                 revise_images = (sys.platform == "win32" and self.uses_system_proxy
                                  and self.settings["apps"] != previous)
                 if ports != old_ports or revise_images:
-                    if self._speedtest_lock.locked():
-                        raise ValueError("节点测速中，请在测速结束后修改固定节点。")
                     self._node_ports = ports
                     compiled = self._compile(self.source, old_config.selected_node)
-                    reloaded = True
-                    self._load_routes(compiled, ports)
+                    if compiled.text != old_config.text:
+                        if self._speedtest_lock.locked():
+                            raise ValueError("节点测速中，请在测速结束后修改固定节点。")
+                        reloaded = True
+                        self._load_routes(compiled, ports)
             self._sync_windows_policy()
             self._save()
         except Exception:
@@ -735,7 +748,7 @@ class Manager:
                 from .system_proxy import available
                 supported, detail = available()
                 return {'supported': supported, 'backend': '系统代理', 'detail': detail,
-                        'limitations': ['只覆盖遵循系统代理的应用；不读取系统代理的程序会直连。',
+                        'limitations': ['系统代理覆盖遵循此设置的程序。未另行接管且忽略系统代理的程序可能直连。',
                                         '面板意外退出时系统代理会暂时指向已停止的端口，下次打开面板或点击停止即恢复。']}
             if sys.platform == "win32":
                 return self._check_isolation()

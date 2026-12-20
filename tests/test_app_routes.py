@@ -52,6 +52,21 @@ class CardRoutingTests(unittest.TestCase):
             self.assertNotIn("proxy_node", m.app("demo"))
             self.assertEqual(m.state()["apps"][0]["effective_node"], "Alpha")
 
+    def test_live_pin_rolls_back_listener_and_card_on_save_failure(self):
+        m = self.m
+        original = m.compiled
+        m.core = Mock(pid=321, poll=Mock(return_value=None))
+        self.addCleanup(setattr, m, "core", None)
+        with m.lock, patch.object(m, "_validate_windows_policy"), patch.object(m, "_sync_windows_policy"), \
+                patch.object(m, "_load_routes") as reload, patch.object(m, "_save", side_effect=OSError("storage")):
+            with self.assertRaisesRegex(OSError, "storage"):
+                m.set_app_node("demo", "B, Net")
+            self.assertEqual(reload.call_count, 2)
+            self.assertIn("B, Net", reload.call_args_list[0].args[1])
+            reload.assert_called_with(original, {})
+            self.assertEqual(m._node_ports, {})
+            self.assertNotIn("proxy_node", m.app("demo"))
+
     def test_removed_node_never_silently_follows(self):
         self.m.set_app_node("demo", "B, Net")
         self.m.import_yaml(SOURCE.replace("B, Net", "changed"))

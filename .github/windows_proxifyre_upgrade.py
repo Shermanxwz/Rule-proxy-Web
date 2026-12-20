@@ -1,4 +1,4 @@
-"""Upgrade the published v0.5.6 package in a disposable hosted Server VM."""
+"""Upgrade each of the published v0.5.6 and v0.5.7 packages in a disposable hosted Server VM."""
 from __future__ import annotations
 
 import ctypes
@@ -17,14 +17,16 @@ import urllib.request
 import zipfile
 
 
-RELEASE_NAME = "RuleProxy-Web-0.5.6-windows-x64-online-setup.zip"
-RELEASE_URL = "https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.6/" + RELEASE_NAME
-RELEASE_SHA256 = "5d3430c09eb2d0d0a47636a7d605967752575be528da87b97edf240decfa906a"
+RELEASES = {
+    "0.5.6": (461680, "5d3430c09eb2d0d0a47636a7d605967752575be528da87b97edf240decfa906a"),
+    "0.5.7": (502159, "9172bbb37fbe31ca98bfb43210f78cb1ab25835e55c316dc07b9d962a9db6e1c"),
+}
 
 
-def extract_release(data, dest):
-    if len(data) != 461680 or sha256(data).hexdigest() != RELEASE_SHA256:
-        raise ValueError("Unexpected Windows v0.5.6 setup digest")
+def extract_release(data, dest, version):
+    size, digest = RELEASES[version]
+    if len(data) != size or sha256(data).hexdigest() != digest:
+        raise ValueError(f"Unexpected Windows v{version} setup digest")
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         seen, total = set(), 0
         for item in archive.infolist():
@@ -33,43 +35,44 @@ def extract_release(data, dest):
             if (name.is_absolute() or '..' in name.parts or ':' in item.filename or '\\' in item.filename
                     or item.filename != item.orig_filename or stat.S_ISLNK(item.external_attr >> 16)
                     or item.filename.casefold() in seen or total > 16 * 1024**2):
-                raise ValueError("Unsafe v0.5.6 setup artifact")
+                raise ValueError(f"Unsafe v{version} setup artifact")
             seen.add(item.filename.casefold())
         archive.extractall(dest)
     scripts = list(dest.glob("*/.github/build_windows_package.py"))
     if len(scripts) != 1:
-        raise ValueError("Unexpected v0.5.6 online installation layout")
+        raise ValueError(f"Unexpected v{version} online installation layout")
     return scripts[0]
 
 
-def stage_release(lab, bundle):
+def stage_release(lab, bundle, version, name):
+    url = f"https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v{version}/{name}"
     for attempt in range(3):
         try:
-            with urllib.request.urlopen(RELEASE_URL, timeout=35) as response:
-                data = response.read(461681)
+            with urllib.request.urlopen(url, timeout=35) as response:
+                data = response.read(RELEASES[version][0] + 1)
             break
         except OSError:
             if attempt == 2:
                 raise
             time.sleep(2)
-    builder = extract_release(data, lab / "legacy-source")
+    builder = extract_release(data, lab / "legacy-source", version)
     old = lab / "legacy-stage"
     cache = lab / "legacy-assets"
     cache.mkdir()
-    # The v0.5.6 builder independently checks every reused asset against
+    # Each builder independently checks every reused asset against
     # that release's pins. The old engine and bundle come from its own URLs.
     for path in (bundle / "installers").iterdir():
-        if path.name in {"VC_redist.x64.exe", "Windows.Packet.Filter.3.6.2.1.x64.msi"}:
+        if version == "0.5.7" or path.name in {"VC_redist.x64.exe", "Windows.Packet.Filter.3.6.2.1.x64.msi"}:
             (cache / path.name).write_bytes(path.read_bytes())
     build = subprocess.run([sys.executable, "-I", "-S", "-B", str(builder), str(old),
                             "--stage-only", "--asset-cache", str(cache)], capture_output=True, timeout=420)
     if build.returncode:
         cause = build.stderr.decode("utf-8", "replace").splitlines()[-1:]
-        raise RuntimeError("v0.5.6 stage failed: " + str(cause)[:190])
+        raise RuntimeError(f"v{version} stage failed: " + str(cause)[:190])
     return old
 
 
-def check_upgrade(harness, bundle, spec, username, password, owner, report, fixture):
+def check_upgrade(harness, bundle, spec, username, password, owner, report, fixture, version):
     lab, installed = harness.LAB, harness.INSTALLED
     state_dir = lab / "actors/legacy-state"
     def route(stage, image):
@@ -130,7 +133,9 @@ def check_upgrade(harness, bundle, spec, username, password, owner, report, fixt
             if not running["running"] or not status["engine_running"] or status["path_count"] != 2:
                 raise RuntimeError("Legacy selection did not start the installed engine")
             if previous is None:
-                if "policy_protocol" in status or "windows_network" in running:
+                if version == "0.5.7" and status.get("policy_protocol") != 2:
+                    raise RuntimeError("v0.5.7 control fixture did not use protocol 2")
+                if version == "0.5.6" and ("policy_protocol" in status or "windows_network" in running):
                     raise RuntimeError("v0.5.6 control fixture unexpectedly uses the new protocol")
             elif (ident != previous or status["policy_protocol"] != 3 or "windows_app_guard" in running
                     or running["windows_network"] != {"dns": {"mode": "Direct"}, "ipv6": "auto", "excludes": []}):
@@ -147,7 +152,7 @@ def check_upgrade(harness, bundle, spec, username, password, owner, report, fixt
             process.close()
 
     def preferences(stage):
-        # Use the shipped v0.5.6 lease writer once. Closing only its lock
+        # Use the shipped legacy lease writer once. Closing only its lock
         # represents an interrupted process without touching any real profile.
         program = """
 import ctypes, json, os, sys
@@ -198,30 +203,37 @@ elif not receipt.is_file() or current.get("proxy") == original["proxy"] or curre
         # v0.5.6 predates proxifyre_version. Bind both generations to their
         # pinned MSI and check the actual installed executable and DLL.
         expected, digest = (("2.6.4", "ef64b295485cd16ad3e41a6b7d56e7ab46da2093ff64389edc17545157777de1")
-                            if step == "install_legacy" else
+                            if step == "install_legacy" and version == "0.5.6" else
                             ("2.11.0", "1253e065d3521f9d2e8d6b5dd886b1445adaa50767c4d869ac53722c92b8228c"))
         manifest = json.loads((installed / "package-manifest.json").read_bytes())
         msi = manifest["installers"]["proxifyre_msi"]
         name = f"ProxiFyre-{expected}-win-x64.msi"
         if (msi["name"] != name or msi["sha256"] != digest or harness.digest(source / "installers" / name) != digest
-                or (step != "install_legacy" and deployment.get("proxifyre_version") != expected)):
+                or (expected == "2.11.0" and deployment.get("proxifyre_version") != expected)):
             raise RuntimeError("Unexpected engine installer identity during upgrade")
         engine = Path(deployment["proxifyre_root"])
         actual = {name: harness.digest(engine / name) for name in ("ProxiFyre.exe", "socksify.dll")}
         if any(deployment["proxifyre_files"].get(name) != value for name, value in actual.items()):
             raise RuntimeError("Installed engine files disagree with the deployment receipt")
         report["upgrade"][step]["identity"] = {"version": expected, "msi_sha256": digest, "files": actual}
-        if step != "install_legacy" and actual == report["upgrade"]["install_legacy"]["identity"]["files"]:
-            raise RuntimeError("Old engine files still installed")
+        if step != "install_legacy":
+            same = actual == report["upgrade"]["install_legacy"]["identity"]["files"]
+            if same != (version == "0.5.7"):
+                raise RuntimeError("Unexpected engine identity after upgrade")
+            if (version == "0.5.7" or step == "repair_in_place") and (
+                    "Reusing verified installed components" not in receipt["stdout"]):
+                raise RuntimeError("Unexpected driver repair despite matching verified pins at " + step)
+            if version == "0.5.7" or step == "repair_in_place":
+                report["checks"]["verified_reuse_" + step] = True
         return expected
 
-    report["upgrade"] = {"release": RELEASE_NAME, "sha256": RELEASE_SHA256}
-    legacy = stage_release(lab, bundle)
-    if install(legacy, "install_legacy") != "2.6.4":
-        raise RuntimeError("Upgrade must start on ProxiFyre 2.6.4")
+    name = f"RuleProxy-Web-{version}-windows-x64-online-setup.zip"
+    report["upgrade"] = {"release": name, "sha256": RELEASES[version][1]}
+    legacy = stage_release(lab, bundle, version, name)
+    install(legacy, "install_legacy")
     ident = panel()
     preferences("create")
-    # The new code must direct the operator to Setup before sending a v2 apply.
+    # The new code must direct the operator to Setup before sending a v3 apply.
     probe = subprocess.run([str(bundle / "python/python.exe"), "-I", "-S", "-B", "-c",
         "import sys;sys.path.insert(0,sys.argv[1]);from ruleproxy.windows_proxy_runtime import Runtime;"
         "r=Runtime(sys.argv[2]).probe();sys.exit(0 if r.get('code')=='setup_required' "
@@ -235,20 +247,21 @@ elif not receipt.is_file() or current.get("proxy") == original["proxy"] or curre
     before = hashes()
     for step in ("upgrade_in_place", "repair_in_place"):
         if install(bundle, step) != "2.11.0" or hashes() != before:
-            raise RuntimeError("Setup failed to preserve v0.5.6 user files")
+            raise RuntimeError(f"Setup failed to preserve v{version} user files")
     preferences("pending")
     panel(ident)
     preferences("restored")
-    report["checks"]["gemini_0_5_6_receipt_restored"] = True
+    tag = version.replace(".", "_")
+    report["checks"][f"gemini_{tag}_receipt_restored"] = True
     report["upgrade"]["preserved_sha256"] = before
-    report["checks"]["upgrade_0_5_6_to_2_11_and_repair"] = True
+    report["checks"][f"upgrade_{tag}_to_2_11_and_repair"] = True
     result = harness.execute_script(installed / "scripts/windows-uninstall.ps1", owner)
     if result["returncode"] or installed.exists():
         raise RuntimeError("Upgraded installation did not uninstall cleanly")
     report["checks"]["upgrade_uninstall"] = True
 
 
-def run(harness, package_dir, output):
+def run(harness, package_dir, output, version):
     """A separate GitHub-hosted Server job with the same final ZIP."""
     output = output.resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -269,7 +282,7 @@ def run(harness, package_dir, output):
             spec = {"yaml": json.dumps({"proxies": proxies,
                     "proxy-groups": [{"name": "Select", "type": "select", "proxies": ["A", "B"]}],
                     "rules": ["MATCH,Select"]})}
-            check_upgrade(harness, bundle, spec, username, password, owner, report, fixture)
+            check_upgrade(harness, bundle, spec, username, password, owner, report, fixture, version)
         if hosts.read_bytes() != before or len(report["receiver_phase_evidence"]) != 4:
             raise RuntimeError("Upgrade evidence or cleanup is incomplete")
         report["checks"]["saved_routes_both_versions"] = True

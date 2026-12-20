@@ -1053,7 +1053,9 @@
     if (ordinaryOption) ordinaryOption.textContent = isWindows() ? '普通应用（使用所选联网模式）' : '遵循代理环境变量的应用（不兼容即阻断）';
     if (isGlobal()) {
       $('connection-intro').textContent = '启动后把系统代理指向本机核心，遵循系统代理的程序都会经过规则。';
-      $('protection-note').textContent = '不读取系统代理的程序仍会直连。切换模式前请先停止。';
+      $('protection-note').textContent = isWindows()
+        ? '指定节点或手动设置接管范围的程序还会应用路径规则。其他忽略系统代理的程序可能直连。'
+        : '固定节点的应用使用隔离网络。其他忽略系统代理的程序可能直连。';
       $('apps-intro').textContent = '系统代理跟随主节点。单独指定的应用从这里或快捷方式启动，使用自己的节点。';
       $('compatibility-note').textContent = '全局模式不安装 TUN、不改防火墙和 DNS；恢复系统代理失败时请按提示重试，指向不可用端口期间可能暂时无法联网。';
     } else if (isWindows()) {
