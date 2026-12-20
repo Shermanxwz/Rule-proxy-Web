@@ -68,6 +68,19 @@ class DiagnosticsTests(unittest.TestCase):
         self.engine["dns_mode"] = "Proxy"
         self.assertEqual(self.report(dns)["state"], "unknown")
 
+    def test_tracking_versioned_entry_stays_inside_anchor_and_matches_exact_image(self):
+        self.engine["patterns"] = [r"C:\Apps\Browser\app-*\Main.exe"]
+        for entry, expected in [(r"C:\Apps\Browser\app-22.5\MAIN.exe", True),
+                                (r"C:\Apps\Browser\app-22.5\sub\Main.exe", False),
+                                (r"C:\Apps\Browser\app-22.5\Other.exe", False),
+                                (r"C:\Apps\Other\app-22.5\Main.exe", False)]:
+            self.processes[101]["path"] = entry
+            with self.subTest(entry=entry):
+                self.assertEqual(bool(self.report()["rows"]), expected)
+        self.engine["patterns"] = [r"C:\Apps\Browser\**"]
+        self.processes[101]["path"] = r"C:\Apps\BrowserOther\Main.exe"
+        self.assertEqual(self.report()["rows"], [])
+
     def test_udp_port_and_anonymous_warning_are_not_process_attribution(self):
         udp = dict(network="udp", pid=102, local="0.0.0.0", local_port=60000)
         self.assertEqual(self.report(udp)["state"], "unknown")

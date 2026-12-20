@@ -189,7 +189,9 @@ def _dns_server(value: str) -> str:
             address, port = ipaddress.IPv4Address(host), int(number)
         else:
             address = ipaddress.ip_address(value)
-        if address.is_multicast or address.is_unspecified or address.is_loopback or address.is_link_local:
+        if (address.is_multicast or address.is_unspecified or address.is_loopback or address.is_link_local
+                or getattr(address, "ipv4_mapped", None) is not None
+                or address == ipaddress.IPv4Address("255.255.255.255")):
             raise ValueError
         if port is None:
             return str(address)

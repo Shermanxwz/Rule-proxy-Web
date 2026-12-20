@@ -651,7 +651,7 @@ class Manager:
 
     def _save_app_changes(self, previous):
         try:
-            if sys.platform == "win32":
+            if sys.platform == "win32" and self.capture_mode == "applications":
                 self._validate_windows_policy()
             self._sync_windows_policy()
             self._save()
@@ -731,10 +731,17 @@ class Manager:
                 backend = self.windows_backend()
                 if enabled:
                     if self._windows_paths:
-                        backend.app_guard_apply(self.mixed_port)
-                        backend.local_ipc(self._windows_ipc_groups)
+                        # WFP binds concrete files, so resolve any compatibility
+                        # helpers before binding the guard to the broker's set.
+                        if self._selected_windows_paths() != self._windows_paths:
+                            self._sync_windows_policy()
+                        else:
+                            backend.app_guard_apply(self.mixed_port)
+                            backend.local_ipc(self._windows_ipc_groups)
                 else:
                     backend.app_guard_revoke()
+                    if self._windows_paths and self._selected_windows_paths() != self._windows_paths:
+                        self._sync_windows_policy()
 
     def runtime_path(self):
         return self.settings.get("runtime_path") or str(ROOT / "bin/windows-amd64/wxc-exec.exe")
@@ -813,6 +820,8 @@ class Manager:
             running = bool(self.core and self.core.poll() is None)
             apps = []
             routed_paths = {path.replace('/', '\\').casefold() for path in self._windows_paths}
+            shared_scopes = {app["path"].replace("/", "\\").casefold(): app["windows_scope"]
+                             for app in self.settings["apps"] if app["enabled"] and "windows_scope" in app}
             for app in self.settings["apps"]:
                 owned = self.active.get(app["id"])
                 alive = bool(owned and owned[0].poll() is None)
@@ -828,7 +837,11 @@ class Manager:
                 if sys.platform == "win32":
                     from .windows_proxy_policy import recommended_scope
                     record["recommended_scope"] = recommended_scope(app["path"])
-                    record["effective_scope"] = app.get("windows_scope", record["recommended_scope"])
+                    shared = shared_scopes.get(app["path"].replace("/", "\\").casefold())
+                    if shared and "windows_scope" not in app and app["enabled"]:
+                        record["shared_scope"] = True
+                    record["effective_scope"] = app.get("windows_scope", shared if record.get("shared_scope")
+                                                        else record["recommended_scope"])
                 task = getattr(self, '_antigravity_recovery', {}).get(app['id'])
                 if alive and task is not None and task.process is owned[0]:
                     recovery = task.result

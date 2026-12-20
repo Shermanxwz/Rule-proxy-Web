@@ -84,6 +84,22 @@ class SelectionTests(unittest.TestCase):
             self.assertFalse(selection.ipv6_available(compiled, controller))
             route.assert_not_called()
 
+    def test_shared_image_scopes_cannot_be_silently_overridden_by_helpers_or_pwas(self):
+        image = r"C:\Apps\Suite\Gemini.exe"
+        editor = {"enabled": True, "path": r"C:\Apps\Editor\main.exe", "related_paths": [image]}
+        first = {"enabled": True, "path": image}
+        second = {"enabled": True, "path": image.lower(), "windows_scope": "children"}
+        manager = SimpleNamespace(settings={"apps": [editor]})
+        self.assertEqual(selection.routing_options(manager, live=False)["scopes"], {image: "exact"})
+        for records in ([editor, first], [first, editor]):
+            manager.settings["apps"] = records
+            self.assertNotIn("scopes", selection.routing_options(manager, live=False))
+        manager.settings["apps"] = [first, second]
+        self.assertEqual(selection.routing_options(manager, live=False)["scopes"], {image.lower(): "children"})
+        first["windows_scope"] = "exact"
+        with self.assertRaisesRegex(ValueError, "同一程序"):
+            selection.routing_options(manager, live=False)
+
     def test_auto_probe_per_node_and_process_manual_policy_never_probes(self):
         manager = SimpleNamespace(settings={"apps": []}, core=SimpleNamespace(pid=75),
                                   compiled=SimpleNamespace(selected_node="A"), _controller=Mock())

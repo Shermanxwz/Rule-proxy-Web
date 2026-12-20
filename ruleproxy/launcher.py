@@ -1006,7 +1006,7 @@ def prepare_app(app: dict, proxy_port: int, profile_dir: Path, *, transparent: b
             validate_launch_args(normalized['args'])
             # Gemini rejects Chromium network-override flags, including
             # --proxy-server. Existing saved Chromium entries need this too.
-            image = (normalized['path'] if normalized.get('windows_scope') == 'exact' else
+            image = (normalized['path'] if normalized.get('windows_scope') in ('exact', 'children') else
                      launch_path(normalized['path']))
             normalized = {**normalized, 'path': image,
                           'adapter': 'environment', 'use_original_data': False}

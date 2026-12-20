@@ -218,30 +218,41 @@
       if (details.open) expandedScopes.add(app.id);
       else expandedScopes.delete(app.id);
     });
-    const auto = !app.windows_scope;
-    const summary = textElement('summary', '', '接管范围 · ' + (auto ? '智能推荐' : scopeNames[app.effective_scope]));
+    const auto = !app.windows_scope && !app.shared_scope;
+    const summary = textElement('summary', '', '接管范围 · ' +
+      (app.shared_scope ? '共享程序设置' : auto ? '智能推荐' : scopeNames[app.effective_scope]));
     const select = textElement('select', 'text-input route-scope-select');
     select.setAttribute('aria-label', (app.label || '应用') + ' 的接管范围');
     select.dataset.appId = app.id;
     select.dataset.appControl = app.id + ':scope';
+    // A smart child rule includes the installation directory. Keep a
+    // distinct placeholder so users can pick children-only in a single step.
+    const combined = auto && app.effective_scope === 'children';
+    if (combined) {
+      const smart = textElement('option', '', '智能推荐（安装目录及子进程）');
+      smart.value = 'smart';
+      smart.disabled = true;
+      smart.hidden = true;
+      select.append(smart);
+    }
     for (const [key, label] of Object.entries(scopeNames)) {
       const option = textElement('option', '', label + (key === app.recommended_scope ? '（推荐）' : ''));
       option.value = key;
       select.append(option);
     }
-    select.value = app.effective_scope;
+    select.value = combined ? 'smart' : app.effective_scope;
     const reset = textElement('button', 'button button-secondary route-reset', '恢复智能推荐');
     reset.type = 'button';
     reset.dataset.appId = app.id;
-    reset.hidden = auto;
+    reset.hidden = !app.windows_scope;
     async function change(scope) {
       const saved = await mutate('/api/apps/' + encodeURIComponent(app.id) + '/scope', { body: { scope } });
-      if (!saved) select.value = app.effective_scope;
+      if (!saved) select.value = combined ? 'smart' : app.effective_scope;
     }
     select.addEventListener('change', () => change(select.value));
     reset.addEventListener('click', () => change(null));
-    const hint = auto && app.effective_scope === 'children'
-      ? '智能推荐同时覆盖安装目录和更新版本。手选子进程仅跟随启动链。'
+    const hint = app.shared_scope ? '同一 EXE 共用接管范围。如需调整，请先把另一条记录恢复为智能推荐。'
+      : combined ? '智能推荐同时覆盖安装目录和更新版本。手选子进程仅跟随启动链。'
       : '目录包含所有子目录。子进程跟随 ETW 启动链，可跨目录。';
     details.append(summary, select, textElement('p', '', hint + ' 已填的相关程序单独保留。更改规则会短暂重启引擎。'), reset);
     return details;
@@ -284,7 +295,7 @@
       const toggleMark = textElement('span', 'toggle-mark');
       enabledLabel.append(enabled, toggleMark);
 
-      const statusText = app.profile_preparing ? '检查应用资料…' : (app.cleanup_pending ? '清理待完成' : (app.active ? (isGlobal() ? '全局代理中运行' : (isWindows() ? '代理中运行' : '隔离中运行')) : (app.routed ? (isGlobal() ? '全局接管已启用' : '路径代理已启用') : (app.enabled ? '待启动' : '未启用'))));
+      const statusText = app.profile_preparing ? '检查应用资料…' : (app.cleanup_pending ? '清理待完成' : (app.active ? (isGlobal() ? '全局代理中运行' : (isWindows() ? '已启动 · 规则已启用' : '隔离中运行')) : (app.routed ? (isGlobal() ? '全局接管已启用' : '路径代理已启用') : (app.enabled ? '待启动' : '未启用'))));
       const statusClass = (app.profile_preparing || app.cleanup_pending) ? 'is-pending' : (app.active ? 'is-active' : (app.enabled ? 'is-enabled' : ''));
       const originalWebApp = (isWindows() || isLinux()) && app.web_app && app.use_original_data === true;
       const sharedWebApp = isWindows() && originalWebApp;
@@ -982,8 +993,8 @@
     } else if (isWindows()) {
       $('connection-intro').textContent = '启动核心后，应用条目的程序路径交给 ProxiFyre 转发。';
       $('protection-note').textContent = '兼容模式下，同一路径的所有实例都会受规则影响。已有连接需重启应用；关闭单个实例不会取消路径规则，关闭对应开关或停止核心才会取消。';
-      $('apps-intro').textContent = '兼容模式打开开关即加入路径代理清单；已识别商店应用同时接管软件包内的辅助程序。';
-      $('compatibility-note').textContent = '兼容模式存在 DNS、IPv6 分片和引擎故障后直连限制，不提供 Linux 等效隔离。';
+      $('apps-intro').textContent = '开启应用开关即加入接管清单。可展开条目设置范围；实际出口请查看高级网络设置中的实时联网诊断。';
+      $('compatibility-note').textContent = 'DNS 默认直连。IPv6 分片或引擎停止时可能直连。规则状态只代表配置已应用，不能确认每条连接的出口。';
     } else {
       $('connection-intro').textContent = '应用从面板启动并进入独立隔离后使用代理。';
       $('protection-note').textContent = '仅面板或快捷方式启动的隔离实例受保护；其他已有实例保持原网络。';

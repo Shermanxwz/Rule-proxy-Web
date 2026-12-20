@@ -72,10 +72,12 @@ ROUTE_CHECKS = frozenset({
     "edge_live_two_modes_closed", "edge_live_etw_and_four_states", "edge_decline_keeps_engine",
     "edge_debug_service", "edge_cancel_info_with_decisions", "edge_live_info_restored",
     "v2_service_direct_defaults", "auto_fails_closed_for_fixture", "etw_tracking_running",
+    "junction_rejected_without_reloading", "junction_target_untouched",
     "exclusion_alone_restarter", "scope_directory_reload", "scope_children_reload", "same_policy_no_restart",
     "global_dns_bound_to_enabled_rule", "dns_direct_restored", "family_only_allow_both",
     "family_only_block_v6", "ipv6_block_confirmed_in_log", "inspect_does_not_restart",
     "live_proxied_and_unattributed_udp", "live_direct_and_unattributed_udp",
+    "live_transparent_proxied_and_unattributed_udp", "live_transparent_unknown_and_unattributed_udp",
     "gemini_updated_asar_launch", "agy_without_fixed_server_launch", "deep_consent_required",
     "deep_connection_snapshot", "deep_cancel_restores_info", "deep_automatic_info_restore", "scenario_cleanup",
 })
@@ -86,6 +88,7 @@ ROUTE_PHASES = frozenset({
     "unselected_proxy_udp_53", "system_dns_client", "dns_does_not_fallback", "selected_ipv6_to_ipv4_socks",
     "selected_ipv6_block", "selected_ipv4_fallback", "gemini_updated_child_before_reapply",
     "gemini_updated_helper_before_reapply", "agy_moved_server", "agy_external_descendant",
+    "live_transparent_proxied", "live_transparent_unknown",
     "controller_recovery_routes_again", "edge_sampling_actor", "live_mihomo_confirmed", "deep_capture_selected", "etw_after_info_restore",
 })
 GLOBAL_SOURCE_IDENTITIES = frozenset({"ruleproxy/windows_proxy_service.py", "ruleproxy/windows_global_guard.py",

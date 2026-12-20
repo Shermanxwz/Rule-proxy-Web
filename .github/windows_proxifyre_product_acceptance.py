@@ -1338,12 +1338,18 @@ def controller(package_dir, output):
                 "events=@(Get-WinEvent -FilterHashtable @{LogName='System';ProviderName='Service Control Manager';StartTime=(Get-Date).AddMinutes(-45)} -ErrorAction SilentlyContinue|Select-Object -First 20 TimeCreated,Id,Message)}|ConvertTo-Json -Depth 6 -Compress")
         except Exception as exc:
             report["diagnostics_error"] = str(exc)
-        for source in (LAB / "actors", Path(os.environ["ProgramData"]) / "RuleProxy-Web"):
+        # Never archive state files, engine logs, packet data, user profiles
+        # or browser storage, even after an interrupted run. The report
+        # already holds the receiver evidence and configuration digests.
+        for name in ("edge-page.png", "visible-edge.png"):
             try:
-                if source.is_dir():
-                    shutil.copytree(source, output / source.name, dirs_exist_ok=True)
-            except OSError as exc:
-                report.setdefault("artifact_copy_errors", []).append(str(exc))
+                source = LAB / "actors" / name
+                if source.is_file() and not source.is_symlink() and 0 < source.stat().st_size <= 4 * 1024**2:
+                    data = source.read_bytes()
+                    if png_dimensions(source):
+                        (output / name).write_bytes(data)
+            except (OSError, ValueError) as exc:
+                report.setdefault("artifact_copy_errors", []).append(type(exc).__name__)
         checkpoint()
         product_digest(report)
     return 0 if report["status"] in {"passed_server_product_qualification", "passed_windows_11_product_qualification"} and report.get("hosts_restored") else 1

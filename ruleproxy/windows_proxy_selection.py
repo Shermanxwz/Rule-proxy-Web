@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ipaddress
+import ntpath
 import os
 from pathlib import Path
 import re
@@ -43,8 +44,17 @@ def current_image(path: str, scope: str | None) -> str:
     if not version or scope == "exact" or not selected.is_absolute():
         return path
     if os.name == "nt":
+        if scope is None and recommended_scope(path) == "exact":
+            return path
         install_root(path)
-    root = selected.parent.parent
+    return versioned_image(selected.parent.parent, selected.name)
+
+
+def versioned_image(root: Path, name: str, *, fallback: Path | None = None) -> str:
+    """Use only same-name plain images beneath numeric version directories."""
+    if (not name or name != ntpath.basename(name) or not name.casefold().endswith(".exe")
+            or not root.is_absolute()):
+        raise ValueError("应用版本入口无效。")
     try:
         for parent in reversed((root, *root.parents)):
             _plain(parent, directory=True)
@@ -58,13 +68,16 @@ def current_image(path: str, scope: str | None) -> str:
                     continue
                 folder = Path(entry.path)
                 _plain(folder, directory=True)
-                target = folder / selected.name
+                target = folder / name
                 try:
                     _plain(target, directory=False)
                 except FileNotFoundError:
                     continue
                 candidates.append((tuple(map(int, match[1].split("."))), str(target)))
         if not candidates:
+            if fallback is not None and fallback.parent == root and fallback.name == name:
+                _plain(fallback, directory=False)
+                return str(fallback)
             raise ValueError("更新后找不到同名程序，请重新选择应用。")
         return max(candidates)[1]
     except OSError as exc:
@@ -98,17 +111,26 @@ def ipv6_available(compiled, controller) -> bool:
 def routing_options(manager, *, live: bool) -> dict:
     options = {}
     network = normalize_network(manager.settings.get("windows_network", {}))
-    scopes = {}
-    for app in manager.settings["apps"]:
-        if not app["enabled"]:
-            continue
-        path = app["path"]
+    enabled = [app for app in manager.settings["apps"] if app["enabled"]]
+    # One executable may be shared by several web-app records, or selected
+    # independently as well as listed as a helper. Never let list order decide.
+    primary = {ntpath.normcase(app["path"]) for app in enabled}
+    choices = {}
+    for app in enabled:
         if "windows_scope" in app:
-            scopes[path] = app["windows_scope"]
-        # Related programs were explicitly selected as individual files.
-        for helper in app.get("related_paths", ()):
-            if recommended_scope(helper) != "exact":
-                scopes.setdefault(helper, "exact")
+            path = app["path"]
+            key = ntpath.normcase(path)
+            scope = app["windows_scope"]
+            if key in choices and choices[key][1] != scope:
+                raise ValueError("同一程序路径的多条记录不能设置不同的接管范围，请先恢复智能推荐。")
+            choices[key] = (path, scope)
+    helpers = [path for app in enabled for path in app.get("related_paths", ())]
+    helpers.extend(path for group in getattr(manager, "_windows_ipc_groups", ()) for path in group)
+    for helper in helpers:
+        key = ntpath.normcase(helper)
+        if key not in primary and recommended_scope(helper) != "exact":
+            choices.setdefault(key, (helper, "exact"))
+    scopes = dict(choices.values())
     if scopes:
         options["scopes"] = scopes
     if "windows_network" in manager.settings:

@@ -4,7 +4,7 @@ from __future__ import annotations
 from hashlib import sha256
 import io
 import json
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 import stat
 import subprocess
 import sys
@@ -122,7 +122,25 @@ def check_upgrade(harness, bundle, spec, username, password, owner, report):
         deployment = json.loads((installed / "deployment.json").read_text(encoding="utf-8-sig"))
         if deployment["owner_sid"] != owner:
             raise RuntimeError("Unexpected upgrade owner")
-        return deployment["proxifyre_version"]
+        # v0.5.6 predates proxifyre_version. Bind both generations to their
+        # pinned MSI and check the actual installed executable and DLL.
+        expected, digest = (("2.6.4", "ef64b295485cd16ad3e41a6b7d56e7ab46da2093ff64389edc17545157777de1")
+                            if step == "install_legacy" else
+                            ("2.11.0", "1253e065d3521f9d2e8d6b5dd886b1445adaa50767c4d869ac53722c92b8228c"))
+        manifest = json.loads((installed / "package-manifest.json").read_bytes())
+        msi = manifest["installers"]["proxifyre_msi"]
+        name = f"ProxiFyre-{expected}-win-x64.msi"
+        if (msi["name"] != name or msi["sha256"] != digest or harness.digest(source / "installers" / name) != digest
+                or (step != "install_legacy" and deployment.get("proxifyre_version") != expected)):
+            raise RuntimeError("Unexpected engine installer identity during upgrade")
+        engine = Path(deployment["proxifyre_root"])
+        actual = {name: harness.digest(engine / name) for name in ("ProxiFyre.exe", "socksify.dll")}
+        if any(deployment["proxifyre_files"].get(name) != value for name, value in actual.items()):
+            raise RuntimeError("Installed engine files disagree with the deployment receipt")
+        report["upgrade"][step]["identity"] = {"version": expected, "msi_sha256": digest, "files": actual}
+        if step != "install_legacy" and actual == report["upgrade"]["install_legacy"]["identity"]["files"]:
+            raise RuntimeError("Old engine files still installed")
+        return expected
 
     report["upgrade"] = {"release": RELEASE_NAME, "sha256": RELEASE_SHA256}
     legacy = stage_release(lab, bundle)

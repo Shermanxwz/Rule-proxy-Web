@@ -34,7 +34,7 @@ def held_socket(port, ready, release, marker):
         deadline = time.monotonic() + 12
         while time.monotonic() < deadline and not Path(release).exists():
             time.sleep(.05)
-        if port:
+        if marker != "-":
             stream.sendall(("ET /diagnostics/" + marker + " HTTP/1.1\r\nHost: example.com\r\n\r\n").encode("ascii"))
             if b" 200 " not in stream.recv(4096):
                 raise RuntimeError("Held route did not reach the fixture")
@@ -121,12 +121,13 @@ def qualify(lab, spec, result, api, phase, check, wait_for, edge, url):
         shutil.copyfile(folder / "python.exe", path)
         return path
 
-    def held(image, state, *, parent=None):
+    def held(image, state, *, parent=None, transparent=False):
+        label = ("transparent_" if transparent else "") + state
         marker = secrets.token_hex(8)
         ready, release = root / (marker + ".ready"), root / (marker + ".release")
-        port = spec["proxy_port"] if state == "proxied" else 0
+        port = spec["proxy_port"] if state == "proxied" and not transparent else 0
         command = [str(image), "-I", "-S", str(Path(__file__)), "--hold", str(port),
-                   str(ready), str(release), spec["nonce"] + "/" + marker]
+                   str(ready), str(release), spec["nonce"] + "/" + marker if port or transparent else "-"]
         if parent:
             command = [str(parent), "-I", "-S", "-c",
                        "import subprocess,sys,time;time.sleep(.35);sys.exit(subprocess.call(sys.argv[1:]))", *command]
@@ -136,20 +137,21 @@ def qualify(lab, spec, result, api, phase, check, wait_for, edge, url):
             def observed():
                 report = diagnostic()
                 rows = [row for row in report["rows"] if row.get("pid") == ports["pid"]]
-                evidence["held_" + state] = [{k: row.get(k) for k in ("protocol", "state", "depth")}
+                evidence["held_" + label] = [{k: row.get(k) for k in ("protocol", "state", "depth", "reason")}
                                              for row in rows[:4]]
                 return (report["controller_available"] and
                         any(row["state"] == state and row["port"] == ports["tcp"] and
                             row["protocol"] == "TCP" and row["depth"] == int(bool(parent)) for row in rows) and
                         any(row["state"] == "unknown" and row["port"] == ports["udp"] and
                             row["protocol"] == "UDP" for row in rows))
-            check("live_" + state + "_and_unattributed_udp", wait_for(observed, timeout=4))
+            check("live_" + label + "_and_unattributed_udp", wait_for(observed, timeout=4))
         finally:
             release.touch()
             process.wait(timeout=15)
-        check("held_" + state + "_actor", process.returncode == 0)
-        if port:
-            result["phases"].append({"label": "live_mihomo_confirmed", "token": marker,
+        check("held_" + label + "_actor", process.returncode == 0)
+        if port or transparent:
+            name = "live_" + label if transparent else "live_mihomo_confirmed"
+            result["phases"].append({"label": name, "token": marker,
                                      "expected_node": "B", "actor": {"rows": [{"token": marker}]}})
 
     initial = api()
@@ -168,6 +170,20 @@ def qualify(lab, spec, result, api, phase, check, wait_for, edge, url):
         check("unknown_program_defaults_exact", parent["effective_scope"] == "exact")
         phase("only_main_direct_helper", inner, None)
         phase("only_main_proxy", main, "B")
+        # A real NTFS junction in a controlled tree must fail before any
+        # privileged config write. Leave the external fixture intact.
+        stable = status()
+        junction = main.parent / "junction"
+        shell = str(Path(os.environ["SystemRoot"]) / "System32/cmd.exe")
+        subprocess.run([shell, "/d", "/c", "mklink", "/J", str(junction), str(external.parent)],
+                       capture_output=True, check=True, timeout=15)
+        try:
+            rejected = api("/api/apps/" + parent["id"] + "/scope", {"scope": "directory"}, expected=400)
+            check("junction_rejected_without_reloading", "重解析点" in rejected["error"] and
+                  status()["engine_pid"] == stable["engine_pid"] and status()["generation"] == stable["generation"])
+        finally:
+            junction.rmdir()
+        check("junction_target_untouched", external.is_file())
         scope(parent["id"], "directory")
         phase("recursive_folder_helper", inner, "B")
         newer = copy_image(root / "Orbit/app-2.0/nested", "assistant.exe")
@@ -193,6 +209,9 @@ def qualify(lab, spec, result, api, phase, check, wait_for, edge, url):
         stable = status()
         held(external, "direct", parent=main)
         held(main, "proxied")
+        # Prove via the receiver that this socket crossed the proxy. With no
+        # engine four-tuple yet the panel must still report it as unknown.
+        held(main, "unknown", transparent=True)
         for _ in range(3):
             check("inspect_does_not_restart", diagnostic()["sample"]["log_level"] == "Info" and
                   status()["engine_pid"] == stable["engine_pid"] and status()["generation"] == stable["generation"])
@@ -292,6 +311,7 @@ def qualify(lab, spec, result, api, phase, check, wait_for, edge, url):
         sample = diagnostic("start", confirmed=True)
         check("deep_debug_on_demand", sample["sample"]["active"] and config()["logLevel"] == "Debug"
               and status()["engine_pid"] != stable["engine_pid"])
+        held(main, "proxied", transparent=True)
         phase("deep_capture_selected", main, "B")
         packet_file = file.parent / "proxifyre_log.pcap"
         def inaccessible(path):

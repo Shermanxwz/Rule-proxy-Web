@@ -272,13 +272,17 @@ def native_snapshot(owner_sid):
     return rows, processes, warnings
 
 
-def _tracked(pid, processes, images, folders):
+def _tracked(pid, processes, images, folders, versioned):
     current = processes.get(pid)
     for depth in range(257):
         if not current:
             break
         key = ntpath.normcase(current["path"])
         if key in images or any(key.startswith(root) for root in folders):
+            return depth
+        folder, exe = ntpath.split(key)
+        root, version = ntpath.split(folder)
+        if version.startswith("app-") and (root, exe) in versioned:
             return depth
         parent = processes.get(current.get("parent"))
         if not parent or not 0 < parent.get("created", 0) < current.get("created", 0):
@@ -356,6 +360,9 @@ def correlate(rows, processes, payload, engine, selected_node):
     """Join unambiguous socket identities only. A destination alone is not proof."""
     images = {ntpath.normcase(p) for p in engine.get("paths", ())}
     folders = tuple(ntpath.normcase(p[:-2]) for p in engine.get("patterns", ()) if p.endswith("\\**"))
+    versioned = {(ntpath.dirname(ntpath.dirname(key)), ntpath.basename(key))
+                 for key in map(ntpath.normcase, engine.get("patterns", ()))
+                 if ntpath.basename(ntpath.dirname(key)) == "app-*"}
     index = _controller_index(payload)
     redirects = engine.get("redirects", []) if engine.get("sample", {}).get("active") else []
     source_counts = Counter(_source(row) for row in rows)
@@ -377,7 +384,7 @@ def correlate(rows, processes, payload, engine, selected_node):
     output = []
     for row in rows:
         pid = row["pid"]
-        depth = _tracked(pid, processes, images, folders)
+        depth = _tracked(pid, processes, images, folders, versioned)
         if depth is None:
             continue
         info = processes[pid]

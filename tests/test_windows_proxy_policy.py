@@ -95,6 +95,9 @@ class PolicyTests(unittest.TestCase):
                          "[::1]:53", "fe80::1%2", "[2606:4700:4700::1111]:53", None))):
             with self.subTest(dns=dns), self.assertRaises(policy.ProxyError):
                 policy.build_policy([main], 10809, routing={"network": {"dns": dns}})
+        for invalid in ("::ffff:127.0.0.1", "[::ffff:192.0.2.3]:53", "255.255.255.255"):
+            with self.subTest(server=invalid), self.assertRaises(policy.ProxyError):
+                policy.normalize_network({"ipv6": "dual", "dns": {"mode": "Proxy", "serverOverride": invalid}})
         proxy = {"mode": "Proxy", "serverOverride": "[2606:4700:4700::1111]:53"}
         value = policy.build_policy([main], 10809, routing={"network": {"ipv6": "dual", "dns": proxy}})
         self.assertEqual(value["dns"]["serverOverride"], proxy["serverOverride"])

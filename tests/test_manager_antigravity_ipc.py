@@ -235,6 +235,22 @@ class ManagerIPCTests(unittest.TestCase):
         self.m._save.assert_called_once_with()
         self.assertEqual(self.m.capture_mode, 'applications')
 
+    def test_guard_toggle_rebinds_literal_compatibility_helpers_only_while_requested(self):
+        self.running()
+        self.m.settings['windows_app_guard'] = False
+        self.m._sync_windows_policy()
+        self.assertEqual(self.m._windows_paths, ['Antigravity.exe'])
+        self.agy_paths.assert_not_called()
+        self.backend.reset_mock()
+        self.m.set_app_guard(True)
+        paths = ['Antigravity.exe', 'language_server.exe']
+        self.assertEqual(self.backend.mock_calls, [call.apply(paths, 10809, 101),
+                                                   call.app_guard_apply(10809), call.local_ipc([paths])])
+        self.backend.reset_mock()
+        self.m.set_app_guard(False)
+        self.assertEqual(self.backend.mock_calls, [call.app_guard_revoke(), call.apply(['Antigravity.exe'], 10809, 101)])
+        self.assertEqual(self.m._windows_paths, ['Antigravity.exe'])
+
     def test_enable_guard_failure_never_sends_groups(self):
         self.running(path='Other.exe')
         self.m._windows_paths = ['Other.exe']

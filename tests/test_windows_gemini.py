@@ -72,6 +72,21 @@ class GeminiCompatibilityTests(unittest.TestCase):
         with patch('ruleproxy.windows_gemini.routing_paths', side_effect=AssertionError('old list')):
             self.assertEqual(manager._selected_windows_paths(), [str(self.entry)])
 
+    def test_generic_launcher_ignores_the_guard_list_and_accepts_an_unversioned_update(self):
+        app = {'id': 'gemini', 'label': 'Gemini', 'path': str(self.entry), 'adapter': 'environment'}
+        def prepare():
+            return launcher.prepare_app(app, 10809, self.base / 'profiles',
+                                        transparent=True, native_proxy=True)[0][0]
+        with patch.object(launcher.sys, 'platform', 'win32'), \
+                patch('ruleproxy.windows_gemini.routing_paths', side_effect=AssertionError('old list')):
+            self.assertEqual(prepare(), str(self.main.resolve()))
+            for scope in ('exact', 'children'):
+                app['windows_scope'] = scope
+                self.assertEqual(prepare(), str(self.entry.resolve()))
+            app.pop('windows_scope')
+            self.main.unlink()
+            self.assertEqual(prepare(), str(self.entry.resolve()))
+
     def test_other_apps_named_gemini_are_not_special_cased(self):
         other = self.base / 'Elsewhere' / 'Gemini.exe'
         other.parent.mkdir()
