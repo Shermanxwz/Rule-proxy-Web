@@ -150,6 +150,15 @@ def tree():
     if "<hierarchy" not in xml or "</hierarchy>" not in xml:
         return []
     root=ET.fromstring(xml[xml.index("<hierarchy"):xml.index("</hierarchy>")+12])
+    # Some API 33 accessibility trees expose a label with an
+    # empty rectangle but keep its real touch target on the parent.
+    for parent in root.iter("node"):
+        if parent.get("clickable")!="true" or parent.get("bounds")=="[0,0][0,0]":
+            continue
+        for child in parent:
+            if (child.get("package")==PKG and child.get("text")
+                    and child.get("bounds")=="[0,0][0,0]"):
+                child.set("bounds",parent.get("bounds"))
     nodes=[x.attrib for x in root.iter("node")]
     snap["ui"]=[x["text"] for x in nodes if x["text"] and x.get("password")!="true"]
     return nodes
@@ -794,7 +803,7 @@ def rates(nodes):
     return min(count("下载"),count("上传"))
 
 
-def move_first_card():
+def move_first_card(duration=850):
     def point(name):
         node = find("拖动 "+name)
         l,t,r,b = map(int,re.findall(r"\d+",node["bounds"]))
@@ -802,7 +811,7 @@ def move_first_card():
     x,y,h = point("B")
     _,end,_ = point("A")
     assert y < end
-    adb("shell","input","swipe",x,y,x,end+h//3,850)
+    adb("shell","input","swipe",x,y,x,end+h//3,duration)
     def swapped(nodes):
         handles = {n["content-desc"]: int(re.findall(r"\d+",n["bounds"])[1])
                    for n in nodes if n["content-desc"].startswith("拖动 ")}
@@ -825,6 +834,11 @@ def test_reorder():
     tap("调整顺序")
     move_first_card()
     screenshot("06-card-order")
+    tap("取消")
+    card_order("B","A")
+    tap("调整顺序")
+    # A fast release must work even if the last MOVE and UP share a frame.
+    move_first_card(120)
     tap("取消")
     card_order("B","A")
     tap("调整顺序")

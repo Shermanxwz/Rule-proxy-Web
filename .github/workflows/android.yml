@@ -17,7 +17,7 @@ concurrency:
 jobs:
   android:
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: android
@@ -86,7 +86,7 @@ jobs:
                   raise SystemExit(f"Suite incomplete: {name}")
               suites[name] = count
           expected = {"BootTest", "ResidentTest", "EngineRecoveryTest", "ProfileTest",
-                      "MeterTest", "SyncTest", "SyncDiagnosticsTest", "AppNodesTest"}
+                      "MeterTest", "SyncTest", "SyncDiagnosticsTest", "AppNodesTest", "ContainerSocketOwnerTest"}
           if expected - suites.keys():
               raise SystemExit(f"Missing suites: {sorted(expected - suites.keys())}")
           title = f"Android JVM · {sum(suites.values())} tests passed"
@@ -119,6 +119,9 @@ jobs:
             android/RuleProxy-*.apk
             android/RuleProxy-*.apk.sha256
           if-no-files-found: error
+      - name: Android 13 VPN app routing and browser separation
+        timeout-minutes: 16
+        run: bash ci/emulator.sh 33
       - name: Android 35 service.d, TPROXY, TUN, VPN network and process recovery, tile, reboot, update and WebDAV
         timeout-minutes: 34
         run: bash ci/emulator.sh

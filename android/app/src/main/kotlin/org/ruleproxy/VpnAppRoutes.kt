@@ -14,8 +14,8 @@ import java.net.InetSocketAddress
 import kotlin.concurrent.thread
 
 // The SOCKS bridge otherwise loses the original source tuple. Ask Android
-// inside the active VPN before opening the bridge socket. No packet copies,
-// /proc reads, public control port or separate VPN are needed.
+// inside the active VPN before opening the bridge socket. This requires
+// neither a public control port nor another VPN.
 internal class VpnAppRoutes(
     private val manager: ConnectivityManager, policy: Policy, ports: Ports
 ) : Closeable {
@@ -23,6 +23,7 @@ internal class VpnAppRoutes(
         for ((uid,node) in policy.nodes) if (uid !in policy.browsers) put(uid,ports.appPort(node))
         for (uid in policy.browsers.keys) put(uid,ports.browserPort(uid))
     }
+    private val selected=policy.uids.toSet()
     private val normal=ports.mixed
     private val pair=ParcelFileDescriptor.createSocketPair()
     val fd get()=pair[0].fd
@@ -44,7 +45,12 @@ internal class VpnAppRoutes(
                     input.readFully(address)
                     fun endpoint(start: Int,port: Int)=InetSocketAddress(
                         InetAddress.getByAddress(address.copyOfRange(start,start+size)),port)
-                    val uid=manager.getConnectionOwnerUid(protocol,endpoint(0,source),endpoint(16,target))
+                    val local=endpoint(0,source)
+                    val remote=endpoint(16,target)
+                    val reported=manager.getConnectionOwnerUid(protocol,local,remote)
+                    val uid=if (reported<0 && Build.HARDWARE=="redroid") {
+                        ContainerSocketOwner.lookup(protocol,local,remote,selected)
+                    } else reported
                     // An unidentified socket cannot safely use another app's node.
                     val port=if (uid<0) 0 else routes[uid] ?: normal
                     answer[0]=(port ushr 8).toByte()

@@ -1,4 +1,5 @@
 """End-to-end app routing through Android VpnService, only on a hosted test AVD."""
+import base64
 import json
 import os
 from pathlib import Path
@@ -8,7 +9,7 @@ import time
 
 from acceptance import (PKG, adb, child_core, enter, find, import_fixture, marker,
                         screenshot, snap, tap, vpn_consent, vpn_interface)
-from app_nodes import PORTS, WEB, check_exit, check_web, peers
+from app_nodes import PORTS, WEB, Resolver, check_exit, check_web, dns_input, peers
 
 PROBE = "org.ruleproxy.netcheck"
 NODES = ("Hong Kong · 01", "Singapore · 02", "Tokyo · 03")
@@ -20,6 +21,17 @@ def probe(expected):
     for key in ("tcp", "udp"):
         assert key + "=exit-" + expected in result, result[:260]
     print("PASS independent app UID via VPN, TCP and unconnected UDP through", expected)
+
+
+def check_dns(octet):
+    # Send raw DNS through the selected Shell UID. The OS cache and its TTL
+    # cannot obscure whether the live core retired the previous answer.
+    query = b"\x51\x49\x01\0\0\1" + b"\0"*6 + b"\x07refresh\x07example\x03net\0\0\1\0\1"
+    out = adb("shell", f"{dns_input(query)} | timeout 6 "
+              "toybox nc -4 -u -w 3 -W 2 -q 2 192.0.2.53 53 2>/dev/null | base64")
+    answer = base64.b64decode(out)
+    assert (len(answer) >= 12 and answer[:2] == query[:2] and answer[2] & 128
+            and answer[3] & 15 == 0 and bytes([198, 18, 10, octet]) in answer), (octet, answer[:80])
 
 
 def compact_picker():
@@ -114,9 +126,14 @@ def assign():
     adb("shell","am","start","-W","-n",PKG+"/org.ruleproxy.MainActivity")
     find("停止")
     tap("代理")
+    check_dns(18)
+    Resolver.cache_octet = 19
+    check_dns(18)  # the old answer must still be in the core cache
     tap(NODES[2])
     tap("首页")
     find(NODES[2])
+    check_dns(19)
+    print("PASS VPN default node change invalidates a live 300s DNS answer")
     probe("B")
     check_exit(lambda cmd: adb("shell", cmd), "VPN switched default", "C")
     assert core == child_core() and tun == vpn_interface()

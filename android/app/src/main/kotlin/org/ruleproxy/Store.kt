@@ -287,7 +287,7 @@ internal object Store {
         live?.switch(node)
         install(current.copy(selected=node),active,title(active),pref("usage.$active"))
         EngineLink.preferences()
-        if (live!=null && independent && mode==Mode.TPROXY && current.active!=node) {
+        if (live!=null && independent && current.active!=node) {
             live.refreshResolver()
             if (live===core && !stopping) ResidentFiles.signalDnsRefresh()
         }
