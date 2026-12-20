@@ -199,10 +199,17 @@ def qualify(lab, spec, result, api, phase, check, wait_for, edge, url):
         main = copy_image(root / "Orbit", "Orbit.exe")
         inner = copy_image(root / "Orbit/app-1.0", "assistant.exe")
         external = copy_image(root / "Separate", "RdpSync.exe")
+        sibling = main.with_name("Orbit.exe.other.exe")
+        duplicate = external.with_name("Orbit.exe")
+        near_exclude = external.with_name("RdpSync.exe.other.exe")
+        for dest in (sibling, duplicate, near_exclude):
+            shutil.copyfile(main, dest)
         parent = add(main)
         check("unknown_program_defaults_exact", parent["effective_scope"] == "exact")
         phase("only_main_direct_helper", inner, None)
         phase("only_main_proxy", main, "B")
+        phase("prefix_collision_direct", sibling, None)
+        phase("other_folder_same_name_direct", duplicate, None)
         # A real NTFS junction in a controlled tree must fail before any
         # privileged config write. Leave the external fixture intact.
         stable = status()
@@ -219,12 +226,14 @@ def qualify(lab, spec, result, api, phase, check, wait_for, edge, url):
         check("junction_target_untouched", external.is_file())
         scope(parent["id"], "directory")
         phase("recursive_folder_helper", inner, "B")
+        phase("directory_includes_sibling", sibling, "B")
         newer = copy_image(root / "Orbit/app-2.0/nested", "assistant.exe")
         phase("recursive_folder_after_update", newer, "B")
         phase("outside_folder_direct", external, None)
         scope(parent["id"], "children")
         phase("children_not_entire_folder", inner, None)
         phase("etw_external_child", external, "B", parent=main)
+        phase("similar_parent_no_inheritance", external, None, parent=sibling)
         phase("etw_grandchild", external, "B", parent=[main, inner])
         probe = diagnostic()
         evidence["etw"] = probe.get("etw")
@@ -248,6 +257,9 @@ def qualify(lab, spec, result, api, phase, check, wait_for, edge, url):
         for _ in range(3):
             check("inspect_does_not_restart", diagnostic()["sample"]["log_level"] == "Info" and
                   status()["engine_pid"] == stable["engine_pid"] and status()["generation"] == stable["generation"])
+        network("absolute_path_exclusion", excludes=[str(external)])
+        phase("excluded_by_path_direct", external, None, parent=main)
+        phase("prefix_exclusion_does_not_cut_chain", near_exclude, "B", parent=main)
         network("remove_exclusion_reload")
         phase("etw_restored_child", external, "B", parent=main)
 
@@ -286,7 +298,10 @@ def qualify(lab, spec, result, api, phase, check, wait_for, edge, url):
         network("family_only_block_v6")
         phase("selected_ipv6_block", main, None, family="ipv6", blocked=True, count=1)
         check("ipv6_block_confirmed_in_log", wait_for(lambda: diagnostic()["counts"]["blocked"] > 0, timeout=6))
-        phase("selected_ipv4_fallback", main, "B")
+        retry = phase("selected_ipv4_fallback", main, "B", try_ipv6_first=True)["actor"]
+        first = retry["first_ipv6"]
+        check("same_process_ipv4_retry", first["pid"] == retry["pid"] and first["connected"] is False
+              and bool(first["error"]) and all(row["family"] == "ipv4" for row in retry["rows"]))
         network("family_restore_dual", ipv6="dual")
         phase("ipv6_recovered", main, "B", family="ipv6")
         network("family_restore_auto", ipv6="auto")

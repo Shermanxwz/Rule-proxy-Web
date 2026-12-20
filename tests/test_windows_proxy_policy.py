@@ -7,7 +7,7 @@ from ruleproxy import windows_proxy_policy as policy
 class PolicyTests(unittest.TestCase):
     def test_explicit_paths_and_loopback_only(self):
         value = policy.build_policy([r"C:\Apps\Tool.exe", r"c:\apps\tool.exe"], 10809)
-        self.assertEqual(value["proxies"][0]["appNames"], [r"C:\Apps\Tool.exe"])
+        self.assertEqual(value["proxies"][0]["appNames"], [r"C:*\Apps\Tool.exe"])
         self.assertEqual(value["proxies"][0]["socks5ProxyEndpoint"], "127.0.0.1:10809")
         self.assertEqual(value["proxies"][0]["supportedProtocols"], ["TCP", "UDP"])
         self.assertIn(r"**\mihomo.exe", value["excludes"])
@@ -48,7 +48,7 @@ class PolicyTests(unittest.TestCase):
         children, exact, directory = result["proxies"]
         self.assertEqual(children["appNames"], [r"C:\Program Files\Example\app-*\Editor.exe"])
         self.assertTrue(children["includeChildren"])
-        self.assertEqual(exact["appNames"], [plain])
+        self.assertEqual(exact["appNames"], [r"C:*\Other\Browser\Viewer.exe"])
         self.assertEqual(directory["appNames"], [r"C:\Program Files\Example\**"])
         self.assertFalse(directory["includeChildren"])
         self.assertEqual(result["dns"], {"mode": "Proxy", "proxyId": children["id"],
@@ -71,6 +71,17 @@ class PolicyTests(unittest.TestCase):
             for mode in ("children", "directory"):
                 with self.subTest(path=path, mode=mode), self.assertRaises(policy.ProxyError):
                     policy.build_policy([path], 10809, routing={"scopes": {path: mode}})
+
+    def test_fixed_path_and_exclusion_are_bound_to_one_drive_and_the_whole_name(self):
+        for drive in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+            folder = drive + r":\Apps\Tool"
+            image = folder + r"\Tool.exe"
+            other = image + ".other.exe"
+            result = policy.build_policy([other], 10809, routing={"network": {"excludes": [image]}})
+            self.assertIn(drive + r":*\Apps\Tool\Tool.exe", result["excludes"])
+            self.assertEqual(result["proxies"][0]["appNames"], [drive + r":*\Apps\Tool\Tool.exe.other.exe"])
+            with self.assertRaises(policy.ProxyError):
+                policy.normalize_paths(result["proxies"][0]["appNames"])
 
     def test_exclusions_cannot_break_shell_or_override_selection(self):
         main = r"C:\Program Files\Example\editor.exe"

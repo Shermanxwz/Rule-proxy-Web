@@ -212,6 +212,16 @@ def receiver_evidence(phases, snapshot):
         attempts = len(phase["actor"]["rows"])
         ok = (counts[expected] >= attempts and counts[{"A": "B", "B": "A"}[expected]] == 0
               if expected else not matches)
+        if phase.get("try_ipv6_first"):
+            actor = phase["actor"]
+            first = actor.get("first_ipv6", {})
+            ok = (ok and bool(expected) and first.get("connected") is False and bool(first.get("error"))
+                  and first.get("pid") == actor.get("pid") and first.get("family") == "ipv6"
+                  and first.get("token") == token + "-v6"
+                  and all(row.get("family") == "ipv4" and row.get("controlled_proxy_response") is True
+                          for row in actor["rows"])
+                  and all(row.get("destination") == "1.1.1.1" and row.get("destination_port") == 80
+                          and token + "-v6" not in row.get("request_target", "") for row in matches))
         if phase.get("dns_override") or phase.get("dns_original"):
             expected_port = 39017 if phase.get("dns_override") else 53
             ok = (ok and all(row.get("destination") == "1.1.1.1" and row.get("destination_port") == expected_port
@@ -711,9 +721,10 @@ def ordinary_suite(spec_path, result_path):
         return process
     def phase(name, exe="selected", node="A", protocol="tcp", connected=False, *, parent=None,
               family="ipv4", target=None, dns_override=False, dns_original=False, decline=False, blocked=False,
-              count=2, udp_port=39017):
+              count=2, udp_port=39017, try_ipv6_first=False):
         ident = secrets.token_hex(8)
         actor_spec = {"nonce": spec["nonce"], "token": ident, "role": name, "count": count,
+            "try_ipv6_first": try_ipv6_first,
             "target": target or ("2001:db8:211::2" if family == "ipv6" else "1.1.1.1"),
             "protocol": protocol, "family": family, "connected_udp": connected, "decline": decline,
             "udp_ports": [udp_port] if protocol == "udp" else []}
@@ -730,6 +741,7 @@ def ordinary_suite(spec_path, result_path):
         value = json.loads(output.read_text(encoding="ascii"))
         rows = value.get("rows", [])
         evidence = {"label": name, "token": ident, "expected_node": node, "actor": value,
+                    "try_ipv6_first": try_ipv6_first,
                     "dns_override": dns_override, "dns_original": dns_original, "decline": decline}
         result["phases"].append(evidence)
         def matches(row):

@@ -369,8 +369,13 @@ def _is_loopback(address):
 
 def _excluded(path, excludes):
     key = ntpath.normcase(path)
-    return any((ntpath.basename(key) == item[3:] if item.startswith("**\\") else item in key)
-               for item in map(ntpath.normcase, excludes))
+    for item in map(ntpath.normcase, excludes):
+        if item.startswith("**\\"):
+            if ntpath.basename(key) == item[3:]:
+                return True
+        elif item[1:4] == ":*\\" and item[:2] + item[3:] == key:
+            return True
+    return False
 
 
 def correlate(rows, processes, payload, engine, selected_node):

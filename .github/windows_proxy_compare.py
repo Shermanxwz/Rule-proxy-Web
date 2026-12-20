@@ -176,6 +176,12 @@ def actor(spec_path, result_path):
               "explicit_proxy_used": False, "role": spec["role"], "children": []}
     if os.name == "nt":
         result["is_elevated"] = bool(ctypes.windll.shell32.IsUserAnAdmin())
+    if spec.get("try_ipv6_first"):
+        first = http_attempt(dict(spec, family="ipv6", target="2001:db8:211::2"), spec["token"] + "-v6")
+        result["first_ipv6"] = {**first, "pid": os.getpid()}
+        if first["connected"] or not first.get("error"):
+            write_json(result_path, result)
+            return 1
     if spec.get("protocol") == "system_dns":
         for index in range(spec["count"]):
             token = spec["token"] + "-" + str(index)

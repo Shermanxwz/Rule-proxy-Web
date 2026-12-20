@@ -52,7 +52,7 @@ Home offers **Selected apps** and **Global system proxy (WinINet)**. Expand a se
 
 | Scope | What it covers |
 | --- | --- |
-| Main executable | The full EXE path. Upstream uses substring matching for literal paths, so all instances and similarly prefixed paths can match. |
+| Main executable | The complete EXE path covers all instances of that executable. Other filenames sharing its prefix do not match. |
 | Main executable and installed helpers | A recursive `**` under the app’s dedicated installation directory, including versioned `app-*` folders. |
 | Main executable and descendants | ETW tracks child processes across directories. Relaunch the app if a parent exited before the service restarted. |
 

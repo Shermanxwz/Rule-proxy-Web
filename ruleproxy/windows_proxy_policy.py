@@ -26,7 +26,7 @@ SENSITIVE_NAMES = frozenset({"svchost.exe", "services.exe", "lsass.exe", "winlog
     "csrss.exe", "smss.exe", "wininit.exe", "spoolsv.exe", "registry", "system"})
 LIMITATIONS = [
     "规则按程序路径匹配，同一路径的其他实例也可能被接管；已有连接需要重启应用后重新建立。",
-    "完整 EXE 路径仍按上游路径子串匹配，目录通配符按完整路径匹配。排除项会中断子进程继承。",
+    "仅主程序按完整 EXE 路径匹配。安装目录规则会覆盖目录内新增的程序。排除项会中断子进程继承。",
     "子进程依赖 ETW，服务重启后已退出的父进程无法补录，必要时请重启应用。",
     "DNS 默认为直连（UDP 和 TCP 53）；开启 DNS 代理会影响全机，包括未选应用。",
     "仅 IPv4 会阻断匹配应用的普通 IPv6 流量，但上游可能直放 IPv6 分片。",
@@ -252,6 +252,18 @@ def _distinct(paths):
     return [values[k] for k in sorted(values)]
 
 
+def exact_image_pattern(path: str) -> str:
+    """Use ProxiFyre 2.11 full-path matching for one verified drive and EXE.
+
+    Plain paths are substrings, so Tool.exe also matches Tool.exe.other.exe.
+    The upstream validator treats C:* as matching exactly one drive. In a
+    Win32 absolute process image the drive segment is exactly two characters,
+    so this * can only match the empty string. All other segments are literal.
+    """
+    path = _absolute(path)
+    return path[:2] + "*" + path[2:]
+
+
 def routing_patterns(path, scope, *, smart=False, **directories) -> tuple[str, str | None]:
     if scope == "exact":
         return path, None
@@ -274,18 +286,18 @@ def build_policy(paths, proxy_port, *, routing=None, **directories) -> dict:
     # ProxiFyre name exclusions use substring matching. A whole-path glob
     # with a fixed final segment excludes only that exact executable name.
     excluded = _distinct([*DEFAULT_EXCLUDES, *network["excludes"]])
-    excludes = [item if ntpath.dirname(item) else "**\\" + item for item in excluded]
+    excludes = [exact_image_pattern(item) if ntpath.dirname(item) else "**\\" + item for item in excluded]
     groups = {"children": [], "exact": [], "directory": []}
     for path in selected:
         key = ntpath.normcase(path)
         if any(ntpath.normcase(item) == ntpath.basename(key) or
-               (ntpath.dirname(item) and ntpath.normcase(item) in key) for item in excluded):
+               (ntpath.dirname(item) and ntpath.normcase(item) == key) for item in excluded):
             raise ProxyError("invalid_policy", "选中程序也在直连排除中，请取消选择或删除该排除项。")
         smart = key not in scopes
         scope = scopes.get(key, recommended_scope(path))
         entry, pattern = routing_patterns(path, scope, smart=smart, **directories)
         if scope != "directory":
-            groups[scope].append(entry)
+            groups[scope].append(exact_image_pattern(entry) if entry == path else entry)
         if smart and scope == "children" and entry == path:
             groups["children"].append(ntpath.join(ntpath.dirname(path), "app-*", ntpath.basename(path)))
         if pattern:

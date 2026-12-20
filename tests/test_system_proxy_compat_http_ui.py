@@ -201,6 +201,23 @@ class CaptureScopeUITests(unittest.TestCase):
                 self.assertEqual(output['state'], case['state'])
                 self.assertEqual(output['renders'], [case['state']] if case['result'] is None else [])
 
+    def test_collapsed_network_summary_distinguishes_requested_from_running_and_restoration(self):
+        status = [{}, {'running': True, 'dns_mode': 'Direct'}, {'running': False, 'dns_mode': 'Proxy'},
+                  {'running': True, 'dns_mode': 'Proxy', 'sample': {'active': True}},
+                  {'sample': {'state': 'restore_failed', 'active': True}}]
+        cases = [{'windows_network': {'dns': {'mode': 'Proxy'}}, 'protection': {'status': item}}
+                 for item in status]
+        program = js_function('guardSummary') + '\n' + js_function('networkSummary')
+        rendered = run_javascript(program + '\nconsole.log(JSON.stringify(' + json.dumps(cases)
+                                  + '.map(item => networkSummary(item))));')
+        for value in rendered[:3]:
+            self.assertIn('已配置全机 DNS 代理', value)
+            self.assertNotIn('已启用', value)
+        self.assertIn('全机 DNS 代理已启用', rendered[3])
+        self.assertIn('Debug 采样中', rendered[3])
+        self.assertIn('采样恢复未确认', rendered[4])
+        self.assertNotIn('Debug 采样中', rendered[4])
+
     def test_render_changes_visibility_without_changing_scope_or_guard(self):
         cases = [{'platform': platform, 'capture_mode': mode, 'windows_app_guard': guard,
                   'system_proxy_compat': True, 'antigravity_ipc_compat': True,
@@ -222,7 +239,7 @@ class CaptureScopeUITests(unittest.TestCase):
           const textElement = () => element();
           const mutate = () => { throw Error('render performed a mutation'); };
           const fetch = () => { throw Error('render performed a request'); };
-        ''' + '\n'.join(js_function(name) for name in ('localIpcSummary', 'guardSummary', 'needsRecovery', 'render')) + r'''
+        ''' + '\n'.join(js_function(name) for name in ('localIpcSummary', 'guardSummary', 'networkSummary', 'needsRecovery', 'render')) + r'''
           console.log(JSON.stringify(inputs.map((input) => {
             render(input);
             return { state, mode: ui.captureMode.value, guard: ui.appGuard.checked,

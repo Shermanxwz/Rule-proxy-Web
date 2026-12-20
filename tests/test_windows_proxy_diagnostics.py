@@ -68,6 +68,14 @@ class DiagnosticsTests(unittest.TestCase):
         self.engine["dns_mode"] = "Proxy"
         self.assertEqual(self.report(dns)["state"], "unknown")
 
+    def test_compiled_full_path_exclusion_does_not_mark_similar_names_direct(self):
+        app = dict(self.tcp, remote="192.0.2.2", remote_port=443, local="192.0.2.1", local_port=40100)
+        self.engine["excludes"] = [r"C:*\Apps\Helper\Child.exe"]
+        self.assertEqual(self.report(app)["state"], "direct")
+        for other in (r"D:\Apps\Helper\Child.exe", r"C:\Apps\Helper\Child.exe.other.exe"):
+            self.processes[102]["path"] = other
+            self.assertEqual(self.report(app)["state"], "unknown")
+
     def test_tracking_versioned_entry_stays_inside_anchor_and_matches_exact_image(self):
         self.engine["patterns"] = [r"C:\Apps\Browser\app-*\Main.exe"]
         for entry, expected in [(r"C:\Apps\Browser\app-22.5\MAIN.exe", True),

@@ -410,6 +410,18 @@ class BrokerTests(unittest.TestCase):
 
 
 class ServiceConfigurationTests(unittest.TestCase):
+    def test_ndisrd_must_be_the_only_dependency_in_the_scm_buffer(self):
+        for names, expected in (("NDISRD\0\0", True), ("ndisrd\0\0", True),
+                                ("NDISRD\0Other\0\0", False), ("NDISRD\0", False),
+                                ("Other\0NDISRD\0\0", False)):
+            raw = b"head" + names.encode("utf-16-le")
+            buffer = ctypes.create_string_buffer(raw, len(raw))
+            base = ctypes.addressof(buffer)
+            with self.subTest(names=names):
+                self.assertIs(service._engine_dependencies_match(buffer, base + 4), expected)
+                for invalid in (None, base - 2, base + 3, base + len(raw)):
+                    self.assertFalse(service._engine_dependencies_match(buffer, invalid))
+
     def test_scm_configuration_query_never_exceeds_native_eight_kib_limit(self):
         class QueryObserved(Exception):
             pass

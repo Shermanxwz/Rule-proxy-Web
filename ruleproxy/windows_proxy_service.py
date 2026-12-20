@@ -250,7 +250,9 @@ def verify_selected_paths(paths, compiled=None, **directories):
     """Concrete paths remain the sole source of trust, including for WFP/IPC."""
     selected = policy.normalize_paths(paths, **directories)
     rules = (compiled or {}).get("proxies", [])
-    patterns = {p for rule in rules for p in rule["appNames"] if "*" in p or "?" in p}
+    fixed = {ntpath.normcase(policy.exact_image_pattern(p)): p for p in selected}
+    patterns = {p for rule in rules for p in rule["appNames"]
+                if ("*" in p or "?" in p) and ntpath.normcase(p) not in fixed}
     allowed = {}
     for path in selected:
         try:
@@ -270,6 +272,7 @@ def verify_selected_paths(paths, compiled=None, **directories):
                 if rule.get("includeChildren") and entry.endswith("\\**"):
                     raise ProxyError("invalid_policy", "不能将整个目录设为子进程继承入口。")
                 continue
+            entry = fixed.get(ntpath.normcase(entry), entry)
             if ntpath.normcase(entry) not in concrete:
                 raise ProxyError("invalid_policy", "接管入口必须来自所选程序。")
             if rule.get("includeChildren"):
@@ -366,6 +369,16 @@ def load_deployment(root: Path, *, secure=True) -> dict:
     return value
 
 
+def _engine_dependencies_match(buffer, address):
+    """Check the entire SCM MULTI_SZ, including its double NUL terminator."""
+    # LPWSTR fields otherwise expose only the first dependency. The string
+    # belongs to QueryServiceConfigW's output buffer, never an external pointer.
+    expected = "ndisrd\0\0".encode("utf-16-le")
+    offset = (address or 0) - ctypes.addressof(buffer)
+    return (0 <= offset <= ctypes.sizeof(buffer) - len(expected) and offset % 2 == 0
+            and buffer.raw[offset:offset + len(expected)].lower() == expected)
+
+
 class ServiceControl:
     def __init__(self):
         _windows()
@@ -412,7 +425,7 @@ class ServiceControl:
         class Config(ctypes.Structure):
             _fields_ = [("type", wintypes.DWORD), ("start", wintypes.DWORD), ("error", wintypes.DWORD),
                 ("binary", wintypes.LPWSTR), ("group", wintypes.LPWSTR), ("tag", wintypes.DWORD),
-                ("dependencies", wintypes.LPWSTR), ("account", wintypes.LPWSTR), ("display", wintypes.LPWSTR)]
+                ("dependencies", wintypes.LPVOID), ("account", wintypes.LPWSTR), ("display", wintypes.LPWSTR)]
         root, engine = Path(metadata["root"]), Path(metadata["proxifyre_root"])
         expected = {policy.SERVICE_NAME: [str(root / "python/python.exe"), "-I", "-S",
             str(root / "ruleproxy/windows_proxy_service.py"), "--service"],
@@ -446,7 +459,7 @@ class ServiceControl:
                         or (config.account or "").lower() not in {"localsystem", "nt authority\\system"}
                         or config.type != 0x10
                         or (name == policy.ENGINE_SERVICE_NAME and
-                            (config.start != 3 or (config.dependencies or "").casefold() != "ndisrd"))):
+                            (config.start != 3 or not _engine_dependencies_match(buffer, config.dependencies)))):
                     raise ProxyError("unsafe_service", "Windows 服务注册与固定组件不一致，请修复安装。")
             finally:
                 self.api.CloseServiceHandle(service)
@@ -1613,7 +1626,7 @@ class Broker:
         return {**result, "sample": self._sample_state(), "engine_pid": status.get("pid"),
                 "running": self.engine_owned and status["state"] == 4, "proxy_port": self.port,
                 "paths": self.paths, "started": self.started,
-                "patterns": [p for r in compiled.get("proxies", []) for p in r["appNames"] if "*" in p],
+                "patterns": [p for r in compiled.get("proxies", []) for p in r["appNames"] if "*" in p[3:]],
                 "excludes": compiled.get("excludes", []), "dns_mode": compiled.get("dns", {}).get("mode")}
 
     def _begin_sample(self):

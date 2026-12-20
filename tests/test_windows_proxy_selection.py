@@ -33,7 +33,8 @@ class SelectionTests(unittest.TestCase):
                 selection.current_image(str(old), None)
 
     def test_reject_unanchored_broad_or_custom_pattern_before_opening_files(self):
-        for value in (r"C:\**", r"D:\Other\**", r"C:\Apps\Example\**\*.exe", r"C:\Apps\Example\..\**"):
+        for value in (r"C:\**", r"D:\Other\**", r"C:\Apps\Example\**\*.exe", r"C:\Apps\Example\..\**",
+                      r"?:\Apps\Example\Main.exe", r"C:*\Apps\Example\*.exe", r"C:*\Apps\Example\Other.exe"):
             with self.subTest(pattern=value), self.assertRaisesRegex(ProxyError, "锚定"):
                 verify_selected_paths([r"C:\Apps\Example\Main.exe"], {"proxies": [{"appNames": [value]}]})
 

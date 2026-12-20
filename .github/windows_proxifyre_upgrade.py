@@ -172,11 +172,17 @@ if sys.argv[1] == "restored":
 elif not receipt.is_file() or current.get("proxy") == original["proxy"] or current.get("fixture") != original["fixture"]:
     raise RuntimeError("Missing legacy Gemini receipt")
 """
-        process = harness.launch_user([installed / "python/python.exe", "-I", "-S", "-B", "-c", program, stage],
+        # CreateProcessWithLogonW caps the command line at 1,024 characters.
+        # Keep the code in the administrator-owned read-only lab, like actor.py.
+        script = lab / ("gemini-" + stage + ".py")
+        with script.open("x", encoding="utf-8") as stream:
+            stream.write(program)
+        process = harness.launch_user([installed / "python/python.exe", "-I", "-S", "-B", script, stage],
                                       username, password, owner)
         try:
             if process.wait(timeout=30):
                 raise RuntimeError("Legacy Gemini preference check failed at " + stage)
+            report["checks"]["legacy_receipt_" + stage] = True
         finally:
             process.terminate()
             process.close()
