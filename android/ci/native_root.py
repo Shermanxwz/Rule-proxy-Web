@@ -46,7 +46,7 @@ def settle_network():
     # registration after Wi-Fi has become the default. Take no baseline
     # until the physical route tables have settled. No rule is ignored.
     shell("svc wifi enable")
-    deadline=time.monotonic()+100
+    deadline=time.monotonic()+200
     previous=None
     since=time.monotonic()
     while time.monotonic()<deadline:
@@ -55,7 +55,12 @@ def settle_network():
         if current!=previous:
             since=now
             previous=current
-        if now-since>=15 and float(shell("cut -d' ' -f1 /proc/uptime"))>=75:
+        # On some images the temporary default eth0 route survives the
+        # first 75 seconds, then disappears during a later assertion.
+        # Wait through initial validation before taking the full snapshot.
+        age=float(shell("cut -d' ' -f1 /proc/uptime"))
+        early_ethernet="lookup eth0" in current and age<150
+        if now-since>=20 and age>=75 and not early_ethernet:
             print("Stable network baseline",shell("ip -o link show | cut -d: -f2").splitlines())
             return
         time.sleep(1)

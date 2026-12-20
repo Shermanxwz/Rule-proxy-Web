@@ -3,6 +3,8 @@ package org.ruleproxy.netcheck;
 
 import android.app.Activity;
 import android.app.Instrumentation;
+import android.net.ConnectivityManager;
+import android.net.Network;
 import android.os.Bundle;
 
 import java.io.BufferedReader;
@@ -15,6 +17,8 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -124,6 +128,26 @@ public final class Check extends Instrumentation {
         return false;
     }
 
+    // Instrumentation force-stops the UID between probes. Do not issue
+    // getaddrinfo during its teardown or while Android blocks that UID.
+    // This waits for connectivity, never retries or warms up DNS or HTTP.
+    private void awaitDefaultNetwork(Bundle result) throws Exception {
+        ConnectivityManager manager = getTargetContext().getSystemService(ConnectivityManager.class);
+        CountDownLatch allowed = new CountDownLatch(1);
+        ConnectivityManager.NetworkCallback callback = new ConnectivityManager.NetworkCallback() {
+            @Override public void onBlockedStatusChanged(Network network, boolean blocked) {
+                if (!blocked) allowed.countDown();
+            }
+        };
+        manager.registerDefaultNetworkCallback(callback);
+        try {
+            if (!allowed.await(6, TimeUnit.SECONDS)) throw new IllegalStateException("no usable network");
+            result.putString("network", String.valueOf(manager.getActiveNetwork()));
+        } finally {
+            manager.unregisterNetworkCallback(callback);
+        }
+    }
+
     @Override public void onStart() {
         Bundle result = new Bundle();
         int status = Activity.RESULT_CANCELED;
@@ -138,6 +162,7 @@ public final class Check extends Instrumentation {
                     for (int i = 0; i < 150 && hits.get() == 0; i++) Thread.sleep(100);
                     Thread.sleep(150);
                 } else {
+                    awaitDefaultNetwork(result);
                     String resolved;
                     InetAddress destination = null;
                     try {

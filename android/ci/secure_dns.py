@@ -200,6 +200,20 @@ def exercise(shell, server, fixture):
     server.blocked = {"853"}
     query("return", "443", True)
     assert server.requests - before == 4, server.requests
+    if fixture.endswith("VISION"):
+        # Fail closed when both secure paths are unavailable. Recovery must
+        # work for the identical name without restarting the proxy/engine.
+        server.blocked = {"443", "853"}
+        pos = len(server.attempts)
+        failed = shell(f"am instrument -w -e name scopesilent.example.com {PKG}/.Check")
+        assert "resolver=negative" in failed and "queries=0" in failed, failed
+        assert server.requests == before + 4 and set(server.attempts[pos:]) == {
+            ("443", "blocked"), ("853", "blocked")
+        }, server.attempts[pos:]
+        server.blocked = {"853"}
+        query("silent", "443", True)
+        assert server.requests == before + 5, server.requests
+        print("PASS secure DNS outage and same-name recovery without engine restart", flush=True)
     print("PASS", fixture, "real application UID, cold and warm Android resolver, DoT and DoH fault reversal, HTTP through selected node", flush=True)
 
 

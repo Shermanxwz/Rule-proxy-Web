@@ -47,15 +47,6 @@ jobs:
           "${sdk[@]}" install platform-tools "$base" platforms/android-37.2 build-tools/37.0.0 ndk/30.0.16248370
       - name: Build an independent resolver test UID
         run: bash ci/netcheck/build.sh
-      - uses: actions/upload-artifact@v7
-        if: github.event_name == 'push' && github.ref != 'refs/heads/main'
-        with:
-          name: netcheck-test-only
-          path: |
-            ${{ runner.temp }}/netcheck/netcheck.apk
-            ${{ runner.temp }}/netcheck/netcheck.apk.sha256
-          if-no-files-found: error
-          retention-days: 1
       - name: Verify bundled runtime and GEO digests
         env:
           GH_TOKEN: ${{ github.token }}
