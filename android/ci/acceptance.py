@@ -534,8 +534,13 @@ def test_tile():
         start=len(logs())
         adb("shell","cmd statusbar click-tile",component)
         events_since(start,"Tile state=2")
-        assert not foreground() and marker()
+        # ACTIVE also represents "waiting for network". During a fresh
+        # uplink callback this can precede the ready marker by one event.
+        # Require working traffic and the actual foreground VPN service.
+        assert not foreground()
         wait_traffic(18881)
+        assert marker() and child_core() and not foreground()
+        assert "isForeground=true" in adb("shell","dumpsys","activity","services",PKG)
         screenshot("17-active-tile")
         start=len(logs())
         adb("shell","cmd statusbar click-tile",component)
