@@ -65,6 +65,24 @@ private fun rewriteDnsDetour(entry: String): String {
 private fun rewriteDnsList(value: Any?): List<String>? =
     (value as? List<*>)?.mapNotNull { (it as? String)?.let(::rewriteDnsDetour) }?.takeIf { it.isNotEmpty() }
 
+// A fallback-filter domain can only use the fallback list. Adding an endpoint
+// to nameserver alone cannot rescue it. Keep every query on the same proxy,
+// with the same resolver operator, including when Android switches app scope.
+private val alternateDot = Regex(
+    """tls://(8\.8\.8\.8|8\.8\.4\.4|dns\.google|1\.1\.1\.1|1\.0\.0\.1|cloudflare-dns\.com)(?::853)?/?""",
+    RegexOption.IGNORE_CASE
+)
+
+private fun List<String>.withRootDnsRecovery(policy: Policy): List<String> {
+    if (policy.mode != Mode.TPROXY || size != 1) return this
+    val source = single()
+    // Do not reinterpret DIRECT, local resolvers, nonstandard ports, transport
+    // options, hostname overrides or an existing multi-resolver configuration.
+    if (source.substringAfter('#', "") != SELECT) return this
+    val match = alternateDot.matchEntire(source.substringBefore('#')) ?: return this
+    return this + "https://${match.groupValues[1]}/dns-query#$SELECT"
+}
+
 internal fun compileDns(raw: Map<*, *>?, policy: Policy): Map<String, Any> {
     if (raw == null || raw.isEmpty()) {
         return linkedMapOf(
@@ -83,15 +101,19 @@ internal fun compileDns(raw: Map<*, *>?, policy: Policy): Map<String, Any> {
     }
     if (out["enable"] == false) return out
 
-    rewriteDnsList(out["nameserver"])?.let { out["nameserver"] = it }
-    rewriteDnsList(out["fallback"])?.let { out["fallback"] = it }
+    for (key in listOf("nameserver", "fallback")) {
+        rewriteDnsList(out[key])?.let { out[key] = it.withRootDnsRecovery(policy) }
+    }
     (out["nameserver-policy"] as? Map<*, *>)?.let { policyMap ->
         val rewritten = linkedMapOf<String, Any>()
         for ((k, v) in policyMap.entries) {
             val domain = k as? String ?: continue
             when (v) {
-                is String -> rewritten[domain] = rewriteDnsDetour(v)
-                is List<*> -> rewriteDnsList(v)?.let { rewritten[domain] = it }
+                is String -> {
+                    val paths = listOf(rewriteDnsDetour(v)).withRootDnsRecovery(policy)
+                    rewritten[domain] = paths.singleOrNull() ?: paths
+                }
+                is List<*> -> rewriteDnsList(v)?.let { rewritten[domain] = it.withRootDnsRecovery(policy) }
             }
         }
         if (rewritten.isNotEmpty()) out["nameserver-policy"] = rewritten

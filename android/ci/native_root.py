@@ -10,6 +10,7 @@ import time
 from zipfile import ZipFile
 
 from acceptance import Handler, ThreadingHTTPServer, traffic
+import secure_dns
 
 BASE = "/data/local/tmp/rp-accept"
 FILES = Path("app/build/ci-inputs")
@@ -95,7 +96,7 @@ def check_sparse_scope(mode, during, request):
     print("PASS", mode, "sparse app UIDs, neighbours, self and DNS scope")
 
 
-def check_engine(mode, fixture=None, crash=False):
+def check_engine(mode, fixture=None, crash=False, resolver=None):
     fixture = fixture or mode
     cfg = json.loads((FILES / (fixture + ".json")).read_text())
     for node in cfg["proxies"]:
@@ -104,9 +105,13 @@ def check_engine(mode, fixture=None, crash=False):
     if fixture == "SCOPED-TPROXY":
         cfg["hosts"] = {"scope.test": "192.0.2.123"}
         cfg["dns"]["use-hosts"] = True
+    daemon = json.loads((FILES / (fixture + ".root.json")).read_text())
+    if resolver is not None:
+        secure_dns.configure(shell, cfg, daemon)
+    (TEMP / "daemon.json").write_text(json.dumps(daemon))
     (TEMP / "config.yaml").write_text(json.dumps(cfg))
     adb("push", TEMP / "config.yaml", BASE + "/source/config.yaml")
-    adb("push", FILES / (fixture + ".root.json"), BASE + "/source/daemon.json")
+    adb("push", TEMP / "daemon.json", BASE + "/source/daemon.json")
     private_dns = shell("settings get global private_dns_mode")
     before = snapshot()
     command = f"sh {BASE}/root-session.sh {BASE}/active {BASE}/libs {BASE}/source {mode} 8879 28879"
@@ -140,12 +145,15 @@ def check_engine(mode, fixture=None, crash=False):
             assert before["iptables -t mangle -S"] != during["iptables -t mangle -S"]
         else:
             assert shell("test -e /sys/class/net/rp0 && echo present") == "present"
-        request = r"printf 'GET /live HTTP/1.1\r\nHost: check.example.net\r\nConnection: close\r\n\r\n' | toybox nc -w 5 -W 5 198.18.10.17 8080"
-        # Drop to the selected application's UID for the actual traffic probe.
-        reply = as_uid(2000, request)
-        assert "online-A" in reply and traffic[-1][0]==18880,mode
-        if fixture.startswith("SCOPED-"):
-            check_sparse_scope(mode, during, request)
+        if resolver is not None:
+            secure_dns.exercise(shell, resolver, fixture)
+        else:
+            request = r"printf 'GET /live HTTP/1.1\r\nHost: check.example.net\r\nConnection: close\r\n\r\n' | toybox nc -w 5 -W 5 198.18.10.17 8080"
+            # Drop to the selected application's UID for the actual traffic probe.
+            reply = as_uid(2000, request)
+            assert "online-A" in reply and traffic[-1][0]==18880,mode
+            if fixture.startswith("SCOPED-"):
+                check_sparse_scope(mode, during, request)
         if crash:
             child=int(snap["corePid"])
             assert child>1 and shell(f"readlink /proc/{child}/exe")==BASE+"/active/mihomo"
@@ -202,6 +210,7 @@ def main():
             check_engine("TPROXY","FAKE")
             for mode in ("TPROXY","TUN"):
                 check_engine(mode, "SCOPED-" + mode)
+            secure_dns.run(adb, check_engine)
             check_engine("TPROXY",crash=True)
             from resident import test_resident
             test_resident(adb,shell,snapshot,traffic)

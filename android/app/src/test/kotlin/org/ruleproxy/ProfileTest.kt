@@ -78,6 +78,67 @@ class ProfileTest {
         }
     }
 
+    private val scoped = Policy(Mode.TPROXY, true, false, setOf("com.android.shell", "org.ruleproxy.netcheck"),
+        listOf(2000, 10324), 10321, emptyList())
+
+    @Test fun dotOnlyFallbackSurvivesColdAppAndGlobalStarts() {
+        val source = mapOf(
+            "enable" to true, "ipv6" to true, "enhanced-mode" to "redir-host", "respect-rules" to false,
+            "nameserver" to listOf("udp://127.0.0.1:38298#DIRECT"),
+            "fallback" to listOf("tls://8.8.8.8#RULES"),
+            "fallback-filter" to mapOf("geoip" to false, "domain" to listOf("+.example.com"))
+        )
+        val profile = base.copy(source=base.source + mapOf("dns" to source,
+            "rules" to listOf("DOMAIN-SUFFIX,example.com,A","IP-CIDR,198.18.0.0/15,A,no-resolve","MATCH,DIRECT")))
+        val original = profile.json().toString()
+        for ((label,policy) in listOf("SELECTED" to scoped, "ALL" to scoped.copy(apps=null,uids=emptyList()))) {
+            val ports = Ports()
+            val runtime = profile.runtime(ports, policy)
+            val dns = runtime.getValue("dns") as Map<*, *>
+            assertEquals(listOf("tls://8.8.8.8#$SELECT", "https://8.8.8.8/dns-query#$SELECT"), dns["fallback"])
+            assertEquals(source["nameserver"], dns["nameserver"])
+            assertEquals(source["fallback-filter"], dns["fallback-filter"])
+            assertEquals(false, dns["respect-rules"])
+            assertEquals("redir-host", dns["enhanced-mode"])
+            assertEquals(original, profile.json().toString())
+            System.getProperty("ruleproxy.ciInputs")?.let { output ->
+                val dir = java.io.File(output).apply { mkdirs() }
+                java.io.File(dir,"RESOLVER-$label.json").writeText(JSONObject(runtime).toString().yamlText())
+                val root = daemonConfig("/data/local/tmp/rp-accept/active", policy, ports, dns)
+                java.io.File(dir,"RESOLVER-$label.root.json").writeText(root.toString())
+            }
+        }
+    }
+
+    @Test fun dnsRecoveryPreservesBoundariesAndResolverOperator() {
+        val dot = "tls://8.8.4.4:853#Route"
+        val upgraded = listOf("tls://8.8.4.4:853#$SELECT", "https://8.8.4.4/dns-query#$SELECT")
+        val raw = mapOf("nameserver" to listOf(dot), "nameserver-policy" to mapOf(
+            "+.example.org" to dot,
+            "+.example.net" to listOf("tls://1.1.1.1#$SELECT"),
+            "+.example.test" to "tls://dns.google#DIRECT"))
+        val compiled = compileDns(raw, scoped)
+        assertEquals(upgraded,compiled["nameserver"])
+        val rules = compiled["nameserver-policy"] as Map<*,*>
+        assertEquals(upgraded,rules["+.example.org"])
+        assertEquals(listOf("tls://1.1.1.1#$SELECT","https://1.1.1.1/dns-query#$SELECT"),rules["+.example.net"])
+        assertEquals("tls://dns.google#DIRECT",rules["+.example.test"])
+        assertEquals(compiled,compileDns(compiled,scoped))
+        for (mode in listOf(Mode.TUN,Mode.VPN)) {
+            assertEquals(upgraded.take(1),compileDns(raw,scoped.copy(mode=mode))["nameserver"])
+        }
+        for (list in listOf(
+            listOf("tls://8.8.8.8#DIRECT"), listOf("tls://8.8.8.8"),
+            listOf("tls://resolver.example.com#$SELECT"), listOf("tls://8.8.8.8:9443#$SELECT"),
+            listOf("tls://8.8.8.8#$SELECT&disable-ipv6=true"), listOf("tls://8.8.8.8.example.com#$SELECT"),
+            listOf("tls://8.8.8.8#$SELECT","tls://1.1.1.1#$SELECT"),
+            listOf("https://8.8.8.8/dns-query#$SELECT")
+        )) {
+            assertEquals(list,compileDns(mapOf("fallback" to list),scoped)["fallback"])
+        }
+        assertEquals(raw + ("enable" to false),compileDns(raw + ("enable" to false),scoped))
+    }
+
     @Test fun rootManagerAndLifecycleStages() {
         assertEquals("/sbin/su", suExecutable { it == "/sbin/su" })
         assertEquals("/system/bin/su", suExecutable { true })

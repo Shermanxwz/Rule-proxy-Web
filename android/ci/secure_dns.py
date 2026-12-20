@@ -1,0 +1,172 @@
+"""Android-only regression fixture. All CONNECT requests terminate on the hosted runner."""
+import base64
+import contextlib
+import os
+import re
+import ssl
+import struct
+import subprocess
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+PKG = "org.ruleproxy.netcheck"
+TEMP = Path(os.environ["RUNNER_TEMP"])
+ADDRESS = "192.0.2.53"
+PORT = 18889
+
+
+def response(packet):
+    assert len(packet) > 16 and packet[4:6] == b"\0\1"
+    labels, end = [], 12
+    while packet[end]:
+        size = packet[end]
+        assert 0 < size <= 63
+        labels.append(packet[end+1:end+1+size].lower())
+        end += size + 1
+    assert re.fullmatch(rb"scope[a-z0-9-]{0,32}\.example\.com", b".".join(labels))
+    answer = packet[end+1:end+5] == b"\0\1\0\1"
+    header = packet[:2] + struct.pack("!5H", 0x8180, 1, int(answer), 0, 0)
+    record = struct.pack("!HHHIH4B", 0xc00c, 1, 1, 90, 4, 198, 18, 13, 10)
+    return header + packet[12:end+5] + (record if answer else b"")
+
+
+class Peer(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    rbufsize = 0
+
+    def log_message(self, *_):
+        pass
+
+    def do_CONNECT(self):
+        server = self.server
+        addr, _, port = self.path.rpartition(":")
+        if port == "8080" and (addr == "198.18.13.10" or
+                               re.fullmatch(r"scope[a-z0-9-]{0,32}\.example\.com", addr)):
+            self.send_response(200)
+            self.end_headers()
+            return
+        if addr != ADDRESS or port not in ("853", "443"):
+            self.send_error(403)
+            return
+        server.attempts.append(port)
+        self.close_connection = True
+        if port in server.blocked:
+            self.send_error(503)
+            return
+        self.send_response(200)
+        self.end_headers()
+        self.connection.settimeout(5)
+        try:
+            with server.local_tls.wrap_socket(self.connection, server_side=True) as stream:
+                with stream.makefile("rb") as source:
+                    if port == "853":
+                        length, = struct.unpack("!H", source.read(2))
+                        data = response(source.read(length))
+                        stream.sendall(struct.pack("!H", len(data)) + data)
+                    else:
+                        method, path, _ = source.readline(8192).decode("ascii").split()
+                        headers = {}
+                        while line := source.readline(8192).strip():
+                            k, _, v = line.partition(b":")
+                            headers[k.lower()] = v.strip()
+                        url = urlsplit(path)
+                        assert url.path == "/dns-query"
+                        if method == "POST":
+                            assert headers[b"content-type"].startswith(b"application/dns-message")
+                            packet = source.read(int(headers[b"content-length"]))
+                        else:
+                            assert method == "GET"
+                            packet = base64.urlsafe_b64decode(parse_qs(url.query)["dns"][0] + "===")
+                        data = response(packet)
+                        stream.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/dns-message\r\n"
+                                       b"Connection: close\r\nContent-Length: %d\r\n\r\n" % len(data) + data)
+                    server.answers.append(port)
+        except (OSError, ValueError, struct.error) as error:
+            server.errors.append(type(error).__name__)
+
+    def do_GET(self):
+        assert self.path == "/rpcheck"
+        self.server.requests += 1
+        self.close_connection = True
+        self.send_response(200)
+        self.send_header("Content-Length", "10")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(b"online-058")
+
+
+@contextlib.contextmanager
+def peer():
+    cert, key = TEMP / "resolver.crt", TEMP / "resolver.key"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                    "-subj", "/CN=resolver.test", "-addext", f"subjectAltName=IP:{ADDRESS}",
+                    "-keyout", key, "-out", cert], check=True, stderr=subprocess.DEVNULL)
+    with ThreadingHTTPServer(("127.0.0.1", PORT), Peer) as server:
+        server.local_tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        server.local_tls.load_cert_chain(cert, key)
+        server.local_tls.set_alpn_protocols(["http/1.1"])
+        server.blocked = {"853"}
+        server.attempts, server.answers, server.errors, server.requests = [], [], [], 0
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            yield server
+        finally:
+            server.shutdown()
+
+
+def configure(shell, config, daemon):
+    # Change the address only after checking the real compiled transports and
+    # explicit detour. No public DNS server or distribution trust store is used.
+    paths = config["dns"]["fallback"]
+    assert paths == ["tls://8.8.8.8#RuleProxySelected", "https://8.8.8.8/dns-query#RuleProxySelected"], paths
+    config["dns"]["fallback"] = [s.replace("8.8.8.8", ADDRESS) for s in paths]
+    # Spelling in the pinned core's config.RawTLS.
+    config["tls"] = {"custom-certifactes": [(TEMP / "resolver.crt").read_text()]}
+    for node in config["proxies"]:
+        if node["name"] in ("A", "B"):
+            node.update(type="http", server="10.0.2.2", port=PORT)
+    policy = daemon["network"]["appPolicy"]
+    if policy["mode"] == "whitelist":
+        uid = int(shell(f"stat -c %u /data/user/0/{PKG}"))
+        assert 10000 <= uid < 20000 and uid not in policy["bypassUids"]
+        policy["uids"] = sorted(uid if u == 10324 else u for u in policy["uids"])
+        assert uid in policy["uids"] and 2000 in policy["uids"]
+
+
+def exercise(shell, server, fixture):
+    before = server.requests
+
+    def query(label, expected, cold):
+        index = len(server.answers)
+        output = shell(f"am instrument -w -e name scope{label}.example.com {PKG}/.Check")
+        evidence = (output, server.attempts, server.answers, server.errors)
+        assert "resolver=fixture" in output and "http=fixture" in output, evidence
+        assert "queries=0" in output and "INSTRUMENTATION_CODE: -1" in output, evidence
+        if cold:
+            assert expected in server.answers[index:], evidence
+
+    # Repeat an identical cached name across full restarts and app UID changes.
+    # Every new engine must fetch it again. A new app process in the same
+    # session must also work with a warm Android resolver.
+    server.blocked = {"853"}
+    query("repeat", "443", True)
+    query("repeat", "443", False)
+    assert "853" in server.attempts
+    server.blocked = {"443"}
+    query("alternate", "853", True)
+    server.blocked = {"853"}
+    query("return", "443", True)
+    assert server.requests - before == 4, server.requests
+    print("PASS", fixture, "real application UID, cold and warm Android resolver, DoT and DoH fault reversal, HTTP through selected node", flush=True)
+
+
+def run(adb, check_engine):
+    adb("install", "--no-incremental", "-r", TEMP / "netcheck/netcheck.apk")
+    try:
+        with peer() as server:
+            for scope in ("SELECTED", "ALL", "SELECTED"):
+                check_engine("TPROXY", "RESOLVER-" + scope, resolver=server)
+    finally:
+        adb("uninstall", PKG)
