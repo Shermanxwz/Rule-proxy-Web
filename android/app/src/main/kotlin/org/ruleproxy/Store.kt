@@ -14,6 +14,7 @@ import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
 import androidx.compose.runtime.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import okhttp3.Request
@@ -181,9 +182,20 @@ internal object Store {
         if (independent) Resident.changed()
     }
 
-    fun add(name: String, yaml: String, usage: String="") {
-        check(idle)
-        install(Profile.imported(yaml),UUID.randomUUID().toString(),name,usage)
+    suspend fun add(name: String, yaml: String, usage: String="") {
+        val parsed = Profile.imported(yaml)
+        // DocumentsUI can deliver a tiny file before the new service binding
+        // has reported its first state. Never infer that a blind binding is idle.
+        withContext(Dispatchers.Main.immediate) {
+            val reported = withTimeoutOrNull(8_000L) {
+                snapshotFlow { attaching }.first { !it }
+                EngineLink.statusKnown
+            }
+            if (reported != true) throw UserError(
+                "暂时无法确认代理状态，请返回应用后重试", "Could not verify proxy status. Reopen the app and try again.")
+            if (!idle) throw UserError("请先停止代理再导入配置", "Stop the proxy before importing a profile.")
+        }
+        install(parsed,UUID.randomUUID().toString(),name,usage)
         clear()
     }
 
@@ -204,18 +216,25 @@ internal object Store {
         install(current.copy(selected=node),active,title(active),pref("usage.$active"))
         EngineLink.preferences()
     }
-    fun order(names: List<String>) = task {
-        val data = checkNotNull(profile)
-        require(names.toSet()==data.names.toSet())
-        install(data.copy(order=names),active,title(active),pref("usage.$active"))
+    fun order(names: List<String>, saved: () -> Unit) = task {
+        val current = checkNotNull(profile)
+        val next = current.reordered(names)
+        // Presentation order is not a routing change. Persist just this
+        // document, without rearming or restarting an independent Root session.
+        file(active).persist(next.json().toString().toByteArray())
+        withContext(Dispatchers.Main.immediate) {
+            profile = next
+            saved()
+        }
     }
 
-    fun task(onFailure: () -> Unit = {}, block: () -> Unit) {
+    fun task(onFailure: () -> Unit = {}, block: suspend () -> Unit) {
         if (working) return
         working=true
         message=""
         scope.launch {
             try { withContext(Dispatchers.IO) { block() } }
+            catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 onFailure()
                 message = when {

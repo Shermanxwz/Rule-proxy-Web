@@ -737,6 +737,117 @@ def verify_settings_navigation():
     print("PASS Settings in both languages keeps statistics, appearance and language without duplicate shortcuts")
 
 
+def rates(nodes):
+    def count(label):
+        matched = 0
+        for node in nodes:
+            if re.fullmatch(label+r" [0-9]+\.[0-9] Mbps",node["content-desc"]):
+                matched+=1
+        return matched
+    return min(count("下载"),count("上传"))
+
+
+def move_first_card():
+    def point(name):
+        node = find("拖动 "+name)
+        l,t,r,b = map(int,re.findall(r"\d+",node["bounds"]))
+        return (l+r)//2,(t+b)//2,b-t
+    x,y,h = point("B")
+    _,end,_ = point("A")
+    assert y < end
+    adb("shell","input","swipe",x,y,x,end+h//3,850)
+    def swapped(nodes):
+        handles = {n["content-desc"]: int(re.findall(r"\d+",n["bounds"])[1])
+                   for n in nodes if n["content-desc"].startswith("拖动 ")}
+        return {"拖动 A","拖动 B"} <= handles.keys() and handles["拖动 A"] < handles["拖动 B"]
+    wait(swapped,"drag B below A")
+
+
+def card_order(a,b):
+    def check(nodes):
+        def y(label):
+            return next((int(re.findall(r"\d+",n["bounds"])[1])
+                        for n in nodes if label in (n["text"],n["content-desc"])),None)
+        first,second = y(a),y(b)
+        return first is not None and second is not None and first < second
+    wait(check,"visible order "+a+" → "+b)
+
+
+def test_reorder():
+    card_order("B","A")
+    tap("调整顺序")
+    move_first_card()
+    screenshot("06-card-order")
+    tap("取消")
+    card_order("B","A")
+    tap("调整顺序")
+    move_first_card()
+    tap("保存顺序")
+    card_order("A","B")
+    assert os.environ.get("GITHUB_ACTIONS")=="true" and PKG.endswith(".debug")
+    adb("shell","am","force-stop",PKG)
+    adb("shell","am","start","-W","-n",PKG+"/org.ruleproxy.MainActivity")
+    find("A")
+    tap("代理")
+    card_order("A","B")
+    print("PASS card drag, cancel, save and cold restart with selection preserved")
+
+
+def test_document_picker():
+    assert os.environ.get("GITHUB_ACTIONS")=="true" and adb("shell","getprop","ro.kernel.qemu")=="1"
+    # Return from the real system picker with a sub-KiB file while the engine rebinds.
+    filename = "RP-sample.yaml"
+    path = "/sdcard/Download/"+filename
+    local = Path(os.environ["RUNNER_TEMP"])/filename
+    nodes = ["香港 · 01","新加坡 · 02","东京 · 03","法兰克福 · 04","洛杉矶 · 05",
+             "Pacific Coast · A longer node name for small screens · 06","首尔 · 07","大阪 · 08"]
+    data = {"proxies":[dict(name=n,type="http" if i%2 else "socks5",server="127.0.0.1",port=18000+i)
+                       for i,n in enumerate(nodes)]}
+    local.write_text(yaml.safe_dump(data,allow_unicode=True))
+    assert local.stat().st_size < 1024
+    adb("push",str(local),path)
+    adb("shell","am","broadcast","-a","android.intent.action.MEDIA_SCANNER_SCAN_FILE",
+        "-d","file:///storage/emulated/0/Download/"+filename)
+    adb("shell","am","start","-W","-n",PKG+"/org.ruleproxy.MainActivity")
+    tap("配置")
+    tap("导入本地 YAML")
+    def item(ns):
+        return next((n for n in ns if n["text"] in (filename,"RP-sample")),None)
+    def roots(ns):
+        return next((n for n in ns if n["content-desc"] in ("Show roots","显示根目录")
+                     or n["resource-id"].endswith(":id/roots_toolbar")),None)
+    def downloads(ns):
+        return next((n for n in ns if n["text"] in ("Downloads","下载")),None)
+    first = wait(lambda ns: ns if item(ns) or roots(ns) or downloads(ns) else None,"system document picker")
+    if not item(first):
+        if not downloads(first):
+            press(roots(first))
+        press(wait(downloads,"Downloads root"))
+    press(wait(item,"small local YAML file"))
+    find("导入本地 YAML")
+    find(filename)
+    tap("代理")
+    find(nodes[0])
+    screenshot("13-proxy-cards")
+    try:
+        adb("shell","cmd","uimode","night","yes")
+        time.sleep(1)
+        find(nodes[0])
+        screenshot("13-proxy-dark")
+        adb("shell","wm","size","760x1550")
+        time.sleep(1)
+        find("调整顺序")
+        screenshot("13-proxy-compact")
+        tap("调整顺序")
+        find("保存顺序")
+        screenshot("13-order-compact")
+        tap("取消")
+    finally:
+        adb("shell","wm","size","reset")
+        adb("shell","cmd","uimode","night","no")
+    print("PASS small YAML through DocumentsUI, light, dark and compact cards")
+
+
 def accept(m):
     global fault
     assert adb("shell","id","-u")=="2000"
@@ -841,9 +952,9 @@ def accept(m):
     wait(lambda ns: sum(bool(re.fullmatch(r"\d+ ms",x["text"])) for x in ns)==2,"two delay readings")
     screenshot("05-latency")
     tap("测速",0)
-    wait(lambda ns:any(re.search(r"↓ [0-9.]+  ↑ [0-9.]+",x["text"]) for x in ns),"single-node rates")
+    wait(lambda ns:rates(ns)>=1,"single-node rates")
     tap("一键测速")
-    wait(lambda ns:sum(bool(re.search(r"↓ [0-9.]+  ↑ [0-9.]+",x["text"])) for x in ns)==2,"two speed readings")
+    wait(lambda ns:rates(ns)==2,"two speed readings")
     find("一键测速")
     screenshot("06-rates")
     tap("测速",0)
@@ -890,6 +1001,7 @@ def accept(m):
     tap("停止")
     find("启动")
     tap("代理")
+    test_reorder()
     tap("B")
     tap("首页")
     find("B")
@@ -932,7 +1044,8 @@ def accept(m):
     assert events[-2:]==[("PUT","/ruleproxy.json"),("GET","/ruleproxy.json")]
     assert len(dav["/ruleproxy.json"])==16384
     m.sync.run({"action":"pull"})
-    assert m.compiled.selected_node=="B" and m.node_order==["B","A"]
+    assert m.compiled.selected_node=="B" and m.node_order==["A","B"]
+    print("PASS manually reordered nodes reached desktop over WebDAV")
     assert yaml.safe_load(m.source)["rules"][0].endswith(",DIRECT")
     assert yaml.safe_load(m.source)["dns"]["nameserver"]==["https://1.1.1.1/dns-query"]
     tap("‹  返回")
@@ -953,6 +1066,7 @@ def accept(m):
     print("PASS all-app VPN data plane, selection restored")
     test_resilience()
     test_resume()
+    test_document_picker()
     print("PASS desktop → Android → desktop, selected UID VPN, stable A during B probes, verified WebDAV",len(online),"live requests")
 
 

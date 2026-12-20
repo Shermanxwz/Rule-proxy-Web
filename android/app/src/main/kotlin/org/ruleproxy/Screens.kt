@@ -72,7 +72,7 @@ internal fun Profiles(navigate:(Int)->Unit) {
             }
         }
         Panel {
-            Line(text("导入本地 YAML","Open local YAML"),enabled=Store.idle) { picker.launch(arrayOf("*/*")) }
+            Line(text("导入本地 YAML","Open local YAML"),enabled=Store.idle && !Store.working) { picker.launch(arrayOf("*/*")) }
             OutlinedTextField(url,{ url=it },label={ Text(text("订阅链接","Subscription URL")) },
                 modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(12.dp),singleLine=true,visualTransformation=PasswordVisualTransformation())
             Button({ Store.fetch(url.trim()) },enabled=Store.idle && !Store.working && url.isNotBlank()) {

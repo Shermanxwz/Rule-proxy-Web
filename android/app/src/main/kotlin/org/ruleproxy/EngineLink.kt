@@ -127,6 +127,8 @@ internal object EngineLink {
     private var dashboards=0
     val visible get()=dashboards>0
     val observing get()=listeners>0
+    // A disconnect, failed binding or a detached screen is not proof of an idle engine.
+    val statusKnown get()=observing && (if (Store.independent) !Resident.uncertain else current?.reported==true)
 
     fun attach(dashboard: Boolean=true): ()->Unit {
         val vpn=Store.mode==Mode.VPN
@@ -181,6 +183,7 @@ internal object EngineLink {
 
     private class Watcher(val vpn: Boolean) : ServiceConnection {
         var bound=false
+        var reported=false
         private var remote: Messenger?=null
         private val replies=Messenger(Handler(Looper.getMainLooper()) { msg ->
             if (this===current && !Store.independent && (Store.mode==Mode.VPN)==vpn && msg.what==STATE && msg.sendingUid==Process.myUid())
@@ -196,6 +199,7 @@ internal object EngineLink {
         override fun onServiceDisconnected(name: ComponentName) {
             remote=null
             if (current!==this || (Store.mode==Mode.VPN)!=vpn) return
+            reported=false
             Store.clear()
             Store.core=null
             Store.starting=false
@@ -207,6 +211,7 @@ internal object EngineLink {
         override fun onBindingDied(name: ComponentName) = unavailable()
         fun unavailable() {
             if (current!==this) return
+            reported=false
             Store.attaching=false
             Store.message=Store.text("代理状态不可用，请重新打开应用","Reopen the app to read proxy status.")
         }
@@ -229,6 +234,7 @@ internal object EngineLink {
             Store.waiting=b.getBoolean("waiting")
             Store.alwaysOn=b.getBoolean("always")
             Store.lockdown=b.getBoolean("lockdown")
+            reported=true
             Store.attaching=false
             b.getString("error")?.let { Store.message=it }
             Store.stats=Stats(b.getLong("down"),b.getLong("up"),b.getInt("connections"),

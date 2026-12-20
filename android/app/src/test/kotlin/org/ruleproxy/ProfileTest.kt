@@ -159,6 +159,67 @@ class ProfileTest {
         }
     }
 
+    @Test fun sparseRootUidsStaySeparateFromSelfAndUnselectedNeighbours() {
+        val ports = Ports()
+        val apps = setOf("com.android.shell", "org.example.first", "org.example.second")
+        val cfg = base.options(null,false,false)
+        for (mode in listOf(Mode.TPROXY, Mode.TUN)) {
+            val policy = Policy(mode,true,false,apps,listOf(2000,10324,10328),10321,emptyList())
+            val runtime = cfg.runtime(ports,policy)
+            val root = daemonConfig("/data/local/tmp/rp-accept/active",policy,ports,runtime["dns"] as Map<*,*>)
+            if (mode == Mode.TUN) {
+                val tun = runtime["tun"] as Map<*,*>
+                assertEquals(listOf(0,1051,1052,2000,10324,10328),tun["include-uid"])
+                assertFalse("exclude-uid" in tun)
+                val shared = cfg.runtime(ports,policy.copy(uids=listOf(10321,10324,10324)))["tun"] as Map<*,*>
+                assertEquals(listOf(0,1051,1052,10324),shared["include-uid"])
+                val global = cfg.runtime(ports,policy.copy(apps=null))["tun"] as Map<*,*>
+                assertEquals(listOf(10321),global["exclude-uid"])
+                assertFalse("include-uid" in global)
+            } else {
+                val scope = root.getJSONObject("network").getJSONObject("appPolicy")
+                val uids = scope.getJSONArray("uids")
+                assertEquals(listOf(1051,2000,10324,10328),List(uids.length()) { uids.getInt(it) })
+                assertEquals(10321,scope.getJSONArray("bypassUids").getInt(0))
+            }
+            System.getProperty("ruleproxy.ciInputs")?.let { output ->
+                val dir = java.io.File(output).apply { mkdirs() }
+                val name = "SCOPED-${mode.name}"
+                java.io.File(dir,"$name.json").writeText(JSONObject(runtime).toString().yamlText())
+                java.io.File(dir,"$name.root.json").writeText(root.toString())
+            }
+        }
+    }
+
+    @Test fun manualOrderPersistsWithoutChangingExplicitOrImplicitSelection() {
+        for (p in listOf(base,base.copy(selected=null))) {
+            val sorted = p.sorted.reversed()
+            val next = Profile.decode(p.reordered(sorted).json().toString())
+            assertEquals(sorted,next.sorted)
+            assertEquals(p.active,next.active)
+            assertEquals(p.source,next.source)
+            assertEquals(sorted,Profile.merge(p,next,p).sorted)
+            assertThrows(IllegalArgumentException::class.java) { p.reordered(sorted+sorted.last()) }
+            assertThrows(IllegalArgumentException::class.java) { p.reordered(sorted.drop(1)) }
+            assertThrows(IllegalArgumentException::class.java) { p.reordered(listOf("unknown")+sorted.drop(1)) }
+        }
+    }
+
+    @Test fun dragSupportsBothDirectionsAndMeasuredSortKeepsTiesStable() {
+        val ids=intArrayOf(0,1,2,3)
+        assertArrayEquals(intArrayOf(1,2,3,0),ids.moveRow(0,3))
+        assertArrayEquals(intArrayOf(0,3,1,2),ids.moveRow(3,1))
+        assertArrayEquals(ids,ids.moveRow(2,2))
+        assertArrayEquals(intArrayOf(0,1,2,3),ids)
+        val order=listOf("D","B","C","A")
+        val stats=mapOf("A" to Measurement(70,30.0,11.0),
+            "B" to Measurement(70,20.0,21.0),"C" to Measurement(null))
+        assertEquals(order,rankedNodes(order,0,stats))
+        assertEquals(listOf("B","A","D","C"),rankedNodes(order,1,stats))
+        assertEquals(listOf("A","B","D","C"),rankedNodes(order,2,stats))
+        assertEquals(listOf("B","A","D","C"),rankedNodes(order,3,stats))
+    }
+
     @Test fun rejectReservedAndUnsupported() {
         for (broken in listOf(fixture.replace("name: A","name: $PROBE"),fixture.replace("\"version\": 1","\"version\": 7"))) {
             assertThrows(Exception::class.java) { Profile.decode(broken) }

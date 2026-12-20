@@ -1,10 +1,10 @@
-# RuleProxy Android 0.5.5 与 AsteriskMETA 1.3.5
+# RuleProxy Android 0.5.6 与 AsteriskMETA 1.3.5
 
 本文对照 [AsteriskMETA v1.3.5 的源代码](https://github.com/Asterisk4Magisk/AsteriskMETA/tree/158b2e22ea4fb60cd4f0f6b0ccc4ce21e4ba597b)。如果使用内联 YAML、单一当前节点和应用白名单，三种接管方式都可用。如果配置依赖外部 provider、多策略组分别选路或定时订阅更新，迁移后会失去相应能力。
 
 ## 三个容易混淆的设置
 
-| 设置 | AsteriskMETA 1.3.5 | RuleProxy 0.5.5 |
+| 设置 | AsteriskMETA 1.3.5 | RuleProxy 0.5.6 |
 | --- | --- | --- |
 | 代理引擎 | [默认 VPN Service](https://github.com/Asterisk4Magisk/AsteriskMETA/blob/v1.3.5/app/src/main/kotlin/app/AppState.kt)，另有多种 Root 模式 | [默认 TPROXY ROOT](app/src/main/kotlin/org/ruleproxy/Store.kt)，也可选 TUN ROOT 或 VPN Service。无 Root 时选择 VPN Service 即可 |
 | 接管范围 | 默认全局，也有白名单、黑名单 | [设置 → 接管范围](app/src/main/kotlin/org/ruleproxy/Screens.kt)默认选中应用。切到「全部应用 · 全局」会保留原名单。空名单会提示选择应用，避免意外接管所有应用 |
@@ -16,7 +16,7 @@
 
 ## 后台运行与恢复
 
-| 场景 | AsteriskMETA 1.3.5 | RuleProxy 0.5.5 |
+| 场景 | AsteriskMETA 1.3.5 | RuleProxy 0.5.6 |
 | --- | --- | --- |
 | 划掉最近任务 | [独立 :service 进程](https://github.com/Asterisk4Magisk/AsteriskMETA/blob/v1.3.5/app/src/main/AndroidManifest.xml)，连接后依靠系统 VPN 绑定 | VPN 使用 `:vpn` 进程、前台服务与系统 VPN 绑定。两种 Root 引擎默认使用 `:root` 进程。独立守护模式由 Root 管理器运行，应用仅作控制台。界面只在可见时接收状态，关闭界面不会发出停止命令 |
 | 系统回收进程 | [服务返回 START_NOT_STICKY](https://github.com/Asterisk4Magisk/AsteriskMETA/blob/v1.3.5/app/src/main/kotlin/engine/vpn/AsteriskVpnService.kt)，响应系统始终开启请求 | [三种引擎请求 START_STICKY](app/src/main/kotlin/org/ruleproxy/Services.kt)，只恢复尚未停止且仍获授权的会话。系统决定重建时机。受控 Root 仅在第一次接管成功后允许系统重建，仍需 su 授权 |
@@ -37,7 +37,7 @@ Root 管理器拒绝查询时，独立守护显示「状态待确认」并暂停
 
 - [Android 规则编译](app/src/main/kotlin/org/ruleproxy/Config.kt)保留 `DIRECT`、`REJECT`、`REJECT-DROP`、`PASS`，其余转发目标指向当前节点。源配置的代理组仍可同步。需要逐组指定不同出口时，规则结果会与上游不同。
 - [桌面规则编译](../ruleproxy/config.py)保留拒绝规则，进入核心的普通转发规则统一走当前节点，包括源配置中标记为 `DIRECT` 的规则。Windows 全局模式设置当前用户的系统代理，只覆盖遵循系统代理的应用。按应用模式使用 ProxiFyre 的程序路径匹配。
-- VPN Service 使用 Android 的应用名单接口和 HEV。Root TUN 使用 Mihomo 主 TUN 接口，选中模式按[上游策略](https://github.com/Asterisk4Magisk/AsteriskMETA/blob/v1.3.5/app/src/main/kotlin/engine/mihomo/MihomoRootTunPolicy.kt)补充系统 UID 0、1052。TPROXY 使用 asteriskd。VPN 与 Root 均保留私网绕过，设备本身、局域网、系统服务有各自的路由例外。
+- VPN Service 使用 Android 的应用名单接口和 HEV。Root TUN 使用 Mihomo 主 TUN 接口，选中模式按[上游策略](https://github.com/Asterisk4Magisk/AsteriskMETA/blob/v1.3.5/app/src/main/kotlin/engine/mihomo/MihomoRootTunPolicy.kt)补充系统 UID 0、1051、1052。分应用模式只生成去除自身后的 UID 白名单，全局模式只排除自身。TPROXY 使用 asteriskd，构建时在临时目录应用 [DNS 补丁](asteriskd/scoped-dns.patch)，复用原有 UID 链处理分应用 TCP 和 UDP 查询。VPN 与 Root 均保留私网绕过，设备本身、局域网、系统服务有各自的路由例外。
 
 ## 功能差异
 
@@ -48,8 +48,8 @@ Root 管理器拒绝查询时，独立守护显示「状态待确认」并暂停
 | 配置与订阅 | [配置导入](app/src/main/kotlin/org/ruleproxy/Profile.kt)支持本地 YAML、手动拉取 HTTPS 订阅、配置切换及 16 类内联节点协议。非空外部 provider、脚本、子规则、tunnels、节点链等不兼容。上游的 [provider 管理](https://github.com/Asterisk4Magisk/AsteriskMETA/blob/v1.3.5/app/src/main/kotlin/engine/mihomo/MihomoProviderSupport.kt) 和 [定时更新](https://github.com/Asterisk4Magisk/AsteriskMETA/blob/v1.3.5/app/src/main/kotlin/features/subscription/runtime/SubscriptionWorker.kt) 没有移植 |
 | 操作与监测 | 可查看总速率、流量、连接数和核心内存。缺少上游的 [逐连接监测](https://github.com/Asterisk4Magisk/AsteriskMETA/tree/v1.3.5/app/src/main/kotlin/features/monitoring)、[策略组交互](https://github.com/Asterisk4Magisk/AsteriskMETA/blob/v1.3.5/app/src/main/kotlin/features/mihomo/MihomoProxyPage.kt)、[规则编辑器](https://github.com/Asterisk4Magisk/AsteriskMETA/blob/v1.3.5/app/src/main/kotlin/features/mihomo/MihomoRuleEditor.kt)和扫码导入 |
 | 按设计删减 | 移除 BPF2SOCKS、TUN2SOCKS、Meow、AsteriskEnhance、eBPF 匹配、黑名单、广播与条件控制、覆写脚本、内置 Logcat 和部分外观选项。私网、接口、端口与嗅探细项不提供手工编辑 |
-| 双端新增 | [隔离测速](app/src/main/kotlin/org/ruleproxy/Measurements.kt)使用独立认证回环监听，测速不切换在线节点。延迟测试为统一延迟、8 路并发、5 秒超时。支持排序及 [WebDAV 三方合并](../sync/README.md)，Android 应用名单独立备份 |
+| 双端新增 | [隔离测速](app/src/main/kotlin/org/ruleproxy/Measurements.kt)使用独立认证回环监听，测速不切换在线节点。延迟测试为统一延迟、8 路并发、5 秒超时。支持手柄拖动、按指标排序及 [WebDAV 三方合并](../sync/README.md)，Android 应用名单独立备份 |
 
 ## 验证范围
 
-[Android 验收](ci/acceptance.py)在普通应用权限下检查 VPN、重启、更新、WebDAV 往返与测速期间的在线请求。[原生验收](ci/native_root.py)使用 AOSP 模拟器的特权测试环境，从发行包提取二进制和脚本，检查 UID 转发、停止后的防火墙、策略路由与临时文件。签名安装和 Root 管理器交互需另外在目标设备验证。模拟器或云手机的结果不能证明每款实体机的后台策略、热点转发、运营商 IPv6 或所有节点协议均兼容。
+[Android 验收](ci/acceptance.py)在普通应用权限下检查 VPN、重启、更新、WebDAV 往返与测速期间的在线请求。[原生验收](ci/native_root.py)使用 AOSP 模拟器的特权测试环境，从发行包提取二进制和脚本，检查不连续 UID、未选应用、DNS 转发、停止后的防火墙、策略路由与临时文件。签名安装和 Root 管理器交互需另外在目标设备验证。模拟器或云手机的结果不能证明每款实体机的后台策略、热点转发、运营商 IPv6 或所有节点协议均兼容。

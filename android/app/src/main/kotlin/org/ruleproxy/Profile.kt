@@ -118,8 +118,16 @@ internal data class Profile(val source: Fields, val order: List<String>, val sel
     val proxies = source.entriesFor("proxies")
     val nodes = proxies.filter { it["type"] !in setOf("direct","reject","reject-drop","pass","dns","compatible") }
     val names = nodes.map { it.name }
-    val sorted = (order.filter { it in names } + names).distinct()
-    val active get() = selected?.takeIf { it in names } ?: sorted.first()
+    private val nameSet = names.toSet()
+    val sorted = (order.filter { it in nameSet } + names).distinct()
+    val active get() = selected?.takeIf { it in nameSet } ?: sorted.first()
+
+    fun reordered(newOrder: List<String>): Profile {
+        require(newOrder.size == names.size && newOrder.toSet() == nameSet)
+        // Older documents may have no explicit selection. Pin their effective
+        // selection before changing the first row.
+        return copy(order = newOrder.toList(), selected = active)
+    }
 
     init {
         val groups = source.entriesFor("proxy-groups")

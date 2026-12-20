@@ -4,10 +4,13 @@
 import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
 import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.FileSystemOperations
+import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.ListProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputDirectory
+import org.gradle.api.tasks.InputFile
 import org.gradle.api.tasks.Internal
 import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.TaskAction
@@ -18,6 +21,12 @@ import javax.inject.Inject
 abstract class BuildAsteriskdTask : DefaultTask() {
     @get:Inject
     abstract val execOperations: ExecOperations
+
+    @get:Inject
+    abstract val files: FileSystemOperations
+
+    @get:InputFile
+    abstract val policyPatch: RegularFileProperty
 
     @get:InputDirectory
     abstract val sourceDirectory: DirectoryProperty
@@ -44,7 +53,20 @@ abstract class BuildAsteriskdTask : DefaultTask() {
 
     @TaskAction
     fun build() {
-        val sourceDir = sourceDirectory.get().asFile
+        // Patch a clean build-local copy, never the pinned submodule or checkout.
+        // Changing the source, patch or build logic invalidates this task.
+        val sourceDir = temporaryDir.resolve("source")
+        files.sync {
+            from(sourceDirectory)
+            exclude(".git", ".git/**", "build/**")
+            into(sourceDir)
+        }
+        execOperations.exec {
+            workingDir(sourceDir)
+            environment("GIT_CEILING_DIRECTORIES", sourceDir.parentFile.absolutePath)
+            commandLine("git", "apply", "--no-index", "--whitespace=error-all",
+                policyPatch.get().asFile.absolutePath)
+        }
         // The root and its module directories.
         val sources = sourceDir.walkTopDown()
             .onEnter { directory -> directory == sourceDir || (!directory.name.startsWith(".") && directory.name != "build") }

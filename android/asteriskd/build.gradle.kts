@@ -34,6 +34,7 @@ android {
 
 val buildAsteriskd = tasks.register<BuildAsteriskdTask>("buildAsteriskd") {
     sourceDirectory.set(asteriskdSubmoduleDir)
+    policyPatch.set(layout.projectDirectory.file("scoped-dns.patch"))
     outputDirectory.set(generatedJniLibsDir)
     minSdk.set(ProjectConfig.MIN_SDK)
     ndkVersion.set(ProjectConfig.NDK_VERSION)

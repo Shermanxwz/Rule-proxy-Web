@@ -158,9 +158,14 @@ internal fun Profile.runtime(p: Ports, policy: Policy): Fields {
         put("dns-hijack",if (policy.ipv6) listOf("0.0.0.0:53","[::]:53") else listOf("0.0.0.0:53"))
         put("route-exclude-address",RootDefaultBypassPrivateCidrs.filter { policy.ipv6 || ':' !in it })
         put("include-interface",listOf("lo")+policy.sharing)
-        put("exclude-uid",listOf(policy.self))
-        if (policy.apps != null) {
-            put("include-uid",(policy.uids + listOf(0,AID_DNS,AID_DNS_TETHER) - policy.self).distinct().sorted())
+        // Never combine an allow list with an out-of-range exclusion. sing-tun
+        // can then admit every UID between our own UID and the next selected one.
+        if (policy.apps == null) {
+            put("exclude-uid",listOf(policy.self))
+        } else {
+            val selected = (policy.uids + listOf(0,AID_DNS,AID_DNS_TETHER)).toSortedSet()
+            selected.remove(policy.self)
+            put("include-uid",selected.toList())
         }
     } else null
     val dns = compileDns(source["dns"] as? Map<*, *>, policy)

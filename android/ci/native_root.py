@@ -1,6 +1,7 @@
 """Run the packaged root supervisor on an isolated, throwaway AOSP userdebug emulator."""
 import json
 import os
+import re
 from pathlib import Path
 import shlex
 import subprocess
@@ -60,12 +61,49 @@ def settle_network():
     raise AssertionError("Android physical policy routes never settled")
 
 
+def as_uid(uid, command):
+    return shell(shlex.join(["su", f"{uid},3003", "sh", "-c", command]))
+
+
+def check_sparse_scope(mode, during, request):
+    # These UIDs deliberately straddle both the app's own UID and holes
+    # between two allowed apps. Run the *shipped* route manager, not a mock.
+    if mode == "TUN":
+        for uid in (1051, 2000, 10320, 10321, 10322, 10323, 10324, 10325, 10327, 10328, 10329):
+            route = shell(f"ip -4 route get 198.18.10.17 uid {uid} 2>&1 || true")
+            assert " dev " in route, (uid, route)
+            assert (" dev rp0 " in route + " ") == (uid in (1051, 2000, 10324, 10328)), (uid, route)
+    else:
+        for family, binary in [(4, "iptables"), (6, "ip6tables")]:
+            chain = f"ASTERISK_DNS_UID{family}"
+            rules = during[binary+" -t mangle -S"]
+            jumps = [r for r in rules if r.endswith(" -g "+chain)]
+            assert len(jumps) == 2 and all("--dport 53" in r for r in jumps), jumps
+            uids = {int(m[1]) for r in rules if r.startswith("-A "+chain+" ")
+                    if (m := re.search(r"--uid-owner (\d+)", r))}
+            assert uids == {0,1051,1052,2000,10324,10328}, (family,uids)
+        # A synthetic in-core host answer proves receipt before private CIDR bypass.
+        # An unselected UID querying the same address must never see that answer.
+        question = r"\022\064\001\000\000\001\000\000\000\000\000\000\005scope\004test\000\000\001\000\001"
+        probe = (f"printf '{question}' | timeout 3 toybox nc -4 -u -w 1 -W 1 -q 1 192.0.2.10 53"
+                 " | od -v -A n -t x1")
+        for uid in (2000, 10322):
+            reply = bytes.fromhex(as_uid(uid, probe))
+            assert (b"\xc0\x00\x02\x7b" in reply) == (uid == 2000), (uid, reply.hex())
+    for uid in (10324, 10328):
+        assert "online-A" in as_uid(uid, request), (mode, uid)
+    print("PASS", mode, "sparse app UIDs, neighbours, self and DNS scope")
+
+
 def check_engine(mode, fixture=None, crash=False):
     fixture = fixture or mode
     cfg = json.loads((FILES / (fixture + ".json")).read_text())
     for node in cfg["proxies"]:
         if node.get("name") in {"A","B"}:
             node.update(type="http", server="10.0.2.2", port=18880)
+    if fixture == "SCOPED-TPROXY":
+        cfg["hosts"] = {"scope.test": "192.0.2.123"}
+        cfg["dns"]["use-hosts"] = True
     (TEMP / "config.yaml").write_text(json.dumps(cfg))
     adb("push", TEMP / "config.yaml", BASE + "/source/config.yaml")
     adb("push", FILES / (fixture + ".root.json"), BASE + "/source/daemon.json")
@@ -103,8 +141,10 @@ def check_engine(mode, fixture=None, crash=False):
             assert shell("test -e /sys/class/net/rp0 && echo present") == "present"
         request = r"printf 'GET /live HTTP/1.1\r\nHost: check.example.net\r\nConnection: close\r\n\r\n' | toybox nc -w 5 -W 5 198.18.10.17 8080"
         # Drop to the selected application's UID for the actual traffic probe.
-        reply = shell(shlex.join(["su","2000,3003","sh","-c",request]))
+        reply = as_uid(2000, request)
         assert "online-A" in reply and traffic[-1][0]==18880,mode
+        if fixture.startswith("SCOPED-"):
+            check_sparse_scope(mode, during, request)
         if crash:
             child=int(snap["corePid"])
             assert child>1 and shell(f"readlink /proc/{child}/exe")==BASE+"/active/mihomo"
@@ -155,6 +195,8 @@ def main():
             for mode in ("TPROXY","TUN"):
                 check_engine(mode)
             check_engine("TPROXY","FAKE")
+            for mode in ("TPROXY","TUN"):
+                check_engine(mode, "SCOPED-" + mode)
             check_engine("TPROXY",crash=True)
             from resident import test_resident
             test_resident(adb,shell,snapshot,traffic)

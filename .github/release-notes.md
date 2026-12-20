@@ -1,17 +1,17 @@
-## RuleProxy 0.5.5
+## RuleProxy 0.5.6
 
-### Android 分应用代理与 DNS 修复
+### Android 代理页和分应用修复
 
-- 修复 Android 13+ 在 Root 模式下「选中应用」分应用代理偶发无网、切到全局后才恢复的问题：分应用 Root 会话自动切至 `redir-host` 并经代理发起加密 DNS 查询，避免 `fake-ip` 网段与系统 DNS 缓存交叉污染。
-- Root 模式下接管系统 DNS 解析进程（`AID_DNS` / `AID_DNS_TETHER`），在会话运行期间自动临时关闭系统自动私人 DNS（保留用户显式配置的严格模式域名），停止或退出后自动还原原设置并刷新系统 DNS 缓存。
-- 重写源配置中的 DNS `detour` 至当前选中节点，补齐 `default-nameserver` / `proxy-server-nameserver` 与 `respect-rules`，并在切换网络或启停时同步清理 Root/VPN 上行连接与解析缓存。
-- 可直接覆盖升级。桌面端仅同步版本号和文档。
+- 在「代理 → 调整顺序」拖动卡片右侧的手柄，取消或保存。保存后仍使用当前节点，重开应用保留顺序，手动 WebDAV 同步可带到桌面端。未测速时隐藏空白数据。
+- 修复 TUN ROOT 分应用模式可能错误接管相邻 UID 的问题。TPROXY ROOT 按应用范围处理本机 TCP 和 UDP 端口 53 查询，避免未选应用的独立 DNS 请求依赖代理节点。系统解析器和缓存仍可能由多个应用共享。
+- 本地 YAML 导入会等待代理状态确认，避免从系统文件选择器返回时小文件偶发导入失败。
+- 可覆盖升级。桌面端同步版本号和文档。
 
-### Android per-app proxy and DNS fixes
+### Android proxy cards and per-app routing
 
-- Fixed intermittent loss of connectivity in Android 13+ Root Selected-apps mode that previously required toggling All-apps mode: per-app Root sessions now use `redir-host` with proxied encrypted DNS so `fake-ip` entries cannot poison shared system DNS caches.
-- Included system DNS resolver UIDs (`AID_DNS` / `AID_DNS_TETHER`) in Root interception, temporarily disabled opportunistic Private DNS during active Root sessions while preserving explicit Strict hostnames, and restored the original setting plus flushed system DNS caches on stop or exit.
-- Rewrote upstream DNS `detour` rules to the active node, ensured `default-nameserver`, `proxy-server-nameserver`, and `respect-rules` are configured, and cleared stale connections and DNS caches across Root/VPN uplink transitions.
-- Install over the previous release. Desktop changes are limited to versioning and documentation.
+- In Proxies → Reorder, drag the handles and cancel or save. Saving keeps the active node and survives a restart. Sync manually over WebDAV to share the order with desktop. Unmeasured cards hide empty rates.
+- TUN ROOT now keeps neighboring UIDs out of selected-app routes. TPROXY ROOT applies the app policy to local TCP and UDP port 53 traffic so independent queries from unselected apps can bypass the proxy. Android can still share its system resolver and cache.
+- Small local YAML imports wait for the proxy service to report its state after returning from the document picker.
+- Install over the previous release. Desktop changes are limited to documentation and versioning.
 
-[Android and AsteriskMETA](https://github.com/Shermanxwz/Rule-proxy-Web/blob/v0.5.5/android/COMPARISON.md) · Desktop MIT · Android GPL-3.0
+[Android and AsteriskMETA](https://github.com/Shermanxwz/Rule-proxy-Web/blob/v0.5.6/android/COMPARISON.md) · Desktop MIT · Android GPL-3.0

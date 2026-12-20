@@ -39,7 +39,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import java.util.Locale
 import org.ruleproxy.Store.text
 
 internal val Jade=Color(0xFF167D61)
@@ -121,7 +120,7 @@ private fun ComponentActivity.Dashboard() {
             else Store.message=text("未允许 VPN 连接，可重新点击启动授权","VPN access declined. Tap Start to try again.")
         }
         fun requestStart() {
-            if (!Store.idle) return
+            if (!Store.idle || Store.working) return
             val request=if (Store.mode==Mode.VPN) VpnService.prepare(this@Dashboard) else null
             if (request!=null) consent.launch(request) else command()
         }
@@ -152,7 +151,7 @@ private fun ComponentActivity.Dashboard() {
         }) { insets ->
             Box(Modifier.padding(insets).fillMaxSize().imePadding(),contentAlignment=Alignment.TopCenter) {
                 Column(Modifier.widthIn(max=720.dp).fillMaxSize().padding(horizontal=16.dp)) {
-                    Row(Modifier.fillMaxWidth().heightIn(min=56.dp),verticalAlignment=Alignment.CenterVertically) {
+                    if (page!=1 || Store.profile==null) Row(Modifier.fillMaxWidth().heightIn(min=56.dp),verticalAlignment=Alignment.CenterVertically) {
                         if (page>=4) TextButton(onClick=::goBack) { Text("‹  "+text("返回","Back")) }
                         Text(if(page==0) "RuleProxy" else pages[page],fontSize=23.sp,fontWeight=FontWeight.Bold,
                             letterSpacing=(-0.8).sp,modifier=Modifier.weight(1f))
@@ -280,7 +279,7 @@ private fun Home(navigate: (Int)->Unit, toggle: ()->Unit) {
                         }
                     }
                     val action: @Composable () -> Unit = {
-                        Button(onClick=toggle,enabled=(Store.idle && !Resident.publishing) || Store.canStop ||
+                        Button(onClick=toggle,enabled=(Store.idle && !Store.working && !Resident.publishing) || Store.canStop ||
                             (Store.checkRoot && !Store.attaching && !Store.stopping && !Resident.publishing),
                             modifier=(if (tall) Modifier.fillMaxWidth() else Modifier.widthIn(min=102.dp))
                                 .heightIn(min=if(tall) 52.dp else 48.dp),shape=RoundedCornerShape(16.dp),
@@ -399,79 +398,4 @@ private fun Tile(label: String,value: String,modifier: Modifier,minHeight: Dp,ad
         confirmButton={ TextButton({ expanded=false }) { Text(text("关闭","Close")) } })
 }
 
-private val amber @Composable get()=if (accent==Jade) Color(0xFF935D10) else Color(0xFFFFCA7C)
-
-private fun rate(v: Double?) = v?.let { String.format(Locale.ROOT,"%.1f",it) } ?: "—"
-
-@Composable
-private fun Proxies(navigate:(Int)->Unit) {
-    val profile=Store.profile
-    if (profile==null) {
-        Panel {
-            Text(text("还没有节点","No nodes yet"),fontWeight=FontWeight.SemiBold)
-            Text(text("导入本地 YAML、订阅或从 WebDAV 拉取配置。","Open a YAML file, import a subscription or pull from WebDAV."),color=muted,fontSize=14.sp)
-            Button({ navigate(2) }) { Text(text("导入配置","Import profile")) }
-        }
-        return
-    }
-    var sort by rememberSaveable { mutableIntStateOf(0) }
-    var sorting by remember { mutableStateOf(false) }
-    val map=Store.results
-    val names=profile.sorted.sortedBy {
-        val m=map[it]
-        when(sort) {
-            1 -> m?.delay?.toDouble() ?: Double.MAX_VALUE
-            2 -> -(m?.down ?: -1.0)
-            3 -> -(m?.up ?: -1.0)
-            else -> 0.0
-        }
-    }
-    val running=Store.core!=null
-    val busy=Store.progress.isNotEmpty()
-    Row(horizontalArrangement=gap) {
-        OutlinedButton({ Store.test(false,names) },Modifier.weight(1f),enabled=running&&!busy) {
-            Text(text("测试全部延迟","Test latency"))
-        }
-        Button({ if (busy) Store.cancel() else Store.test(true,names) },Modifier.weight(1f),enabled=running) {
-            Text(if (busy) text("取消 ","Cancel ")+Store.progress else text("一键测速","Speed test"))
-        }
-    }
-    Row(verticalAlignment=Alignment.CenterVertically) {
-        val sorts=listOf(text("自定义","Custom"),text("延迟","Latency"),text("下载","Download"),text("上传","Upload"))
-        Box {
-            TextButton({ sorting=true },contentPadding=PaddingValues(horizontal=8.dp)) { Text(sorts[sort]+"  ▾") }
-            DropdownMenu(sorting,{ sorting=false }) {
-                sorts.forEachIndexed { i,label ->
-                    DropdownMenuItem(text={ Text(label+if (sort==i) "  ✓" else "") },onClick={ sort=i; sorting=false })
-                }
-            }
-        }
-        Spacer(Modifier.weight(1f))
-        if (sort!=0) TextButton(enabled=!busy&&!Store.working,onClick={ Store.order(names); sort=0 }) { Text(text("保存顺序","Save order")) }
-        Text(if (running) "${names.size}  ·  Mbps" else text("启动后可测试","Start to measure"),color=muted,fontSize=12.sp)
-    }
-    LazyColumn(verticalArrangement=gap,contentPadding=PaddingValues(bottom=18.dp)) {
-        items(names,key={it}) { name ->
-            val m=map[name]
-            val active=name==profile.active
-            val ms=m?.delay
-            val kind=profile.nodes.first { it.name==name }["type"].toString().uppercase()
-            Surface(shape=radius,color=MaterialTheme.colorScheme.surface,border=if(active) BorderStroke(1.4.dp,accent) else null) {
-                Column(Modifier.fillMaxWidth().padding(horizontal=14.dp,vertical=5.dp)) {
-                    Row(Modifier.heightIn(min=44.dp).clickable(!Store.starting && !Store.working && !active) { Store.choose(name) },verticalAlignment=Alignment.CenterVertically) {
-                        Text(name,modifier=Modifier.weight(1f),maxLines=2,overflow=TextOverflow.Ellipsis,fontWeight=FontWeight.SemiBold)
-                        if (active) Text("●  "+text("当前","Active")+"  ",color=accent,fontSize=12.sp)
-                        Text(kind,Modifier.background(MaterialTheme.colorScheme.background,RoundedCornerShape(6.dp)).padding(horizontal=6.dp,vertical=2.dp),color=muted,fontSize=11.sp,lineHeight=16.sp)
-                    }
-                    Row(verticalAlignment=Alignment.CenterVertically) {
-                        Text(if (ms!=null) "$ms ms" else if(m==null) "— ms" else text("失败","Failed"),
-                            color=when { ms==null -> if (m==null) muted else MaterialTheme.colorScheme.error; ms<150 -> accent; ms<350 -> amber; else -> MaterialTheme.colorScheme.error },
-                            modifier=Modifier.clickable(running&&!busy&&!Store.starting) { Store.test(false,listOf(name)) }.padding(vertical=9.dp),fontSize=13.sp)
-                        Text("  ↓ ${rate(m?.down)}  ↑ ${rate(m?.up)}",Modifier.weight(1f),fontSize=13.sp,color=muted)
-                        TextButton({ Store.test(true,listOf(name)) },enabled=running&&!busy) { Text(text("测速","Test")) }
-                    }
-                }
-            }
-        }
-    }
-}
+internal val amber @Composable get()=if (accent==Jade) Color(0xFF935D10) else Color(0xFFFFCA7C)
