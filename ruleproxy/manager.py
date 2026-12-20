@@ -22,6 +22,7 @@ import uuid
 
 from . import __version__, autostart
 from .webdav import Sync
+from .app_routes import check_listeners, launch_record, reserve_ports
 from .config import CAPTURE_MODES, MAX_SOURCE_BYTES, compile_config
 from .launcher import app_identity, app_profile_directory, discover_apps, validate_app, prepare_app
 from .shortcuts import create_shortcut_files, remove_shortcut_files
@@ -155,11 +156,11 @@ class Manager:
         self.error = ""
         self.active = {}
         self._aux_processes = {}
-        self._antigravity_recovery = {}
+        self._node_ports: dict[str, int] = {}
         self._profile_preparing: set[str] = set()
         self._windows_backend = None
         self._windows_paths = []
-        self._windows_ipc_groups = []
+        self._windows_path_groups = []
         self._windows_family_paths = {}
         self._ipv6_probe_key = None
         self._ipv6_available = False
@@ -173,7 +174,7 @@ class Manager:
         # request threads are short lived; all launches must have a stable owner.
         self.launch_owner = ThreadPoolExecutor(max_workers=1, thread_name_prefix="RuleProxyLaunchOwner")
         self.settings = {"core_path": "", "runtime_path": "", "selected_node": None,
-                         "capture_mode": "applications", "windows_app_guard": False,
+                         "capture_mode": "applications",
                          "apps": []}
         self.storage_warnings = []
         self._settings_need_backup = False
@@ -318,16 +319,18 @@ class Manager:
             invalid = True
         if "windows_network" in data:
             from .windows_proxy_policy import ProxyError, normalize_network
+            previous = data["windows_network"]
             try:
-                self.settings["windows_network"] = normalize_network(data["windows_network"])
-            except ProxyError:
+                if not isinstance(previous, dict):
+                    raise ValueError()
+                self.settings["windows_network"] = normalize_network({"ipv6": previous.get("ipv6", "auto")})
+                if previous.get("excludes") or previous.get("dns", {}).get("mode") == "Proxy":
+                    self.storage_warnings.append("旧版全机 DNS 和手动排除已停用，保留 IPv6 策略。")
+            except (ProxyError, ValueError, AttributeError):
                 invalid = True
-                self.storage_warnings.append("Windows 高级网络配置无效，已恢复默认直连 DNS，请重新检查排除名单。")
-        if "windows_app_guard" in data:
-            if isinstance(data["windows_app_guard"], bool):
-                self.settings["windows_app_guard"] = data["windows_app_guard"]
-            else:
-                invalid = True
+                self.storage_warnings.append("旧版网络设置无效，已恢复 IPv6 自动检测。")
+        if data.get("windows_app_guard") is True:
+            self.storage_warnings.append("旧版出站守卫已退役。Windows 路径转发停止后，应用可能直连。")
         # Old compatibility toggles no longer control networking. In particular,
         # never silently turn an application-scoped installation into global mode.
         # Startup recovery above still restores any legacy system-proxy receipt.
@@ -405,6 +408,11 @@ class Manager:
 
     def _compile(self, source, selected=None):
         extra = {}
+        if getattr(self, "_node_ports", None):
+            extra["node_ports"] = self._node_ports
+            if sys.platform == "win32" and self.uses_system_proxy:
+                from .windows_proxy_selection import system_routes
+                extra["system_routes"] = system_routes(self)
         probe_port = getattr(self, "_speedtest_port", None)
         probe_auth = getattr(self, "_speedtest_auth", None)
         if probe_port is not None and probe_auth is not None:
@@ -501,26 +509,16 @@ class Manager:
 
     def _selected_windows_paths(self):
         paths, seen = [], set()
-        ipc_groups = []
+        path_groups = []
         families, updates, retained = {}, [], {}
-        for saved_app in self.settings["apps"]:
-            if not saved_app["enabled"]:
-                continue
+        from .windows_proxy_selection import routed_apps
+        for saved_app in routed_apps(self):
             app = copy.deepcopy(saved_app)
             self._bind_store_app(app)
             if not app.get('store_binding'):
                 from .windows_proxy_selection import current_image
                 app['path'] = current_image(app['path'], app.get('windows_scope'))
             selected = [app["path"], *app.get("related_paths", [])]
-            # WFP binds literal executables. Its explicit opt-in retains the
-            # narrower verification and original-profile recovery path.
-            if self.settings.get("windows_app_guard") and app.get("windows_scope") != "exact":
-                from .windows_gemini import is_gemini, routing_paths
-                from .windows_antigravity import is_antigravity, routing_paths as antigravity_paths
-                if is_gemini(app['path']):
-                    selected = [*routing_paths(app['path']), *app.get('related_paths', [])]
-                elif is_antigravity(app['path']):
-                    selected = [*antigravity_paths(app['path']), *app.get('related_paths', [])]
             binding = app.get('store_binding')
             if binding:
                 from .windows_app_family import resolve_store_family
@@ -539,7 +537,7 @@ class Manager:
                     selected = [family.entry_path, *app.get("related_paths", [])]
                 retained[app['id']] = tuple(dict.fromkeys(selected))
                 app['path'] = str(family.entry_path)
-            ipc_groups.append(list(dict.fromkeys(selected)))
+            path_groups.append(list(dict.fromkeys(selected)))
             updates.append((saved_app, app))
             for path in selected:
                 key = path.replace("/", "\\").casefold()
@@ -553,7 +551,7 @@ class Manager:
         for saved_app, app in updates:
             saved_app.update(app)
         self._windows_family_paths = retained
-        self._windows_ipc_groups = ipc_groups
+        self._windows_path_groups = path_groups
         return paths
 
     @staticmethod
@@ -566,7 +564,10 @@ class Manager:
                 app['store_binding'] = binding
 
     def _sync_windows_policy(self):
-        if self.capture_mode == 'global' or sys.platform != "win32" or not self.core or self.core.poll() is not None:
+        if sys.platform != "win32" or not self.core or self.core.poll() is not None:
+            return
+        from .windows_proxy_selection import routed_apps
+        if self.uses_system_proxy and not self._windows_paths and not routed_apps(self):
             return
         paths = self._selected_windows_paths()
         backend = self.windows_backend()
@@ -574,11 +575,6 @@ class Manager:
             from .windows_proxy_selection import routing_options
             routing = routing_options(self, live=True)
             backend.apply(paths, self.mixed_port, self.core.pid, **({"routing": routing} if routing else {}))
-            if self.settings.get("windows_app_guard"):
-                backend.app_guard_apply(self.mixed_port)
-                # Send application boundaries, never ports or process identities.
-                # The broker verifies exact guard coverage and live owned peers.
-                backend.local_ipc(self._windows_ipc_groups)
         else:
             backend.stop()
         self._windows_paths = paths
@@ -595,10 +591,10 @@ class Manager:
             build_policy(paths, self.mixed_port, routing=options, root=str(ROOT))
 
     def _require_windows_apps(self):
-        if sys.platform != "win32" or self.capture_mode != "applications":
-            raise ValueError("此功能只适用于 Windows 选中应用模式。")
+        if sys.platform != "win32":
+            raise ValueError("此功能只适用于 Windows。")
 
-    def windows_diagnostics(self, action, confirmed=False):
+    def windows_diagnostics(self):
         with self.lock:
             self._require_windows_apps()
             if not self.core or self.core.poll() is not None or not self._windows_paths:
@@ -606,9 +602,11 @@ class Manager:
             backend = self.windows_backend()
             node = self.compiled.selected_node
             core = self.core
-        result = backend.diagnostics(action, confirmed, self._controller, node)
+            routes = {port: name for name, port in self._node_ports.items()}
+        result = backend.diagnostics(self._controller, node, routes)
         with self.lock:
-            if self.core is not core or core.poll() is not None or node != self.compiled.selected_node:
+            if (self.core is not core or core.poll() is not None or node != self.compiled.selected_node
+                    or routes != {port: name for name, port in self._node_ports.items()}):
                 raise ValueError("核心或节点发生变化，请重新查看诊断。")
         return result
 
@@ -622,9 +620,12 @@ class Manager:
             if scope in ("children", "directory"):
                 install_root(app["path"])
             previous = copy.deepcopy(self.settings["apps"])
-            if scope is None:
-                app.pop("windows_scope", None)
-            else:
+            # A browser and all of its PWA cards share one image rule.
+            import ntpath
+            for other in self.settings["apps"]:
+                if ntpath.normcase(other["path"]) == ntpath.normcase(app["path"]):
+                    other.pop("windows_scope", None)
+            if scope is not None:
                 app["windows_scope"] = scope
             self._save_app_changes(previous)
 
@@ -646,22 +647,77 @@ class Manager:
                     self._sync_windows_policy()
                 except Exception:
                     self.error = "旧网络策略未能恢复，请停止核心并检查高级设置。"
-                    self.stop(retain_app_guard=True)
+                    self.stop()
                 raise
 
+    def _validate_pin(self, node):
+        if (not isinstance(node, str) or not self.compiled
+                or node not in {item["name"] for item in self.compiled.nodes}):
+            raise ValueError("固定的代理节点已不可用，请从当前配置重新选择，或改为跟随主节点。")
+
+    def set_app_node(self, ident, node):
+        with self.lock:
+            app = self.app(ident)
+            if app is None:
+                raise ValueError("应用不存在。")
+            if node is not None:
+                self._validate_pin(node)
+            if app.get("proxy_node") == node:
+                return
+            if ident in self._profile_preparing or self.active.get(ident) is not None or self._aux_processes.get(ident):
+                raise ValueError("请先关闭该应用的运行实例，再切换独立节点。")
+            previous = copy.deepcopy(self.settings["apps"])
+            if node is None:
+                app.pop("proxy_node", None)
+            else:
+                app["proxy_node"] = node
+            self._save_app_changes(previous)
+
+    def _plan_ports(self, current):
+        return reserve_ports(self.settings["apps"], current,
+                             (self.panel_port, self.mixed_port, self.controller_port, self._speedtest_port))
+
+    def _load_routes(self, compiled, ports):
+        # Reload a locally compiled payload without replacing the core process,
+        # resetting the system proxy or widening any listening address.
+        self._controller("PUT", "/configs", {"payload": compiled.text}, timeout=12)
+        check_listeners(ports, self.core)
+        self._controller("PUT", "/proxies/" + urllib.parse.quote(compiled.primary_group, safe=""),
+                         {"name": compiled.selected_node})
+        self.compiled = compiled
+
     def _save_app_changes(self, previous):
+        old_ports, old_config = getattr(self, "_node_ports", {}), getattr(self, 'compiled', None)
+        reloaded = False
         try:
-            if sys.platform == "win32" and self.capture_mode == "applications":
+            if sys.platform == "win32":
                 self._validate_windows_policy()
+            if getattr(self, "core", None) and self.core.poll() is None and (
+                    old_ports or any(a.get("proxy_node") for a in self.settings["apps"])):
+                ports = self._plan_ports(old_ports)
+                # A WinINet client can move between two already open ports.
+                # Update its generated PROCESS-PATH rule on such edits too.
+                revise_images = (sys.platform == "win32" and self.uses_system_proxy
+                                 and self.settings["apps"] != previous)
+                if ports != old_ports or revise_images:
+                    if self._speedtest_lock.locked():
+                        raise ValueError("节点测速中，请在测速结束后修改固定节点。")
+                    self._node_ports = ports
+                    compiled = self._compile(self.source, old_config.selected_node)
+                    reloaded = True
+                    self._load_routes(compiled, ports)
             self._sync_windows_policy()
             self._save()
         except Exception:
             self.settings["apps"] = previous
+            self._node_ports, self.compiled = old_ports, old_config
             try:
+                if reloaded:
+                    self._load_routes(old_config, old_ports)
                 self._sync_windows_policy()
             except Exception:
-                self.error = "应用规则更新失败，旧规则也未能恢复；请停止核心后重试。"
-                self.stop(retain_app_guard=True)
+                self.error = "应用规则更新失败，旧规则未能恢复，已请求停止核心。"
+                self.stop()
             raise
 
     def protection(self):
@@ -711,37 +767,6 @@ class Manager:
                 autostart.disable()
         except OSError as exc:
             raise ValueError(f"无法更改登录后自动启动：{exc}") from exc
-
-    def set_app_guard(self, enabled) -> None:
-        """Toggle the Windows per-application egress guard preference.
-
-        The guard binds to the broker's currently routed path set, so while
-        the core is running an enable applies immediately when paths are
-        routed and a disable revokes immediately; otherwise the preference
-        takes effect at the next policy sync.
-        """
-        if not isinstance(enabled, bool):
-            raise ValueError("请求无效。")
-        with self.lock:
-            self.settings["windows_app_guard"] = enabled
-            self._save()
-            self._probe_cache = None
-            if (sys.platform == "win32" and self.capture_mode == "applications"
-                    and self.core and self.core.poll() is None):
-                backend = self.windows_backend()
-                if enabled:
-                    if self._windows_paths:
-                        # WFP binds concrete files, so resolve any compatibility
-                        # helpers before binding the guard to the broker's set.
-                        if self._selected_windows_paths() != self._windows_paths:
-                            self._sync_windows_policy()
-                        else:
-                            backend.app_guard_apply(self.mixed_port)
-                            backend.local_ipc(self._windows_ipc_groups)
-                else:
-                    backend.app_guard_revoke()
-                    if self._windows_paths and self._selected_windows_paths() != self._windows_paths:
-                        self._sync_windows_policy()
 
     def runtime_path(self):
         return self.settings.get("runtime_path") or str(ROOT / "bin/windows-amd64/wxc-exec.exe")
@@ -819,6 +844,7 @@ class Manager:
         with self.lock:
             running = bool(self.core and self.core.poll() is None)
             apps = []
+            leaves = {n["name"] for n in self.compiled.nodes} if self.compiled else set()
             routed_paths = {path.replace('/', '\\').casefold() for path in self._windows_paths}
             shared_scopes = {app["path"].replace("/", "\\").casefold(): app["windows_scope"]
                              for app in self.settings["apps"] if app["enabled"] and "windows_scope" in app}
@@ -842,11 +868,10 @@ class Manager:
                         record["shared_scope"] = True
                     record["effective_scope"] = app.get("windows_scope", shared if record.get("shared_scope")
                                                         else record["recommended_scope"])
-                task = getattr(self, '_antigravity_recovery', {}).get(app['id'])
-                if alive and task is not None and task.process is owned[0]:
-                    recovery = task.result
-                    record['startup_recovery'] = {'state': recovery['state'],
-                                                  'reload_attempted': recovery['reload_attempted']}
+                node = app.get("proxy_node")
+                record["node_missing"] = bool(node and node not in leaves)
+                record["effective_node"] = node or (self.compiled.selected_node if self.compiled else "")
+                record["private_for_node"] = launch_record(app) is not app
                 apps.append(record)
             compiled = self.compiled
             return {
@@ -856,11 +881,9 @@ class Manager:
                 "imported": bool(compiled),
                 "running": running,
                 "capture_mode": self.capture_mode,
-                "windows_app_guard": bool(self.settings.get("windows_app_guard", False)),
                 "windows_network": copy.deepcopy(self.settings.get("windows_network", {
                     "dns": {"mode": "Direct"}, "ipv6": "auto", "excludes": []})),
                 "ipv6_available": self._ipv6_available if running and getattr(self, "_ipv6_probe_key", None) else None,
-                "local_ipc_automatic": sys.platform == 'win32' and self.capture_mode == 'applications',
                 "uses_system_proxy": self.uses_system_proxy,
                 # This is lifecycle state, not a network-success assertion or
                 # a fresh read of user settings (which may be changed externally).
@@ -946,7 +969,7 @@ class Manager:
             if self.core and self.core.poll() is None:
                 return
             if self.core is not None:
-                self.stop(retain_app_guard=True)
+                self.stop()
             if not self.compiled:
                 raise ValueError("请先导入 YAML。")
             self._recover_global(raise_errors=True)
@@ -997,6 +1020,12 @@ class Manager:
             else:
                 self._speedtest_port = None
                 self._speedtest_auth = None
+                self._node_ports = {}
+            if sys.platform == "win32" and self.uses_system_proxy and any(
+                    a.get("proxy_node") and a["enabled"] and not a.get("web_app") for a in self.settings["apps"]):
+                self._selected_windows_paths()
+            self._node_ports = self._plan_ports({}) if any(
+                a.get("proxy_node") for a in self.settings["apps"]) else {}
             self.compiled = self._compile(self.source)
             self.measurement_id = uuid.uuid4().hex
             core = self.core_path()
@@ -1038,6 +1067,7 @@ class Manager:
                     except Exception:
                         time.sleep(0.1)
                         continue
+                    check_listeners(self._node_ports, self.core)
                     self._ipv6_probe_key = None
                     self._sync_windows_policy()
                     if self.uses_system_proxy:
@@ -1072,7 +1102,7 @@ class Manager:
                         traceback.print_exc()
                 if sys.platform == "win32" and self._windows_backend is not None:
                     try:
-                        self._windows_backend.stop(retain_app_guard=True)
+                        self._windows_backend.stop()
                     except Exception:
                         traceback.print_exc()
                     self._windows_paths = []
@@ -1082,6 +1112,7 @@ class Manager:
                 if self.core is None:
                     self._speedtest_port = None
                     self._speedtest_auth = None
+                    self._node_ports = {}
                     close_resource(self._core_job)
                     self._core_job = None
                     self.core_log.close()
@@ -1106,7 +1137,7 @@ class Manager:
             self.compiled = compiled
             self.settings["selected_node"] = name
             try:
-                if (sys.platform == "win32" and self.capture_mode == "applications" and self._windows_paths
+                if (sys.platform == "win32" and self._windows_paths
                         and self.settings.get("windows_network", {}).get("ipv6", "auto") == "auto"):
                     self._sync_windows_policy()
                 self._save()
@@ -1119,7 +1150,7 @@ class Manager:
                                          {"name": previous.selected_node})
                         self._sync_windows_policy()
                     except Exception:
-                        self.stop(retain_app_guard=True)
+                        self.stop()
                 raise
 
     def test_node(self, name):
@@ -1220,6 +1251,8 @@ class Manager:
                 self._bind_store_app(normalized)
             if any(app_identity(app) == app_identity(normalized) for app in self.settings["apps"]):
                 raise ValueError("这个应用已在列表中。")
+            if "proxy_node" in normalized:
+                self._validate_pin(normalized["proxy_node"])
             normalized.update(id=uuid.uuid4().hex, enabled=data.get("enabled", True) is True)
             previous = copy.deepcopy(self.settings["apps"])
             self.settings["apps"].append(normalized)
@@ -1309,58 +1342,6 @@ class Manager:
             self._save()
             return list(app["shortcuts"])
 
-    def _antigravity_recovery_check(self, ident, process, core):
-        def current():
-            owned = self.active.get(ident)
-            app = self.app(ident)
-            return (not self.quitting and not self.closed.is_set()
-                    and self.capture_mode == 'applications'
-                    and self.settings.get('windows_app_guard') is True
-                    and owned is not None and owned[0] is process
-                    and process.poll() is None and self.core is core
-                    and core is not None and core.poll() is None
-                    and app is not None and app.get('enabled') is True)
-        with self.lock:
-            if not current():
-                return False
-        # Do not hold the Manager lock across broker I/O; stop must remain free
-        # to cancel this task. Recheck object identities after the status read.
-        report = self.windows_backend().probe()
-        with self.lock:
-            if not current():
-                return False
-        status = report.get('status', {})
-        guard, ipc = status.get('app_guard', {}), status.get('local_ipc', {})
-        if (report.get('supported') is not True or status.get('state') != 'running'
-                or guard.get('active') is not True or ipc.get('supported') is not True
-                or ipc.get('enabled') is not True or ipc.get('state') == 'failed'):
-            return False
-        return True if ipc.get('active') is True else None
-
-    def _start_antigravity_recovery(self, ident, app, process):
-        if (sys.platform != 'win32' or self.capture_mode != 'applications'
-                or self.settings.get('windows_app_guard') is not True):
-            return
-        try:
-            from .windows_antigravity import is_antigravity
-            if not is_antigravity(app['path']):
-                return
-            from .windows_antigravity_task import RecoveryTask
-            core = self.core
-            task = RecoveryTask(process, app['path'],
-                                lambda: self._antigravity_recovery_check(ident, process, core))
-            previous = self._antigravity_recovery.get(ident)
-            if previous is not None:
-                previous.cancel()
-            self._antigravity_recovery[ident] = task
-            task.start()
-        except Exception:
-            # Recovery is optional, never grounds to loosen protection or fail
-            # a successful owned launch. No protocol payloads enter logs.
-            task = self._antigravity_recovery.pop(ident, None)
-            if task is not None:
-                task.cancel()
-
     def launch(self, ident, *, new_window: bool = False):
         if not isinstance(new_window, bool):
             raise ValueError("new_window 必须是布尔值。")
@@ -1377,7 +1358,17 @@ class Manager:
                 raise ValueError("请先启动代理。")
             if not self.protection()["supported"]:
                 raise ValueError(self.protection()["detail"])
-            global_mode = self.capture_mode == 'global'
+            # Pinned cards keep their own route in both capture modes.
+            global_mode = self.uses_system_proxy and not app.get("proxy_node")
+            port = self.mixed_port
+            if app.get("proxy_node"):
+                node = app["proxy_node"]
+                self._validate_pin(node)
+                if node not in self._node_ports:
+                    raise ValueError("独立节点入口未就绪，请停止核心后重试。")
+                port = self._node_ports[node]
+            original = app
+            app = launch_record(app)
             can_multi_window = (sys.platform in ('win32', 'linux') or global_mode) and app['adapter'] == 'chromium'
             if new_window and not can_multi_window:
                 raise ValueError("当前应用或运行模式不支持新开窗口。")
@@ -1400,6 +1391,10 @@ class Manager:
                 if app.get("use_original_data") and not app.get('web_app'):
                     text += (" 使用原应用资料；启动请求可能交给已有窗口，已有进程不会由面板接管或关闭。"
                              if sys.platform == "win32" else " 直接共用原应用资料；修改会同步到原应用，请勿同时启动原应用。")
+                if app.get("proxy_node"):
+                    text += " 已指定独立节点。"
+                if app is not original:
+                    text += " 固定节点使用独立资料，原资料已保留。"
                 return text
 
             if ident in self.active and self.active[ident][0].poll() is None:
@@ -1410,7 +1405,7 @@ class Manager:
                 ) and bool(app.get('web_app'))
                 if (auto_relaunch_web_app or new_window) and can_multi_window:
                     if sys.platform == 'linux' and not global_mode:
-                        command, _env, _detail = prepare_app(app, self.mixed_port, self.directory / "profiles", new_window=True)
+                        command, _env, _detail = prepare_app(app, port, self.directory / "profiles", new_window=True)
                         launch_extra = getattr(self.active[ident][1], "launch_extra", None)
                         if callable(launch_extra) and launch_extra(command):
                             self.error = ""
@@ -1426,10 +1421,10 @@ class Manager:
                                 self._sync_windows_policy()
                         options = {'transparent': True, 'native_proxy': True,
                                    'system_proxy': self.uses_system_proxy, 'new_window': True}
-                        command, env, _detail = prepare_app(app, self.mixed_port, self.directory / "profiles", **options)
+                        command, env, _detail = prepare_app(app, port, self.directory / "profiles", **options)
                         if sys.platform == "win32":
                             from .windows_app_process import launch
-                            extra = launch(command, env, native_proxy_port=self.mixed_port)
+                            extra = launch(command, env, native_proxy_port=port)
                         else:
                             extra = subprocess.Popen(command, env=env, start_new_session=True)
                         aux_map = self.__dict__.setdefault('_aux_processes', {})
@@ -1460,34 +1455,26 @@ class Manager:
                        if sys.platform == 'win32' or global_mode else {})
             if new_window:
                 options['new_window'] = True
-            command, env, _detail = prepare_app(app, self.mixed_port, self.directory / "profiles", **options)
+            command, env, _detail = prepare_app(app, port, self.directory / "profiles", **options)
             if sys.platform == "linux" and not global_mode:
                 from .linux_runtime import downloads_folder, launch
                 downloads = downloads_folder(self.directory)
                 options = ({"original_profile": app_profile_directory(self.directory / "profiles", app),
                             "profile_adapter": app["adapter"]} if app.get("use_original_data") else {})
                 process, resource = self.launch_owner.submit(launch, command, env, profile,
-                                                            self.mixed_port, downloads, **options).result()
+                                                            port, downloads, **options).result()
             elif sys.platform == "win32":
                 from .windows_app_process import launch
                 # Native proxy inheritance must be an explicit launch option;
                 # the Windows launcher distrusts all proxy values in ``env``.
                 resource = None
-                if not global_mode and self.settings.get("windows_app_guard"):
-                    from .windows_gemini_native_proxy import prepare as prepare_gemini_proxy
-                    resource = prepare_gemini_proxy(command, self.mixed_port)
-                try:
-                    process = launch(command, env, native_proxy_port=self.mixed_port)
-                except BaseException:
-                    close_resource(resource)
-                    raise
+                process = launch(command, env, native_proxy_port=port)
             elif sys.platform == 'linux' and global_mode:
                 process = subprocess.Popen(command, env=env, start_new_session=True)
                 resource = None
             else:
                 raise ValueError("系统不支持应用隔离。")
             self.active[ident] = (process, resource)
-            self._start_antigravity_recovery(ident, app, process)
             self.error = ""
             detail = launch_detail()
             if new_window:
@@ -1497,9 +1484,6 @@ class Manager:
 
     def stop_app(self, ident):
         with self.lock:
-            task = getattr(self, '_antigravity_recovery', {}).pop(ident, None)
-            if task is not None:
-                task.cancel()
             aux_map = getattr(self, '_aux_processes', None)
             aux_error = None
             if aux_map and ident in aux_map:
@@ -1511,7 +1495,7 @@ class Manager:
                         if sys.platform == "win32":
                             extra.terminate()
                             extra.wait(timeout=10)
-                        elif sys.platform == "linux" and self.capture_mode != 'global':
+                        elif sys.platform == "linux" and (not self.uses_system_proxy or (self.app(ident) or {}).get("proxy_node")):
                             from .linux_runtime import stop as stop_sandboxed_app
                             stop_sandboxed_app(extra)
                         else:
@@ -1530,7 +1514,7 @@ class Manager:
                 if sys.platform == "win32":
                     process.terminate()
                     process.wait(timeout=10)
-                elif sys.platform == "linux" and self.capture_mode != 'global':
+                elif sys.platform == "linux" and (not self.uses_system_proxy or (self.app(ident) or {}).get("proxy_node")):
                     from .linux_runtime import stop as stop_sandboxed_app
                     stop_sandboxed_app(process)
                 else:
@@ -1548,8 +1532,8 @@ class Manager:
             aux_map = getattr(self, '_aux_processes', None)
             return bool(aux_map and any(proc.poll() is None for procs in aux_map.values() for proc in procs))
 
-    def stop(self, *, retain_app_guard=False):
-        """Restore desktop state; fault cleanup must retain the independent guard."""
+    def stop(self):
+        """Stop owned apps and restore desktop state before stopping the core."""
         with self.lock:
             self._proxy_watchdog_armed = False
             errors = []
@@ -1590,13 +1574,10 @@ class Manager:
                 self._release_legacy_tun()
             except Exception as exc:
                 errors.append(str(exc))
-            keep_app_protection = bool(app_errors) and self.capture_mode != 'global'
+            keep_app_protection = bool(app_errors) and (not self.uses_system_proxy or bool(self._node_ports))
             if sys.platform == "win32" and self._windows_backend is not None and not keep_app_protection:
                 try:
-                    if retain_app_guard:
-                        self._windows_backend.stop(retain_app_guard=True)
-                    else:
-                        self._windows_backend.stop()
+                    self._windows_backend.stop()
                     self._windows_paths = []
                 except Exception as exc:
                     errors.append(f'Windows 应用代理未能停止：{exc}')
@@ -1612,6 +1593,7 @@ class Manager:
             if self.core is None:
                 self._speedtest_port = None
                 self._speedtest_auth = None
+                self._node_ports = {}
                 try:
                     close_resource(self._core_job)
                     self._core_job = None
@@ -1651,19 +1633,19 @@ class Manager:
                         and not self._restore_pending and not self._proxy_watchdog_healthy()):
                     self._global_fault = True
                     try:
-                        self.stop(retain_app_guard=True)
+                        self.stop()
                         self.error = '系统代理独立恢复进程未就绪，原系统代理已恢复；故障清理未请求撤销出站守卫。'
                     except Exception as exc:
                         self.error = f'系统代理独立恢复进程未就绪；恢复尚未完成：{exc}'
                 if self.core and self.core.poll() is not None:
                     try:
-                        self.stop(retain_app_guard=True)
+                        self.stop()
                         self.error = '代理核心已退出，原系统代理已恢复；本工具启动的应用已关闭，未请求撤销出站守卫。'
                     except Exception as exc:
                         self.error = f'代理核心已退出；网络或应用恢复尚未完成：{exc}'
                 if self._restore_pending and time.monotonic() >= self._restore_retry_at:
                     try:
-                        self.stop(retain_app_guard=True)
+                        self.stop()
                     except Exception:
                         pass  # stop() retains the journal and its precise error.
                 if sys.platform == "win32" and self._windows_paths and self.core:
@@ -1691,12 +1673,12 @@ class Manager:
                                     timeout_streak += 1
                                     if timeout_streak >= 3:
                                         timeout_streak = 0
-                                        self.error = "Windows 应用代理后端连续超时，正在关闭此面板启动的应用；故障清理不请求撤销出站守卫，保护状态需另行核实。"
-                                        self.stop(retain_app_guard=True)
+                                        self.error = "Windows 应用代理后端连续超时，正在关闭此面板启动的应用。"
+                                        self.stop()
                             else:
                                 timeout_streak = 0
-                                self.error = "Windows 应用代理后端异常，正在关闭此面板启动的应用；故障清理不请求撤销出站守卫，保护状态需另行核实。"
-                                self.stop(retain_app_guard=True)
+                                self.error = "Windows 应用代理后端异常，正在关闭此面板启动的应用。"
+                                self.stop()
                         except Exception as exc:
                             post_now = time.monotonic()
                             if post_now - now > 5.0:
@@ -1711,16 +1693,16 @@ class Manager:
                                     timeout_streak += 1
                                     if timeout_streak >= 3:
                                         timeout_streak = 0
-                                        self.error = "Windows 代理服务状态读取连续超时，正在关闭此面板启动的应用；出站守卫状态尚未确认。"
+                                        self.error = "Windows 代理服务状态读取连续超时，正在关闭此面板启动的应用。"
                                         try:
-                                            self.stop(retain_app_guard=True)
+                                            self.stop()
                                         except Exception:
                                             traceback.print_exc()
                             else:
                                 timeout_streak = 0
-                                self.error = "Windows 代理服务状态读取或故障清理失败，正在关闭此面板启动的应用；出站守卫状态尚未确认。"
+                                self.error = "Windows 代理服务状态读取或故障清理失败，正在关闭此面板启动的应用。"
                                 try:
-                                    self.stop(retain_app_guard=True)
+                                    self.stop()
                                 except Exception:
                                     traceback.print_exc()
                 else:
@@ -1752,9 +1734,6 @@ class Manager:
                         self.active.pop(ident, None)
 
     def close(self, *, restore_global=True):
-        # Every exit restores the system proxy. Preserve the application guard
-        # on non-user/fault exits; the existing keyword distinguishes explicit
-        # user restoration from automatic cleanup without changing callers.
-        self.stop(retain_app_guard=not restore_global)
+        self.stop()
         self.closed.set()
         self.launch_owner.shutdown(wait=True)

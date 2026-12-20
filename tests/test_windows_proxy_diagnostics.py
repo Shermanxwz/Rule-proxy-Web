@@ -51,30 +51,14 @@ class DiagnosticsTests(unittest.TestCase):
         self.processes[101]["created"] = 110
         self.assertEqual(self.report()["rows"], [])
 
-    def test_redirect_requires_unique_join_not_matching_destination_alone(self):
-        app = dict(self.tcp, remote="192.0.2.2", remote_port=443, local="192.0.2.1", local_port=40100)
-        engine = dict(self.tcp, pid=42)
-        self.engine.update(sample={"active": True}, redirects=[app])
-        self.assertEqual(self.report(app)["state"], "unknown")
-        self.assertEqual(self.report(app, engine)["state"], "proxied")
-        self.engine["redirects"] = [app, app]
-        self.assertEqual(self.report(app, engine)["state"], "unknown")
-        self.engine.update(redirects=[app], engine_image=r"C:\Apps\Engine\ProxiFyre.exe")
-        self.item["metadata"]["processPath"] = r"C:\Unknown\ProxiFyre.exe"
-        self.assertEqual(self.report(app, engine)["state"], "unknown")
-        self.item["metadata"]["processPath"] = self.engine["engine_image"]
-        self.assertEqual(self.report(app, engine)["state"], "proxied")
-        self.item["metadata"].pop("processPath")
-        self.assertEqual(self.report(app, engine, dict(app, pid=99, local_port=40999))["state"], "unknown")
-        self.engine["sample"]["active"] = False
-        self.assertEqual(self.report(app, engine)["state"], "unknown")
-        self.engine["excludes"] = [r"**\child.exe"]
-        self.assertEqual(self.report(app, engine)["state"], "direct")
-        self.engine["excludes"] = []
-        dns = dict(app, remote_port=53)
-        self.assertEqual(self.report(dns)["state"], "direct")
-        self.engine["dns_mode"] = "Proxy"
-        self.assertEqual(self.report(dns)["state"], "unknown")
+    def test_only_actual_chain_on_expected_listener_counts(self):
+        payload = {"connections": [self.item]}
+        def result(name):
+            return routes.correlate([dict(self.tcp, remote_port=12345)], self.processes,
+                                    payload, self.engine, "main", {12345: name})["state"]
+        self.assertEqual(result("node"), "proxied")
+        self.assertEqual(result("main"), "unknown")
+        self.assertEqual(self.report(dict(self.tcp, remote="192.0.2.2", remote_port=443))["state"], "unknown")
 
     def test_compiled_full_path_exclusion_does_not_mark_similar_names_direct(self):
         app = dict(self.tcp, remote="192.0.2.2", remote_port=443, local="192.0.2.1", local_port=40100)
@@ -125,11 +109,10 @@ Redirecting DNS over UDP from local port 42000 to resolver via the DNS proxy
 """)
             with patch.object(routes, "trace_session", return_value={"state": "missing"}):
                 report = routes.engine_report(root, cursor, children=True)
-                self.assertEqual(report["redirects"], [])
-                report = routes.engine_report(root, cursor, children=True, deep=True)
+                self.assertNotIn("redirects", report)
             self.assertNotIn("private-text", str(report))
             self.assertEqual(report["blocked_ipv6"], ["TCP"])
-            self.assertEqual(len(report["redirects"]), 3)
+            self.assertNotIn("192.0.2.1", str(report))
             for word in ("遮蔽", "丢失", "未启动", "错误"):
                 self.assertIn(word, str(report["warnings"]))
             with patch.object(routes, "trace_session", return_value={"state": "running", "events_lost": 1}):
@@ -178,12 +161,13 @@ Redirecting DNS over UDP from local port 42000 to resolver via the DNS proxy
                 self.assertEqual(result["counts"]["proxied"], 0)
                 self.assertEqual(result["label"], "无法确认")
 
-    def test_wire_requires_v2_and_explicit_confirmation(self):
-        request = dict(client_pid=100, op="sample_start", schema_version=2, request_id="a"*32, confirmed=True)
+    def test_wire_read_only(self):
+        request = dict(client_pid=100, op="route_diagnostics", schema_version=3, request_id="a"*32)
         self.assertEqual(decode_request(json.dumps(request).encode()), request)
-        for fields in (dict(confirmed=1), dict(confirmed=False), dict(logLevel="Debug"), dict(schema_version=1)):
-            with self.assertRaises(ProxyError):
-                decode_request(json.dumps({**request, **fields}).encode())
+        for op in ("sample_start", "sample_cancel", "app_guard_apply", "local_ipc", "stop_retain_guard"):
+            for version in (1, 2, 3):
+                with self.assertRaises(ProxyError):
+                    decode_request(json.dumps(dict(request, op=op, schema_version=version)).encode())
 
     @unittest.skipUnless(os.name == "nt", "requires native Windows connection tables")
     def test_real_udp_owner_snapshot(self):

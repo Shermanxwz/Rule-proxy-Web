@@ -247,7 +247,7 @@ def _verify_anchors(roots):
 
 
 def verify_selected_paths(paths, compiled=None, **directories):
-    """Concrete paths remain the sole source of trust, including for WFP/IPC."""
+    """All generated patterns must be anchored to selected concrete paths."""
     selected = policy.normalize_paths(paths, **directories)
     rules = (compiled or {}).get("proxies", [])
     fixed = {ntpath.normcase(policy.exact_image_pattern(p)): p for p in selected}
@@ -331,7 +331,8 @@ def load_deployment(root: Path, *, secure=True) -> dict:
     required = {"python/python.exe", "ruleproxy/windows_proxy_service.py", "ruleproxy/windows_proxy_policy.py",
                 "ruleproxy/windows_proxy_pins.py", "ruleproxy/windows_proxy_client.py",
                 "ruleproxy/windows_proxy_runtime.py", "ruleproxy/windows_proxy_selection.py",
-                "ruleproxy/windows_proxy_diagnostics.py", "ruleproxy/windows_proxy_sample.py"}
+                "ruleproxy/windows_proxy_diagnostics.py", "ruleproxy/windows_proxy_sample.py",
+                "ruleproxy/windows_app_guard.py", "ruleproxy/app_routes.py"}
     if "global_backend_version" in value:
         expected_state = Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "RuleProxy-Web/global"
         if (type(value["global_backend_version"]) is not int or value["global_backend_version"] != 1
@@ -541,166 +542,6 @@ class ProcessLease:
         return buffer.value
 
 
-def _owner_local_app_data(owner_sid):
-    """Read the loaded owner's hive, never SYSTEM's environment or user input."""
-    import winreg
-    if not policy.SID_RE.fullmatch(owner_sid):
-        raise ProxyError('invalid_owner', 'Invalid installation owner SID')
-    key = owner_sid + r'\Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders'
-    with winreg.OpenKey(winreg.HKEY_USERS, key, 0, winreg.KEY_READ) as handle:
-        value, kind = winreg.QueryValueEx(handle, 'Local AppData')
-    if (kind != winreg.REG_SZ or not isinstance(value, str) or not value
-            or '\0' in value or not ntpath.isabs(value) or not ntpath.splitdrive(value)[0]
-            or value.startswith(('\\', '//')) or '%' in value):
-        raise ProxyError('invalid_owner_profile', 'Owner Local AppData must be a local absolute REG_SZ path')
-    return ntpath.normpath(value)
-
-
-class _PeerLease(ProcessLease):
-    def alive(self):
-        if not self.handle:
-            return False
-        result = self.kernel.WaitForSingleObject(self.handle, 0)
-        if result == 258:
-            return True
-        if result == 0:
-            return False
-        raise ctypes.WinError(ctypes.get_last_error())
-
-    def close(self):
-        if self.handle:
-            if not self.kernel.CloseHandle(self.handle):
-                raise ctypes.WinError(ctypes.get_last_error())
-            self.handle = None
-
-
-def _peer_lease(pid, owner_sid, pair, *, pending=None):
-    # Query the image before the token: unrelated SYSTEM listeners are not peers.
-    value = _PeerLease.__new__(_PeerLease)
-    value.kernel, advapi = _dll('kernel32'), _dll('advapi32')
-    value.kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-    value.kernel.OpenProcess.restype = wintypes.HANDLE
-    value.kernel.CloseHandle.argtypes = [wintypes.HANDLE]
-    value.kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
-    value.pid = pid
-    value.handle = value.kernel.OpenProcess(0x100000 | 0x1000, False, pid)
-    if not value.handle:
-        error = ctypes.get_last_error()
-        if error == 87:  # PID disappeared; access denied is not proof of non-peer.
-            return None
-        raise ctypes.WinError(error)
-    pending = [] if pending is None else pending
-    pending.append(value)
-    token = wintypes.HANDLE()
-    try:
-        if not value.alive() or ntpath.normcase(ntpath.normpath(value.image_path())) not in pair:
-            value.close()
-            pending.remove(value)
-            return None
-        advapi.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
-        if not advapi.OpenProcessToken(value.handle, 8, ctypes.byref(token)):
-            raise ctypes.WinError(ctypes.get_last_error())
-        if _token_sid(token) != owner_sid or not value.alive():
-            value.close()
-            pending.remove(value)
-            return None
-        pending.remove(value)  # Ownership transfers to Tracker.
-        return value
-    except BaseException:
-        value.close()
-        pending.remove(value)
-        raise
-    finally:
-        if token.value:
-            value.kernel.CloseHandle(token)
-
-
-def _new_ipc_tracker(broker, pair, enabled_after):
-    from ruleproxy.windows_antigravity_ipc import Tracker
-    from ruleproxy.windows_ipc_lease import LeaseSet, Endpoint
-    from ruleproxy import windows_global_guard as wfp
-    gate = broker._app_guard()
-    leases = LeaseSet(gate)
-    pending = []
-    def revoke():
-        leases.close()  # Never release pending discovery handles first.
-        errors = []
-        for handle in list(pending):
-            try:
-                handle.close()
-                pending.remove(handle)
-            except Exception as exc:
-                errors.append(exc)
-        if errors:
-            raise errors[0]
-    try:
-        owner_sd = wfp._descriptor('D:(A;;CC;;;' + broker.metadata['owner_sid'] + ')')
-        with wfp._Engine() as engine:
-            identities = {path: engine.app_id(Path(path)) for path in pair}
-        def apply(records):
-            broker._verify_ipc_base(pair)
-            leases.replace(tuple(Endpoint(identities[r.server_path], identities[r.client_path],
-                                          owner_sd, r.port) for r in records))
-        return Tracker(*pair, broker.metadata['owner_sid'], enabled_after,
-                       rows_factory=_tcp_connections,
-                       process_factory=lambda pid, sid: _peer_lease(pid, sid, pair, pending=pending),
-                       apply=apply, revoke=revoke)
-    except BaseException:
-        leases.close()
-        raise
-
-
-def _local_peer_lease(pid, owner_sid, paths, *, pending):
-    """Inaccessible unverified listeners grant nothing in automatic discovery.
-
-    Only access-denied lookup errors are skippable, and only after any newly
-    opened handle has been released. Cleanup errors retain the normal fault
-    path. The group tracker retires a whole lease if a prior peer is unverified.
-    """
-    before = tuple(pending)
-    try:
-        return _peer_lease(pid, owner_sid, paths, pending=pending)
-    except OSError as exc:
-        if (isinstance(exc, PermissionError) or getattr(exc, 'winerror', None) == 5) and tuple(pending) == before:
-            return None
-        raise
-
-
-def _new_local_ipc_tracker(broker, groups, epochs):
-    from ruleproxy.windows_local_ipc import Tracker
-    from ruleproxy.windows_ipc_lease import LeaseSet, GroupEndpoint
-    from ruleproxy import windows_global_guard as wfp
-    paths = tuple(sorted({path for group in groups for path in group}))
-    leases, pending = LeaseSet(broker._app_guard()), []
-    def revoke():
-        leases.close()
-        errors = []
-        for handle in list(pending):
-            try:
-                handle.close()
-                pending.remove(handle)
-            except Exception as exc:
-                errors.append(exc)
-        if errors:
-            raise errors[0]
-    try:
-        owner_sd = wfp._descriptor('D:(A;;CC;;;' + broker.metadata['owner_sid'] + ')')
-        with wfp._Engine() as engine:
-            identities = {path: engine.app_id(Path(path)) for path in paths}
-        def apply(records):
-            broker._verify_ipc_base(paths)
-            leases.replace(tuple(GroupEndpoint(identities[record.server_path],
-                tuple(dict.fromkeys(identities[path] for path in record.client_paths)),
-                owner_sd, record.port) for record in records))
-        return Tracker(groups, broker.metadata['owner_sid'], epochs,
-                       rows_factory=_tcp_connections,
-                       process_factory=lambda pid, sid: _local_peer_lease(pid, sid, paths, pending=pending),
-                       apply=apply, revoke=revoke)
-    except BaseException:
-        revoke()
-        raise
-
-
 def _tcp_connections(family):
     """Bounded native ownership/management snapshot; no subprocess parsing."""
     class Row4(ctypes.Structure):
@@ -741,6 +582,18 @@ def _tcp_connections(family):
                          "remote_port": socket.ntohs(row.remote_port & 0xffff)})
         return rows
     raise ProxyError("network_state_unavailable", "网络连接变化过快，请稍后重试。")
+
+
+def verify_node_ports(compiled, pid):
+    """Refuse arbitrary loopback services supplied by a panel client."""
+    from ruleproxy.windows_proxy_diagnostics import _udp_endpoints
+    ports = {int(rule["socks5ProxyEndpoint"].rsplit(":", 1)[1]) for rule in compiled["proxies"]}
+    tcp = [r for r in _tcp_connections(socket.AF_INET) if r["state"] == 2]
+    for endpoints in (tcp, _udp_endpoints(socket.AF_INET)):
+        owners = {(r["local_port"], r["local"], r["pid"]) for r in endpoints
+                  if r["local_port"] in ports and r["local"] in ("127.0.0.1", "0.0.0.0")}
+        if owners != {(port, "127.0.0.1", pid) for port in ports}:
+            raise ProxyError("invalid_policy", "独立节点入口未绑定当前代理核心。")
 
 
 def _management_exceptions():
@@ -793,21 +646,6 @@ class UnavailableGlobalGuard:
         return self.status()
 
     normal_stop = status
-    crash_keep = status
-
-
-class UnavailableAppGuard:
-    """The egress guard ships as an installable component; absence is explicit."""
-    def status(self):
-        return {"supported": False, "active": False, "persistent": False, "strict_isolation": False,
-                "native_qualified": False, "state": "setup_required",
-                "detail": "出站守卫组件尚未安装，请运行 Setup-Windows.cmd 修复安装。"}
-
-    def apply(self, _paths, _proxy_port):
-        raise ProxyError("setup_required", self.status()["detail"])
-
-    normal_stop = status
-    purge = status
     crash_keep = status
 
 
@@ -1225,8 +1063,7 @@ def _write_config(path, data):
 
 
 class Broker:
-    def __init__(self, metadata, control=None, lease_factory=None, global_factory=None, container_factory=None,
-                 app_guard_factory=None, ipc_factory=None, local_ipc_factory=None):
+    def __init__(self, metadata, control=None, lease_factory=None, global_factory=None, container_factory=None):
         self.metadata = metadata
         self.control = control or ServiceControl()
         self.lease_factory = lease_factory or ProcessLease
@@ -1238,9 +1075,6 @@ class Broker:
         self.compiled = None
         self.started = 0
         self.log_cursor = None
-        self.sample_base = self.last_sample = self.sample_files = None
-        self.sample_until = 0
-        self.sample_result = "idle"
         self.port = None
         self.error = None
         self.global_factory = global_factory or GlobalCore
@@ -1249,217 +1083,13 @@ class Broker:
         self.container_factory = container_factory
         self.container_gate = None
         self.containers = set()
-        self.app_guard_factory = app_guard_factory
-        self.app_guard_gate = None
-        self.app_guard_intent = False
-        self.ipc_factory = ipc_factory
-        self.ipc_tracker = None
-        self.ipc_pair = ()
-        self.ipc_enabled_after = None
-        self.ipc_error = None
-        self.local_ipc_factory = local_ipc_factory
-        self.ipc_mode = 'antigravity'
-        self.ipc_groups = ()
-        self.ipc_path_epochs = {}
-        self._last_ipc_refresh = None
 
-    def _ipc_available(self):
-        return self.ipc_factory is not None or all(name in self.metadata.get('files', {}) for name in (
-            'ruleproxy/windows_antigravity_ipc.py', 'ruleproxy/windows_ipc_lease.py'))
-
-    def _ipc_status(self):
-        if self.ipc_mode == 'local':
-            return {'supported': self._ipc_available(), 'enabled': False, 'active': False,
-                    'strict_isolation': False, 'endpoint_count': 0, 'enabled_after': None,
-                    'error': None, 'state': 'inactive'}
-        records = self.ipc_tracker.records if self.ipc_tracker is not None else ()
-        return {'supported': self._ipc_available(), 'enabled': self.ipc_tracker is not None,
-                'active': bool(records) and self.ipc_error is None, 'strict_isolation': False,
-                'endpoint_count': len(records), 'enabled_after': self.ipc_enabled_after,
-                'error': self.ipc_error, 'state': 'failed' if self.ipc_error else (
-                    'active' if records else 'watching' if self.ipc_tracker is not None else 'inactive')}
-
-    def _local_ipc_available(self):
-        return self.local_ipc_factory is not None or all(name in self.metadata.get('files', {}) for name in (
-            'ruleproxy/windows_local_ipc.py', 'ruleproxy/windows_antigravity_ipc.py',
-            'ruleproxy/windows_ipc_lease.py'))
-
-    def _local_ipc_status(self):
-        supported = self._local_ipc_available()
-        tracker = self.ipc_tracker if self.ipc_mode == 'local' else None
-        records = tracker.records if tracker is not None else ()
-        # A retained legacy fault also blocks automatic reconciliation. Surface
-        # it here so removing the old UI never hides its recovery requirement.
-        error = self.ipc_error
-        waiting = getattr(tracker, 'waiting_restart_count', 0) if tracker is not None else 0
-        if type(waiting) is not int or waiting < 0:
-            waiting = 0
-        return {'supported': supported, 'enabled': tracker is not None,
-                'active': bool(records) and error is None, 'strict_isolation': False,
-                'endpoint_count': len(records), 'waiting_restart_count': waiting,
-                'group_count': len(self.ipc_groups) if tracker is not None else 0,
-                'enabled_after': self.ipc_enabled_after if self.ipc_mode == 'local' else None,
-                'error': error, 'state': 'failed' if error else 'unsupported' if not supported else (
-                    'active' if records else 'waiting_restart' if waiting else
-                    'watching' if tracker is not None else 'inactive')}
-
-    def _close_ipc(self):
-        if self.ipc_tracker is not None:
-            try:
-                self.ipc_tracker.close()
-            except Exception as exc:
-                self.ipc_error = {'code': 'ipc_cleanup_incomplete', 'message': str(exc)}
-                raise ProxyError('ipc_cleanup_incomplete', str(exc)) from exc
-            self.ipc_tracker = None
-        self.ipc_pair = ()
-        self.ipc_enabled_after = None
-        self.ipc_groups = ()
-        self.ipc_path_epochs = {}
-        self._last_ipc_refresh = None
-
-    def _ipc_pair_from_paths(self):
-        from ruleproxy.windows_antigravity import routing_paths
-        local = _owner_local_app_data(self.metadata['owner_sid'])
-        main = str(Path(local) / 'Programs' / 'antigravity' / 'Antigravity.exe')
-        pair = tuple(ntpath.normcase(ntpath.normpath(p)) for p in routing_paths(main, local_app_data=local))
-        selected = {ntpath.normcase(ntpath.normpath(p)) for p in self.paths}
-        if len(pair) != 2 or not set(pair) <= selected:
-            raise ProxyError('ipc_invalid_pair', 'Both standard Antigravity paths must be routed')
-        return pair
-
-    def _verify_ipc_base(self, pair):
-        # Exact readback: a count/active flag alone cannot attest these paths.
-        from ruleproxy import windows_global_guard as wfp
-        from ruleproxy.windows_app_guard import _plan
-        if (not self.app_guard_intent or not set(pair) <= {
-                ntpath.normcase(ntpath.normpath(p)) for p in self.paths}):
-            raise ProxyError('ipc_guard_missing', 'IPC requires its pair in the guarded path policy')
-        gate = self._app_guard()
-        with gate.lock, wfp._Engine() as engine:
-            if not gate._owned_provider(engine) or not gate._owned_sublayer(engine):
-                raise ProxyError('ipc_guard_missing', 'IPC base guard ownership is missing')
-            observed = gate._scan(engine)
-            count, port = gate._consistent(observed)
-            if not count or port != self.port:
-                raise ProxyError('ipc_guard_changed', 'IPC base guard proxy port differs')
-            for path in pair:
-                expected = gate._expected(_plan([engine.app_id(Path(path))], self.port))
-                for (family, _name), value in expected.items():
-                    if not any(key[0] == family and actual == value for key, actual in observed.items()):
-                        raise ProxyError('ipc_guard_changed', 'IPC pair is missing exact base guard coverage')
-
-    def _refresh_ipc(self):
-        if self.ipc_tracker is None or self.ipc_error is not None:
-            return
-        self._last_ipc_refresh = time.monotonic()
-        try:
-            self._verify_ipc_base(self.ipc_pair)
-            self.ipc_tracker.refresh()
-        except Exception as exc:
-            from ruleproxy.windows_antigravity_ipc import PeerRetired
-            pair, enabled_after = self.ipc_pair, self.ipc_enabled_after
-            groups, epochs = self.ipc_groups, dict(self.ipc_path_epochs)
-            self.ipc_error = {'code': getattr(exc, 'code', 'ipc_failed'), 'message': str(exc)}
-            # close() must confirm revocation AND handle release before recovery.
-            # Revoke/cleanup failures are not PeerRetired, even if close retries
-            # successfully here: they remain sticky and require operator action.
-            self._close_ipc()
-            if not isinstance(exc, PeerRetired):
-                raise
-            try:
-                self._verify_ipc_base(pair)
-                self.ipc_tracker = ((self.local_ipc_factory or _new_local_ipc_tracker)(self, groups, epochs)
-                                    if self.ipc_mode == 'local' else
-                                    (self.ipc_factory or _new_ipc_tracker)(self, pair, enabled_after))
-            except Exception as recovery_error:
-                self.ipc_error = {'code': getattr(recovery_error, 'code', 'ipc_failed'),
-                                  'message': str(recovery_error)}
-                raise
-            self.ipc_pair, self.ipc_enabled_after = pair, enabled_after
-            self.ipc_groups, self.ipc_path_epochs = groups, epochs
-            self.ipc_error = None
-            # One replacement per call; no refresh/grant on the replacement in
-            # this tick. The next serialized call performs full validation.
-
-    def _handle_ipc(self, enabled, caller_pid):
-        if type(enabled) is not bool:
-            raise ProxyError('invalid_request', 'IPC enabled must be a boolean')
-        if self.panel is not None and self.panel.pid != caller_pid:
-            raise ProxyError('instance_conflict', 'Another panel owns IPC')
-        if not enabled:
-            self._close_ipc()
-            self.ipc_error = None
-            return self._ipc_status()
-        if self.error is not None and self.error.get('code') == 'cleanup_incomplete':
-            raise ProxyError('cleanup_incomplete', 'Existing broker cleanup is incomplete')
-        if not self._ipc_available():
-            raise ProxyError('ipc_unsupported', 'IPC component is unavailable')
-        if (self.panel is None or self.core is None or not self.panel.alive() or not self.core.alive()
-                or not self.paths or self.port is None or not self.engine_owned
-                or not self.app_guard_intent or self._app_guard_status().get('active') is not True):
-            raise ProxyError('ipc_guard_missing', 'IPC requires a live owned guarded application policy')
-        if self.ipc_error is not None:
-            raise ProxyError(self.ipc_error['code'], self.ipc_error['message'])
-        if self.ipc_mode == 'local':
-            self._close_ipc()
-        self.ipc_mode = 'antigravity'
-        if self.ipc_tracker is None:
-            pair = self._ipc_pair_from_paths()
-            self._verify_ipc_base(pair)
-            enabled_after = time.time_ns() // 100 + 116444736000000000
-            self.ipc_pair, self.ipc_enabled_after = pair, enabled_after
-            try:
-                self.ipc_tracker = (self.ipc_factory or _new_ipc_tracker)(self, pair, enabled_after)
-            except Exception as exc:
-                self.ipc_error = {'code': getattr(exc, 'code', 'ipc_failed'), 'message': str(exc)}
-                raise
-            self._refresh_ipc()
-        # Existing trackers were refreshed by handle()->check_lease(). Do not
-        # refresh a just-rebuilt tracker twice in the same incoming request.
-        return self._ipc_status()
-
-    def _handle_local_ipc(self, groups, caller_pid):
-        groups = policy.normalize_ipc_groups(groups, root=self.metadata['root'],
-            proxifyre_root=self.metadata['proxifyre_root'],
-            windows_root=os.environ.get('SystemRoot', r'C:\Windows'))
-        groups = tuple(tuple(group) for group in groups)
-        if self.panel is not None and self.panel.pid != caller_pid:
-            raise ProxyError('instance_conflict', 'Another panel owns local IPC')
-        if not groups:
-            self._close_ipc()
-            # Reconciliation does not acknowledge a sticky fault. Only an
-            # explicit, fully successful stop clears it for the automatic API.
-            return self._local_ipc_status()
-        if not self._local_ipc_available():
-            return self._local_ipc_status()
-        if self.error is not None and self.error.get('code') == 'cleanup_incomplete':
-            raise ProxyError('cleanup_incomplete', 'Existing broker cleanup is incomplete')
-        if (self.panel is None or self.core is None or not self.panel.alive() or not self.core.alive()
-                or not self.paths or self.port is None or not self.engine_owned
-                or not self.app_guard_intent or self._app_guard_status().get('active') is not True):
-            raise ProxyError('ipc_guard_missing', 'Local IPC requires a live owned guarded application policy')
-        paths = tuple(sorted({path for group in groups for path in group}))
-        if not set(paths) <= {ntpath.normcase(ntpath.normpath(path)) for path in self.paths}:
-            raise ProxyError('ipc_invalid_group', 'Local IPC groups must belong to the routed application policy')
-        verify_selected_paths(paths)
-        self._verify_ipc_base(paths)
-        if self.ipc_error is not None:
-            raise ProxyError(self.ipc_error['code'], self.ipc_error['message'])
-        if self.ipc_mode == 'local' and self.ipc_tracker is not None and groups == self.ipc_groups:
-            return self._local_ipc_status()
-        previous = dict(self.ipc_path_epochs) if self.ipc_mode == 'local' else {}
-        self._close_ipc()  # Confirm every old permit is gone before changing membership.
-        now = time.time_ns() // 100 + 116444736000000000
-        epochs = {path: previous.get(path, now) for path in paths}
-        self.ipc_mode, self.ipc_groups, self.ipc_pair = 'local', groups, paths
-        self.ipc_path_epochs, self.ipc_enabled_after = epochs, min(epochs.values())
-        try:
-            self.ipc_tracker = (self.local_ipc_factory or _new_local_ipc_tracker)(self, groups, epochs)
-            self._refresh_ipc()
-        except Exception as exc:
-            self.ipc_error = self.ipc_error or {'code': getattr(exc, 'code', 'ipc_failed'), 'message': str(exc)}
-            raise
-        return self._local_ipc_status()
+    def recover_app_guard(self):
+        """Only release previously installed, verified filters before accepting clients."""
+        from ruleproxy.windows_app_guard import AppGuard
+        result = AppGuard(self.metadata).normal_stop()
+        if result.get("supported") is not True or result.get("active") is not False:
+            raise ProxyError("cleanup_incomplete", "无法确认旧版出站规则已清理，请修复安装。")
 
     def _containers(self):
         if self.container_gate is None:
@@ -1484,69 +1114,10 @@ class Broker:
                 raise ProxyError('cleanup_incomplete', 'AppContainer 清理未能确认。')
         self.containers.clear()
 
-    def _app_guard(self):
-        if self.app_guard_gate is None:
-            if self.app_guard_factory is not None:
-                self.app_guard_gate = self.app_guard_factory(self.metadata)
-            elif "ruleproxy/windows_app_guard.py" in self.metadata.get("files", {}):
-                from ruleproxy.windows_app_guard import AppGuard
-                self.app_guard_gate = AppGuard(self.metadata)
-            else:
-                self.app_guard_gate = UnavailableAppGuard()
-        return self.app_guard_gate
-
-    def _app_guard_available(self):
-        return (self.app_guard_factory is not None
-                or "ruleproxy/windows_app_guard.py" in self.metadata.get("files", {}))
-
-    def _purge_app_guard(self):
-        self._close_ipc()
-        # Removal goes through AppGuard itself, which deletes only filters it
-        # has read back under this installation's marker; a broker whose
-        # deployment lacks the component has nothing of its own to remove.
-        gate = self.app_guard_gate
-        if gate is None and self._app_guard_available():
-            gate = self._app_guard()
-        if gate is not None:
-            result = gate.purge()
-            if not isinstance(result, dict) or result.get('active') is not False:
-                raise ProxyError('cleanup_incomplete', '出站守卫清理未能确认。')
-        self.app_guard_intent = False
-
-    def _app_guard_status(self):
-        if self.app_guard_gate is None and not self._app_guard_available():
-            return {"supported": False, "active": False, "state": "idle",
-                    "detail": "出站守卫组件未安装。"}
-        try:
-            result = dict(self._app_guard().status())
-            if self.ipc_tracker is not None:
-                name = 'local_ipc' if self.ipc_mode == 'local' else 'antigravity_ipc'
-                result['detail'] = '基础出站守卫保留；另有按应用组验证的精确 loopback IPC 动态例外，状态见 ' + name + '。'
-                result['exceptions'] = list(result.get('exceptions', [])) + [
-                    'application_group_dynamic_ipc' if self.ipc_mode == 'local' else 'antigravity_dynamic_ipc']
-            return result
-        except Exception as exc:
-            return {"supported": False, "active": False, "state": "unavailable",
-                    "code": getattr(exc, "code", "app_guard_failed"), "detail": str(exc)}
-
     def _cleanup_failed(self, failures):
         message = "; ".join(f"{name}: {exc}" for name, exc in failures)[:500]
         self.error = {"code": "cleanup_incomplete", "message": message}
         raise ProxyError("cleanup_incomplete", message)
-
-    def _purge_gates(self, *, retain_app_guard=False):
-        self._close_ipc()
-        failures = []
-        cleanups = [("AppContainer", self._purge_containers)]
-        if not retain_app_guard:
-            cleanups.append(("出站守卫", self._purge_app_guard))
-        for name, cleanup in cleanups:
-            try:
-                cleanup()
-            except Exception as exc:
-                failures.append((name, exc))
-        if failures:
-            self._cleanup_failed(failures)
 
     def _stop_owned_engine(self):
         if self.engine_owned:
@@ -1570,7 +1141,6 @@ class Broker:
         if data is not None:
             SampleFiles(self._config.parent, json.loads(data)).cleanup()
             self._sample_marker.unlink()
-        self.sample_files = None
 
     def recover_sample(self):
         """Only restore a Debug epoch with a matching service-owned receipt."""
@@ -1603,102 +1173,19 @@ class Broker:
             raise ProxyError("backend_start_failed", "ProxiFyre 启动未能确认。")
         self.started = time.time_ns() // 100 + 116444736000000000
 
-    def _sample_state(self):
-        return {"active": self.sample_base is not None, "state": self.sample_result,
-                "remaining": max(0, int(self.sample_until - time.monotonic() + .999)),
-                "log_level": (self.compiled or {}).get("logLevel", "Info")}
-
-    def _observations(self):
-        from ruleproxy.windows_proxy_diagnostics import engine_report
-        return engine_report(self._config.parent, self.log_cursor,
-                             children=any(r.get("includeChildren") for r in (self.compiled or {}).get("proxies", [])),
-                             deep=self.sample_base is not None)
-
     def _diagnostics(self):
+        from ruleproxy.windows_proxy_diagnostics import engine_report
         status = self.control.status()
         compiled = self.compiled or {}
-        result = self._observations() if compiled else {}
-        if self.sample_base is None and self.last_sample:
-            result["redirects"] = self.last_sample.get("redirects", [])
-            result["alerts"] = sorted(set(result.get("alerts", [])) | set(self.last_sample.get("alerts", [])))
-            result["warnings"] = list(dict.fromkeys([*result.get("warnings", []), *self.last_sample["warnings"]]))
-            result["blocked_ipv6"] = sorted(set(result.get("blocked_ipv6", [])) | set(self.last_sample["blocked_ipv6"]))
-        return {**result, "sample": self._sample_state(), "engine_pid": status.get("pid"),
+        rules = compiled.get("proxies", [])
+        result = engine_report(self._config.parent, self.log_cursor,
+                               children=any(r.get("includeChildren") for r in rules)) if rules else {}
+        return {**result, "engine_pid": status.get("pid"),
                 "running": self.engine_owned and status["state"] == 4, "proxy_port": self.port,
                 "paths": self.paths, "started": self.started,
                 "engine_image": str(self._config.parent / "ProxiFyre.exe"),
-                "patterns": [p for r in compiled.get("proxies", []) for p in r["appNames"] if "*" in p[3:]],
-                "excludes": compiled.get("excludes", []), "dns_mode": compiled.get("dns", {}).get("mode")}
-
-    def _begin_sample(self):
-        from ruleproxy.windows_proxy_diagnostics import SAMPLE_SECONDS
-        from ruleproxy.windows_proxy_sample import SampleFiles
-        if self.sample_base is not None:
-            raise ProxyError("sample_active", "深度采样进行中，不会重复重启服务。")
-        if (not self.compiled or not self.engine_owned or self.control.status()["state"] != 4
-                or self.compiled.get("logLevel") != "Info"
-                or _config_bytes(self._config) != _encode_config(self.compiled)):
-            raise ProxyError("sample_unavailable", "请先应用规则并确认 ProxiFyre 运行正常。")
-        self.control.verify(self.metadata)
-        debug = {**self.compiled, "logLevel": "Debug"}
-        data = _encode_config(debug)
-        if _config_bytes(self._sample_marker) is not None:
-            raise ProxyError("sample_conflict", "上一次采样仍在恢复中。")
-        if self.metadata.get("global_state_dir"):
-            protected_path(self._sample_marker.parent, private=True)
-        self.sample_base, self.last_sample = self.compiled, None
-        self.sample_result = "starting"
-        try:
-            self._stop_owned_engine()
-            self.sample_files = SampleFiles.reserve(self._config.parent, data, _encode_config(self.sample_base),
-                                                    lambda data: _write_config(self._sample_marker, data))
-            _write_config(self._config, data)
-            self.compiled = debug
-            self._start_engine()
-            self.sample_until = time.monotonic() + SAMPLE_SECONDS
-            self.sample_result = "sampling"
-        except BaseException:
-            self._finish_sample("failed")
-            raise
-
-    def _finish_sample(self, reason, *, restart=True):
-        if self.sample_base is None:
-            return
-        self.sample_until = 0
-        self.sample_result = "restoring"
-        try:
-            if self.compiled.get("logLevel") == "Debug":
-                try:
-                    self.last_sample = self._observations()
-                except Exception as exc:
-                    # Reading a diagnostic must never prevent restoring Info.
-                    _log_service_error("sample_read", exc)
-            self._stop_owned_engine()
-            _write_config(self._config, _encode_config(self.sample_base))
-            self.compiled = self.sample_base
-            self._cleanup_sample_files()
-            self.sample_base = None
-            if restart and self.panel and self.panel.alive() and self.core and self.core.alive():
-                self.control.verify(self.metadata)
-                self._start_engine()
-            self.sample_result = reason
-        except Exception as exc:
-            # Never restart a Debug configuration as rollback.
-            self.sample_result = "restore_failed"
-            self.error = {"code": "cleanup_incomplete", "message": "采样恢复未确认，正在重试安全清理。"}
-            raise ProxyError("cleanup_incomplete", self.error["message"]) from exc
-
-    def _stop_and_restore(self):
-        if self.sample_base is not None:
-            self._finish_sample("stopped", restart=False)
-        else:
-            self._stop_owned_engine()
-
-    def _core_alive(self, expected_pid):
-        # Relay workers cannot take self.lock: stop holds it while joining them.
-        # Read a single lease reference; a simultaneous close fails closed.
-        core = self.core
-        return core is not None and core.pid == expected_pid and core.alive()
+                "patterns": [p for r in rules for p in r["appNames"] if "*" in p[3:]],
+                "excludes": compiled.get("excludes", []), "dns_mode": "Direct"}
 
     def _global(self):
         if self.global_core is None:
@@ -1735,16 +1222,13 @@ class Broker:
             state = "failed" if self.panel is not None or self.engine_owned else "idle"
         return {"backend": "ProxiFyre", "mode": "application_proxy", "strict_isolation": False,
             "state": state, "running": state == "running",
-            "policy_protocol": policy.SCHEMA_VERSION, "sample": self._sample_state(),
+            "policy_protocol": policy.SCHEMA_VERSION,
             "dns_mode": (self.compiled or {}).get("dns", {}).get("mode"),
             "engine_running": engine_running, "engine_pid": engine.get("pid"),
             "engine_owned": self.engine_owned, "generation": self.generation,
             "owner_pid": self.panel.pid if self.panel else None, "path_count": len(self.paths),
             "proxy_port": self.port, "limitations": list(policy.LIMITATIONS), "error": error,
             "global_active": global_active, "container_count": len(self.containers),
-            "app_guard": self._app_guard_status(), "app_guard_intent": self.app_guard_intent,
-            "antigravity_ipc": self._ipc_status(),
-            "local_ipc": self._local_ipc_status(),
             "cleanup_pending": error is not None and error.get('code') == 'cleanup_incomplete'}
 
     def _clear(self):
@@ -1753,20 +1237,13 @@ class Broker:
                 process.close()
         self.panel = self.core = None
         self.paths, self.port = [], None
-        self.compiled = self.last_sample = None
-        self.sample_result = "idle"
+        self.compiled = None
 
-    def stop(self, *, retain_app_guard=False):
-        self._close_ipc()
+    def stop(self):
         owned = self.panel is not None or self.engine_owned
         failures = []
         cleanups = [("AppContainer", self._purge_containers),
-                    ("ProxiFyre", self._stop_and_restore)]
-        if not retain_app_guard:
-            # An explicit stop restores connectivity. Lease cleanup and broker
-            # shutdown pass retain_app_guard: losing the panel or the service
-            # process must not silently drop the failure-retention layer.
-            cleanups.insert(0, ("出站守卫", self._purge_app_guard))
+                    ("ProxiFyre", self._stop_owned_engine)]
         for name, cleanup in cleanups:
             try:
                 cleanup()
@@ -1779,36 +1256,16 @@ class Broker:
         except Exception as exc:
             self._cleanup_failed([("进程句柄", exc)])
         self.error = None
-        if not retain_app_guard:
-            self.ipc_error = None
         return {"stopped": True, "not_owned": not owned, "generation": self.generation}
 
-    def check_lease(self, *, refresh_ipc: bool = True):
+    def check_lease(self):
         with self.lock:
-            if self.sample_base is not None and (
-                    time.monotonic() >= self.sample_until or (self.sample_files and self.sample_files.full())
-                    or not self.panel or not self.panel.alive()
-                    or not self.core or not self.core.alive()):
-                try:
-                    self._finish_sample("completed")
-                except Exception as exc:
-                    _log_service_error("sample_restore", exc)
-            if self.ipc_tracker is not None:
-                try:
-                    if self.panel is None or self.core is None or not self.panel.alive() or not self.core.alive():
-                        self._close_ipc()
-                    elif refresh_ipc:
-                        self._refresh_ipc()
-                except Exception:
-                    # Keep precise IPC error and handles; never purge base on failure.
-                    if self.ipc_tracker is not None:
-                        return
             if ((self.panel is not None and (not self.panel.alive() or self.core is None or not self.core.alive()))
                     or (self.error is not None and self.error.get("code") == "cleanup_incomplete")
                     or (self.engine_owned and self.panel is None)):
                 had_error = self.error is not None
                 try:
-                    self.stop(retain_app_guard=True)
+                    self.stop()
                 except Exception as exc:
                     if not had_error:
                         _log_service_error("lease_cleanup", exc)
@@ -1830,7 +1287,7 @@ class Broker:
         with self.lock:
             failures = []
             try:
-                self.stop(retain_app_guard=True)
+                self.stop()
             except Exception as exc:
                 failures.append(("应用代理", exc))
             global_stopped = True
@@ -1876,25 +1333,10 @@ class Broker:
         with self.lock:
             if caller_sid != self.metadata["owner_sid"] or request["client_pid"] != caller_pid:
                 raise ProxyError("access_denied", "控制请求身份不匹配。")
-            last_refresh = getattr(self, "_last_ipc_refresh", None)
-            refresh_ipc = (
-                request["op"] != "status"
-                or (
-                    self.ipc_tracker is not None
-                    and (last_refresh is None or time.monotonic() - last_refresh >= 2.0)
-                )
-            )
-            self.check_lease(refresh_ipc=refresh_ipc)
+            self.check_lease()
             if (self.error is not None and self.error.get("code") == "cleanup_incomplete"
-                    and request["op"] in {"container_allow", "apply", "app_guard_apply"}):
+                    and request["op"] in {"container_allow", "apply"}):
                 raise ProxyError("cleanup_incomplete", "旧授权尚未清理完成，请先停止代理后重试。")
-            if request['op'] == 'antigravity_ipc':
-                return self._handle_ipc(request['enabled'], caller_pid)
-            if request['op'] == 'local_ipc':
-                return self._handle_local_ipc(request['groups'], caller_pid)
-            if (self.ipc_error and self.ipc_error.get('code') == 'ipc_cleanup_incomplete'
-                    and request['op'] in {'apply', 'app_guard_apply', 'container_allow', 'global_start'}):
-                raise ProxyError('ipc_cleanup_incomplete', self.ipc_error['message'])
             # A container gate belongs to the same held panel/core lease as the
             # path policy. An arbitrary same-user pipe client cannot choose a
             # different port or silently replace another panel's gates.
@@ -1919,56 +1361,18 @@ class Broker:
                     raise ProxyError('cleanup_incomplete', 'AppContainer 撤销未能确认。')
                 self.containers.discard(request['container'])
                 return result
-            # The egress guard binds to the same held panel/core lease and the
-            # broker's own routed path set; a caller cannot guard other paths
-            # or a different port than the one the panel currently holds.
-            if request["op"] == "app_guard_apply":
-                if (self.panel is None or self.core is None or self.panel.pid != caller_pid
-                        or not self.panel.alive() or not self.core.alive()
-                        or not self.paths or request['proxy_port'] != self.port):
-                    raise ProxyError('instance_conflict', '出站守卫必须绑定当前面板持有的路径代理。')
-                # Retain intent even if apply fails midway; explicit stop and
-                # transition purges must still be able to remove the filters.
-                self.app_guard_intent = True
-                try:
-                    result = self._app_guard().apply(list(self.paths), request["proxy_port"])
-                    if not isinstance(result, dict) or result.get('active') is not True:
-                        raise ProxyError('app_guard_failed', '出站守卫启用未能确认。')
-                    if self.ipc_tracker is not None:
-                        self._verify_ipc_base(self.ipc_pair)
-                except Exception as exc:
-                    if self.ipc_tracker is not None:
-                        self.ipc_error = {'code': getattr(exc, 'code', 'ipc_base_failed'), 'message': str(exc)}
-                    self._close_ipc()
-                    raise
-                return result
-            if request["op"] == "app_guard_revoke":
-                if self.panel is not None and self.panel.pid != caller_pid:
-                    raise ProxyError('instance_conflict', '另一面板正在管理 Windows 代理。')
-                self._close_ipc()
-                result = self._app_guard().purge()
-                if not isinstance(result, dict) or result.get('active') is not False:
-                    raise ProxyError('cleanup_incomplete', '出站守卫撤销未能确认。')
-                self.app_guard_intent = False
-                return result
             if request["op"] in {"global_status", "global_start", "global_stop", "global_select_node"}:
                 return self._global_handle(request, caller_pid, caller_sid)
             if request["op"] == "status":
                 return self.snapshot()
             if self.panel and self.panel.pid != caller_pid:
                 raise ProxyError("instance_conflict", "另一面板正在管理 Windows 代理。")
-            if request["op"] in {"route_diagnostics", "sample_start", "sample_cancel"}:
-                if request["op"] == "sample_start":
-                    if request.get("confirmed") is not True or self.panel is None or self.error:
-                        raise ProxyError("sample_unavailable", "请确认重启提示并启动选中应用代理。")
-                    self._begin_sample()
-                elif request["op"] == "sample_cancel":
-                    self._finish_sample("cancelled")
+            if request["op"] == "route_diagnostics":
                 return self._diagnostics()
             if request["op"] == "stop":
                 return self.stop()
-            if request["op"] == "stop_retain_guard":
-                return self.stop(retain_app_guard=True)
+            if request["op"] != "apply":
+                raise ProxyError("invalid_request", "控制操作无效。")
             if self._global_active():
                 raise ProxyError("mode_conflict", "全局接管或故障保护仍在生效，请先显式停止全局模式。")
             if request["generation"] != self.generation + 1:
@@ -1981,23 +1385,14 @@ class Broker:
             verify_selected_paths(selected, compiled, **directories)
             config = Path(self.metadata["proxifyre_root"]) / "app-config.json"
             old = _config_bytes(config)
-            if self.sample_base is not None:
-                if (self.core is None or self.core.pid != request["mihomo_pid"]
-                        or policy.policy_identity(self.sample_base) != policy.policy_identity(compiled)
-                        or old != _encode_config(self.compiled) or self.control.status()["state"] != 4):
-                    raise ProxyError("sample_active", "请先结束深度采样，再更改接管规则。")
-                compiled = {**compiled, "logLevel": "Debug"}
-            if self.ipc_tracker is not None and (self.core is None
-                    or self.core.pid != request['mihomo_pid'] or self.port != request['proxy_port']
-                    or not set(self.ipc_pair) <= {ntpath.normcase(p) for p in selected}):
-                self._close_ipc()
+            if request.get("routing", {}).get("path_ports"):
+                verify_node_ports(compiled, request["mihomo_pid"])
             if (self.engine_owned and self.panel is not None and self.core is not None
                     and self.core.pid == request["mihomo_pid"] and self.port == request["proxy_port"]
                     and self.control.status()["state"] == 4 and self.compiled is not None
                     and policy.policy_identity(self.compiled) == policy.policy_identity(compiled)
                     and old == _encode_config(self.compiled)):
                 # An updater may replace a concrete image under the same glob.
-                # WFP and local IPC must still bind the new concrete paths.
                 self.paths = selected
                 return {**self.snapshot(), "unchanged": True}
             panel = self.lease_factory(caller_pid, caller_sid)
@@ -2014,11 +1409,7 @@ class Broker:
                     raise ProxyError("external_instance_conflict", "ProxiFyre 已由其他程序启动，不能接管。")
                 if (self.port != request['proxy_port'] or self.core is None
                         or self.core.pid != request['mihomo_pid']):
-                    # Replacing a core/port is not an explicit guard revoke.
-                    # Keep persistent filters (including a prior broker's) until
-                    # app_guard_apply replaces them in one WFP transaction.
-                    # A failed backend restart must leave those filters intact.
-                    self._purge_gates(retain_app_guard=True)
+                    self._purge_containers()
                 try:
                     self._stop_owned_engine()
                 except Exception as exc:
@@ -2151,11 +1542,9 @@ def serve(broker, stopping):
     name = "\\\\.\\pipe\\" + broker.metadata["pipe_name"]
     watchdog_errors = []
     def monitor():
-        tick = 0
         while not stopping.wait(.5):
-            tick += 1
             try:
-                broker.check_lease(refresh_ipc=(tick % 4 == 0))
+                broker.check_lease()
             except Exception as exc:
                 _log_service_error("watchdog", exc)
                 watchdog_errors.append(exc)
@@ -2253,6 +1642,7 @@ def service_main():
             control = ServiceControl()
             control.verify(metadata)
             broker = Broker(metadata, control)
+            broker.recover_app_guard()
             broker.recover_sample()
             broker.recover_containers()
             report(4)

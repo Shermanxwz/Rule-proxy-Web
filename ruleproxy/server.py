@@ -205,20 +205,13 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/autostart":
                 manager.set_autostart(data.get("enabled"))
             elif path == "/api/windows/diagnostics":
-                action = data.get("action")
-                if (action not in ("inspect", "start", "cancel")
-                        or set(data) != ({"action", "confirmed"} if action == "start" else {"action"})
-                        or (action == "start" and data["confirmed"] is not True)):
-                    raise ValueError("诊断请求无效，深度采样需明确确认服务重启。")
-                return self.reply(200, manager.windows_diagnostics(action, data.get("confirmed", False)))
+                if data != {"action": "inspect"}:
+                    raise ValueError("仅支持只读联网检查。")
+                return self.reply(200, manager.windows_diagnostics())
             elif path == "/api/windows/network":
-                if set(data) != {"dns", "ipv6", "excludes"}:
-                    raise ValueError("高级网络设置必须包含 DNS、IPv6 策略与排除项。")
+                if set(data) != {"ipv6"}:
+                    raise ValueError("只接受 IPv6 策略。")
                 manager.set_windows_network(data)
-            elif path == "/api/app-guard":
-                if set(data) != {"enabled"}:
-                    raise ValueError("出站守卫请求只能包含 enabled。")
-                manager.set_app_guard(data.get("enabled"))
             elif path == "/api/promote":
                 if data:
                     raise ValueError("接管面板请求不能包含多余字段。")
@@ -262,6 +255,10 @@ class Handler(BaseHTTPRequestHandler):
                 parts = path.split("/")
                 if len(parts) == 4:
                     manager.change_app(parts[3], data.get("enabled"))
+                elif len(parts) == 5 and parts[4] == "node":
+                    if set(data) != {"node"}:
+                        raise ValueError("应用节点请求只能包含 node。")
+                    manager.set_app_node(parts[3], data["node"])
                 elif len(parts) == 5 and parts[4] == "scope":
                     if set(data) != {"scope"}:
                         raise ValueError("应用范围请求只能包含 scope。")

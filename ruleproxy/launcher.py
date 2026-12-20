@@ -871,6 +871,12 @@ def validate_app(data: dict, *, check_exists: bool = True) -> dict[str, Any]:
         raise ValueError('请选择实际浏览器程序，或从已安装 Web 应用列表添加；快捷方式代理程序不负责网络连接。')
     args = _validate_args(data.get("args", []))
     result = {"label": label.strip(), "path": str(path), "adapter": adapter, "args": args}
+    if "proxy_node" in data:
+        node = data["proxy_node"]
+        if not isinstance(node, str) or not node.strip() or len(node) > 200 or "\0" in node:
+            raise ValueError("应用节点名称无效。")
+        node.encode("utf-8")
+        result["proxy_node"] = node
     if 'windows_scope' in data:
         from .windows_proxy_policy import SCOPES
         if data["windows_scope"] not in SCOPES:

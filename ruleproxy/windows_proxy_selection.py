@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ctypes
+from dataclasses import replace
 import ipaddress
 import ntpath
 import os
@@ -128,10 +129,30 @@ def ipv6_available(compiled, controller) -> bool:
         return False
 
 
+def routed_apps(manager):
+    # Global mode keeps the system proxy. Only explicitly pinned native
+    # applications also need transparent fallback for proxy-unaware traffic.
+    return [app for app in manager.settings["apps"] if app["enabled"] and
+            (getattr(manager, "capture_mode", "applications") != "global" or
+             (app.get("proxy_node") and not app.get("web_app")))]
+
+
+def system_routes(manager):
+    images = {}
+    for app in routed_apps(manager):
+        if app.get("adapter") == "chromium":
+            # Chromium cards specify their own native listener. An image rule
+            # here would swallow other PWAs that follow the main node.
+            continue
+        for image in (app["path"], *app.get("related_paths", ())):
+            images[image] = app["proxy_node"]
+    return images
+
+
 def routing_options(manager, *, live: bool) -> dict:
     options = {}
     network = normalize_network(manager.settings.get("windows_network", {}))
-    enabled = [app for app in manager.settings["apps"] if app["enabled"]]
+    enabled = routed_apps(manager)
     # One executable may be shared by several web-app records, or selected
     # independently as well as listed as a helper. Never let list order decide.
     primary = {ntpath.normcase(app["path"]) for app in enabled}
@@ -145,7 +166,7 @@ def routing_options(manager, *, live: bool) -> dict:
                 raise ValueError("同一程序路径的多条记录不能设置不同的接管范围，请先恢复智能推荐。")
             choices[key] = (path, scope)
     helpers = [path for app in enabled for path in app.get("related_paths", ())]
-    helpers.extend(path for group in getattr(manager, "_windows_ipc_groups", ()) for path in group)
+    helpers.extend(path for group in getattr(manager, "_windows_path_groups", ()) for path in group)
     for helper in helpers:
         key = ntpath.normcase(helper)
         if key not in primary and recommended_scope(helper) != "exact":
@@ -155,10 +176,49 @@ def routing_options(manager, *, live: bool) -> dict:
         options["scopes"] = scopes
     if "windows_network" in manager.settings:
         options["network"] = network
+    # PWA identities share one browser EXE. Their per-card endpoints are
+    # explicit Chromium switches, never competing image or directory rules.
+    groups = getattr(manager, "_windows_path_groups", ())
+    pinned = {}
+    images = {}
+    for app, paths in zip(enabled, groups):
+        if app.get("web_app"):
+            continue
+        name = app.get("proxy_node")
+        for path in paths:
+            key = ntpath.normcase(path)
+            if key in images and images[key][1] != name:
+                raise ValueError("同一辅助程序不能同时走不同节点，请检查相关程序路径。")
+            images[key] = (path, name)
+    if live:
+        for path, name in images.values():
+            if name:
+                port = manager._node_ports.get(name)
+                if not port:
+                    raise ValueError("独立入口未准备好，请重新启动代理。")
+                pinned[path] = port
+        if pinned:
+            options["path_ports"] = pinned
     if live and network["ipv6"] == "auto" and getattr(manager, "compiled", None) is not None:
         identity = (manager.core.pid, manager.compiled.selected_node)
         if getattr(manager, "_ipv6_probe_key", None) != identity:
             manager._ipv6_available = ipv6_available(manager.compiled, manager._controller)
             manager._ipv6_probe_key = identity
         options["ipv6_available"] = manager._ipv6_available
+        if pinned:
+            ports = set(pinned.values())
+            cache = getattr(manager, "_ipv6_by_node", {})
+            checked = {}
+            for name, port in manager._node_ports.items():
+                if port not in ports:
+                    continue
+                key = (manager.core.pid, name)
+                if name == manager.compiled.selected_node:
+                    checked[key] = manager._ipv6_available
+                elif key in cache:
+                    checked[key] = cache[key]
+                else:
+                    checked[key] = ipv6_available(replace(manager.compiled, selected_node=name), manager._controller)
+            manager._ipv6_by_node = checked
+            options["dual_ports"] = [manager._node_ports[name] for (_, name), ok in checked.items() if ok]
     return options

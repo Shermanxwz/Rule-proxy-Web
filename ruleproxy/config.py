@@ -440,6 +440,7 @@ def compile_config(
     probe_port: int | None = None,
     probe_auth: tuple[str, str] | None = None,
     node_ports: dict[str, int] | None = None,
+    system_routes: dict[str, str] | None = None,
 ) -> CompiledConfig:
     """Build only panel-owned loopback listeners; imported listeners are ignored."""
     mixed_port = _port(mixed_port, "mixed_port")
@@ -612,10 +613,11 @@ def compile_config(
     # Use generated rule names, never interpolate a subscription's display
     # name into a rule. A listener's "proxy" option would bypass REJECT rules.
     sub_rules = {}
+    by_node = {}
     taken_ports = {mixed_port, controller_port, probe_port}
     leaves = {node["name"] for node in selectable}
-    if node_ports and (capture_mode != "applications" or len(node_ports) > 128):
-        raise ValueError("独立入口仅用于按应用模式，最多支持 128 个节点。")
+    if node_ports and len(node_ports) > 128:
+        raise ValueError("独立入口最多支持 128 个节点。")
     if node_ports and len(rules) * len(node_ports) > 500_000:
         raise ValueError("独立节点与规则总量过大，请精简导入的规则或减少独立节点。")
     for node, port in (node_ports or {}).items():
@@ -626,6 +628,7 @@ def compile_config(
         route = f"RuleProxyRoute{port}"
         while route in group_names or route in proxy_names:
             route += "_"
+        by_node[node] = route
         if node in leaves:
             proxy_groups.append({"name": route, "type": "select", "hidden": True, "proxies": [node]})
             sub_rules[route] = _compile_rules(imported.get("rules", []), route)
@@ -634,6 +637,23 @@ def compile_config(
             # externally started Windows applications to a different exit.
             sub_rules[route] = ["MATCH,REJECT"]
         listeners.append({**listener, "name": route, "port": port, "rule": route})
+    # WinINet-aware clients may connect to the *system* listener even
+    # when given a per-app environment. Match only validated local images,
+    # never process rules supplied by the subscription.
+    if system_routes:
+        if capture_mode != "global" or not allow_udp or len(system_routes) > 128:
+            raise ValueError("仅 Windows 系统代理模式支持按本地程序覆盖。")
+        from .windows_proxy_policy import normalize_paths
+        overrides = []
+        for image, node in system_routes.items():
+            path, = normalize_paths([image])
+            if node not in by_node:
+                raise ValueError("无法找到应用的代理节点入口。")
+            # Parentheses and commas are structural in Mihomo's rule grammar.
+            # Hex-escape all punctuation as literals, including regex metacharacters.
+            pattern = "".join(f"\\x{ord(c):02x}" if c.isascii() and not c.isalnum() else c for c in path)
+            overrides.append(f"SUB-RULE,(PROCESS-PATH-REGEX,(?i)^{pattern}$),{by_node[node]}")
+        rules = overrides + rules
     proxy_groups.append(app_group)
     config: dict[str, Any] = {
         "unified-delay": unified,
@@ -652,7 +672,7 @@ def compile_config(
     }
     if sub_rules:
         config["sub-rules"] = sub_rules
-    if allow_udp and capture_mode == "applications":
+    if allow_udp and (capture_mode == "applications" or node_ports):
         # ProxiFyre sees the IP Windows resolved, even when that answer is
         # unusable. Recover the web hostname from the request before dialing.
         # No TLS interception, system DNS changes, or rewriting named CONNECTs.

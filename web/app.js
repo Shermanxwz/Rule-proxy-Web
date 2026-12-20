@@ -21,11 +21,8 @@
     coreSettings: $('core-path-settings'), relatedField: $('related-paths-field'), relatedPaths: $('app-related-paths'),
     hostedNote: $('hosted-note'), filesNote: $('files-note'), configNotes: $('config-notes'), configWarnings: $('config-warnings'),
     autostartRow: $('autostart-row'), autostart: $('autostart-toggle'), autostartDetail: $('autostart-detail'), quit: $('quit-button'),
-    networkSave: $('save-windows-network'), dnsProxy: $('dns-proxy-toggle'), dnsServer: $('dns-server-override'),
-    ipv6: $('ipv6-policy'), excludes: $('direct-excludes'), networkFeedback: $('network-feedback'),
-    appGuardRow: $('app-guard-row'), appGuard: $('app-guard-toggle'),
-    localIpcRow: $('local-ipc-row'), localIpcSummary: $('local-ipc-summary'),
-    advancedNetwork: $('advanced-network-settings'), advancedNetworkSummary: $('advanced-network-summary'),
+    ipv6Row: $('ipv6-row'), ipv6: $('ipv6-policy'), ipv6Probe: $('ipv6-probe'),
+    picker: $('node-picker'), query: $('node-picker-query'), choices: $('node-picker-list'),
     themeToggle: $('theme-toggle'), activeNodePill: $('active-node-pill'), copyProxy: $('copy-proxy-button'),
     protectionToggle: $('protection-toggle'), protectionDrawer: $('protection-drawer'),
     nodeCountBadge: $('node-count-badge'), appsCountBadge: $('apps-count-badge'),
@@ -58,65 +55,11 @@
   const isLinux = () => /linux/i.test(String(state && state.platform || ''));
   const isGlobal = () => state?.capture_mode === 'global';
 
-  function localIpcSummary(value) {
-    const status = value?.protection?.status || {};
-    const ipc = status.local_ipc;
-    if (ipc?.state === 'failed' || ipc?.error) {
-      // Never echo backend errors containing paths, credentials or markup.
-      return '本机通信核验出现故障。请停止核心，待清理完成后重新启动；原出站限制保留。';
-    }
-    if (status.app_guard?.state === 'failed' || status.app_guard?.state === 'unavailable' || status.app_guard?.error) {
-      return '出站守卫状态异常，本机通信例外尚未确认。请停止核心并重试清理。';
-    }
-    if (status.app_guard?.state === 'unknown') return '出站守卫状态待确认，本机通信例外也尚未确认。';
-    if (status.app_guard?.active !== true) {
-      if (value?.windows_app_guard === true && value?.running) return '出站守卫尚未确认生效；本机通信例外也尚未确认。';
-      return value?.windows_app_guard === true
-        ? '已配置自动处理，启动核心和应用后核验本机通信，无需勾选。'
-        : '未启用出站守卫，无需额外放行；启用守卫后会自动核验应用本机通信。';
-    }
-    if (!ipc || ipc.supported !== true || ipc.state === 'unsupported') return '当前组件尚不支持自动本机通信，请更新 Windows 组件；未开放额外端口。';
-    const waiting = Number.isSafeInteger(ipc.waiting_restart_count) && ipc.waiting_restart_count > 0
-      ? ' 检测到启动前已有的监听进程，请退出原应用后从这里重新启动。' : '';
-    if (ipc.enabled === true && ipc.state === 'active' && ipc.active === true
-        && Number.isSafeInteger(ipc.endpoint_count) && ipc.endpoint_count > 0) {
-      return `已自动核验 ${ipc.endpoint_count} 个同应用本机端口；这不代表应用联网成功。${waiting}`;
-    }
-    if (waiting) return `自动处理已就绪，尚未确认本机通信例外生效。${waiting}`;
-    if (ipc.enabled === true && ipc.state === 'watching') return '自动处理已就绪，等待所选应用监听本机端口。';
-    return '本机通信组件状态待确认，尚未确认额外端口生效。';
-  }
-
-  function guardSummary(value) {
-    const guard = value?.protection?.status?.app_guard;
-    if (guard?.state === 'failed' || guard?.state === 'unavailable' || guard?.error) return '出站守卫状态异常';
-    if (guard?.state === 'unknown') return '出站守卫状态待确认';
-    if (guard?.active === true && !value?.running) return '核心已停，出站守卫仍保留；请重试清理';
-    if (guard?.active === true) return '出站守卫实际生效中';
-    return value?.windows_app_guard === true ? '出站守卫已配置，尚未确认生效' : '出站守卫未开启';
-  }
-
-  function networkSummary(value, sample = value?.protection?.status?.sample) {
-    const status = value?.protection?.status;
-    const labels = [];
-    if (sample?.state === 'restore_failed') labels.push('采样恢复未确认');
-    else if (sample?.active) labels.push('Debug 采样中');
-    if (value?.windows_network?.dns?.mode === 'Proxy') {
-      labels.push(status?.running && status.dns_mode === 'Proxy' ? '全机 DNS 代理已启用' : '已配置全机 DNS 代理');
-    }
-    labels.push(guardSummary(value));
-    return labels.join(' · ');
-  }
-
   function needsRecovery(value) {
     const status = value?.protection?.status || {};
-    const guard = status.app_guard || {}, ipc = status.local_ipc || {};
     return !!value && (value.global_fault === true
       || (value.apps || []).some((app) => app.cleanup_pending)
-      || status.cleanup_pending === true || status.error?.code === 'cleanup_incomplete'
-      || ipc.state === 'failed' || !!ipc.error
-      || guard.state === 'failed' || guard.state === 'unavailable' || guard.state === 'unknown' || !!guard.error
-      || (!value.running && guard.active === true));
+      || status.cleanup_pending === true || status.error?.code === 'cleanup_incomplete');
   }
 
   function showError(message, source = 'local') {
@@ -133,7 +76,6 @@
   function setBusy(value) {
     busy = value;
     renderControls();
-    if (routePanel && !stopped) diagnosticControls(state?.protection?.status?.sample);
   }
 
   function renderControls() {
@@ -180,10 +122,13 @@
     ui.launchAll.disabled = busy || !running || recoveryPending || !protectedBackend || (state.apps || []).some((app) => app.profile_preparing)
       || !(state.apps || []).some((app) => app.enabled && !app.active && !app.cleanup_pending);
     ui.autostart.disabled = busy || !ready;
-    ui.appGuard.disabled = busy || !ready;
-    if (ui.networkSave) ui.networkSave.disabled = busy || !ready;
+    if (ui.ipv6) ui.ipv6.disabled = busy || !ready;
+    ui.apps.querySelectorAll('.app-node').forEach((button) => {
+      const app = (state.apps || []).find((item) => String(item.id) === button.dataset.appId);
+      button.disabled = busy || !app || !!app.cleanup_pending || !!app.profile_preparing || (!imported && !app.proxy_node);
+    });
     ui.quit.disabled = busy || !ready;
-    ui.apps.querySelectorAll('.app-toggle input, .remove-app, .app-shortcut, .route-scope-select, .route-reset').forEach((control) => {
+    ui.apps.querySelectorAll('.app-toggle input, .remove-app, .app-shortcut, .route-scope input').forEach((control) => {
       const app = (state.apps || []).find((item) => String(item.id) === control.dataset.appId);
       control.disabled = busy || !!app?.profile_preparing;
     });
@@ -194,7 +139,7 @@
     });
     ui.apps.querySelectorAll('.app-new-window').forEach((control) => {
       const app = (state.apps || []).find((item) => String(item.id) === control.dataset.appId);
-      const canLaunch = !!(app && app.enabled && running && protectedBackend && !recoveryPending);
+      const canLaunch = !!(app && !app.node_missing && app.enabled && running && protectedBackend && !recoveryPending);
       control.disabled = busy || !app || !!app.profile_preparing || !!app.cleanup_pending || !canLaunch;
       control.title = app?.profile_preparing ? '正在检查应用资料，请稍候'
         : (app?.cleanup_pending ? '请先关闭守卫并等待清理完成'
@@ -205,10 +150,10 @@
     });
     ui.apps.querySelectorAll('.app-action').forEach((control) => {
       const app = (state.apps || []).find((item) => String(item.id) === control.dataset.appId);
-      const canLaunch = app && app.enabled && running && protectedBackend && !recoveryPending;
+      const canLaunch = app && !app.node_missing && app.enabled && running && protectedBackend && !recoveryPending;
       control.disabled = busy || !!app?.profile_preparing || (!(app?.active || app?.cleanup_pending) && !canLaunch);
       control.title = app?.profile_preparing ? '正在检查应用资料，请稍候' : (app?.active
-        ? (isWindows() && app.web_app && app.use_original_data === true
+        ? (isWindows() && app.web_app && !app.private_for_node && app.use_original_data === true
           ? '关闭本工具启动的浏览器实例，共用该实例的窗口会一起关闭' : '关闭此工具启动的实例')
         : (!running ? '请先启动核心' : (!protectedBackend ? '本机代理能力不可用' : '启动此应用')));
     });
@@ -221,58 +166,145 @@
     return element;
   }
 
-  const scopeNames = { exact: '仅主程序', directory: '主程序及安装目录内辅助程序', children: '主程序及全部子进程' };
-  const expandedScopes = new Set();
-  function scopeEditor(app) {
-    const details = textElement('details', 'route-scope');
-    details.open = expandedScopes.has(app.id);
-    details.addEventListener('toggle', () => {
-      if (details.open) expandedScopes.add(app.id);
-      else expandedScopes.delete(app.id);
-    });
-    const auto = !app.windows_scope && !app.shared_scope;
-    const summary = textElement('summary', '', '接管范围 · ' +
-      (app.shared_scope ? '共享程序设置' : auto ? '智能推荐' : scopeNames[app.effective_scope]));
-    const select = textElement('select', 'text-input route-scope-select');
-    select.setAttribute('aria-label', (app.label || '应用') + ' 的接管范围');
-    select.dataset.appId = app.id;
-    select.dataset.appControl = app.id + ':scope';
-    // A smart child rule includes the installation directory. Keep a
-    // distinct placeholder so users can pick children-only in a single step.
-    const combined = auto && app.effective_scope === 'children';
-    if (combined) {
-      const smart = textElement('option', '', '智能推荐（安装目录及子进程）');
-      smart.value = 'smart';
-      smart.disabled = true;
-      smart.hidden = true;
-      select.append(smart);
-    }
-    for (const [key, label] of Object.entries(scopeNames)) {
-      const option = textElement('option', '', label + (key === app.recommended_scope ? '（推荐）' : ''));
-      option.value = key;
-      select.append(option);
-    }
-    select.value = combined ? 'smart' : app.effective_scope;
-    const reset = textElement('button', 'button button-secondary route-reset', '恢复智能推荐');
-    reset.type = 'button';
-    reset.dataset.appId = app.id;
-    reset.hidden = !app.windows_scope;
-    async function change(scope) {
-      const saved = await mutate('/api/apps/' + encodeURIComponent(app.id) + '/scope', { body: { scope } });
-      if (!saved) select.value = combined ? 'smart' : app.effective_scope;
-    }
-    select.addEventListener('change', () => change(select.value));
-    reset.addEventListener('click', () => change(null));
-    const hint = app.shared_scope ? '同一 EXE 共用接管范围。如需调整，请先把另一条记录恢复为智能推荐。'
-      : combined ? '智能推荐同时覆盖安装目录和更新版本。手选子进程仅跟随启动链。'
-      : '目录包含所有子目录。子进程跟随 ETW 启动链，可跨目录。';
-    details.append(summary, select, textElement('p', '', hint + ' 已填的相关程序单独保留。更改规则会短暂重启引擎。'), reset);
-    return details;
+  function selectSegment(group, value) {
+    group?.querySelectorAll?.('input').forEach(input => { input.checked = input.value === value; });
   }
+
+  function scopeEditor(app) {
+    const group = textElement('fieldset', 'segments route-scope');
+    const shared = (state.apps || []).some(other => other.id !== app.id && sameAppPath(other.path, app.path));
+    const caption = shared ? '同一程序共享接管范围' : '接管范围';
+    group.setAttribute('aria-label', app.label + ' · ' + caption);
+    const selected = app.windows_scope || (app.shared_scope ? app.effective_scope : 'auto');
+    const options = [
+      ['auto', '智能', '智能推荐，按应用类型和安装位置确定范围'],
+      ['exact', '仅主程序', '仅主程序'],
+      ['directory', '安装目录', '主程序及安装目录内辅助程序'],
+      ['children', '全部子进程', '主程序及全部子进程'],
+    ];
+    for (const [key, name, detail] of options) {
+      const label = textElement('label');
+      label.title = detail + (shared ? '（同一程序的其他卡片同步生效）' : '');
+      const radio = document.createElement('input');
+      radio.type = 'radio';
+      radio.name = 'scope-' + app.id;
+      radio.value = key;
+      radio.dataset.appId = String(app.id);
+      radio.dataset.appControl = app.id + ':scope:' + key;
+      radio.setAttribute('aria-label', detail);
+      radio.checked = selected === key;
+      radio.addEventListener('change', async () => {
+        const result = await mutate('/api/apps/' + encodeURIComponent(app.id) + '/scope',
+          { body: { scope: key === 'auto' ? null : key } });
+        if (!result) selectSegment(group, selected);
+      });
+      label.append(radio, textElement('span', '', name));
+      group.append(label);
+    }
+    return group;
+  }
+
+  function nodeButton(app) {
+    const node = app.proxy_node || state.selected_node || '未导入配置';
+    const kind = app.proxy_node ? '固定节点' : '跟随主节点';
+    const button = textElement('button', 'app-node' + (app.proxy_node ? ' pinned' : ''));
+    button.type = 'button';
+    button.dataset.appId = String(app.id);
+    button.dataset.appControl = app.id + ':node';
+    button.setAttribute('aria-haspopup', 'dialog');
+    button.setAttribute('aria-label', app.label + ' · 选择代理节点，' + kind + ' ' + node);
+    button.title = kind + ' · ' + node;
+    button.append(textElement('span', 'node-mode', kind), textElement('span', 'node-choice', node));
+    button.addEventListener('click', () => openNodes(app));
+    return button;
+  }
+
+  let editingCard = '';
+  function openNodes(app) {
+    if (busy || !ui.picker) return;
+    editingCard = String(app.id);
+    $('node-picker-title').textContent = app.label + ' · 代理节点';
+    const note = $('node-picker-note');
+    note.textContent = isChromiumAdapter(app.adapter)
+      ? '固定节点使用独立资料，首次可能需要登录。原资料会保留。'
+      : (isLinux() && isGlobal() ? '固定节点的应用和子进程会在独立网络中启动。' : '');
+    note.hidden = !note.textContent;
+    $('node-picker-error').hidden = true;
+    ui.query.value = '';
+    ui.query.hidden = (state.nodes || []).length < 8;
+    renderChoices();
+    ui.picker.showModal();
+    if (!ui.query.hidden) ui.query.focus();
+    else ui.choices.querySelector('[aria-pressed="true"]')?.focus();
+  }
+
+  function renderChoices() {
+    const app = (state.apps || []).find(a => String(a.id) === editingCard);
+    if (!app) return ui.picker.close();
+    const query = ui.query.value.trim().toLowerCase();
+    const list = document.createDocumentFragment();
+    const option = (node, label, detail) => {
+      const button = textElement('button', 'picker-option');
+      button.type = 'button';
+      button.setAttribute('aria-pressed', String((app.proxy_node || null) === node));
+      button.append(textElement('span', 'picker-name', label));
+      if (detail) button.append(textElement('span', 'picker-detail', detail));
+      button.addEventListener('click', () => chooseNode(app.id, node));
+      list.append(button);
+    };
+    option(null, '跟随主节点', state.selected_node);
+    const matches = sortedNodes().filter(n => nodeName(n).toLowerCase().includes(query));
+    for (const item of matches) {
+      const name = nodeName(item);
+      const delay = nodeResults.get(name);
+      option(name, name, Number.isFinite(delay) ? delay + ' ms' : (item.type || '').toUpperCase());
+    }
+    if (!matches.length && query) list.append(textElement('p', 'picker-empty', '没有匹配的节点'));
+    ui.choices.replaceChildren(list);
+  }
+
+  let changingNode = false;
+  async function chooseNode(id, node) {
+    if (busy || changingNode) return;
+    const app = (state.apps || []).find(a => a.id === id);
+    if (!app || (app.proxy_node || null) === node) return ui.picker.close();
+    const restart = app.active;
+    if (restart && !window.confirm('切换节点需要关闭并重新启动「' + app.label + '」。同一实例的窗口会一起关闭，请先保存工作。继续吗？')) return;
+    const url = '/api/apps/' + encodeURIComponent(id);
+    const error = $('node-picker-error');
+    error.hidden = true;
+    changingNode = true;
+    ui.choices.inert = true;
+    try {
+      if (restart && !await mutate(url + '/stop')) throw new Error(ui.error.textContent);
+      const result = await mutate(url + '/node', { body: { node } });
+      const problem = ui.error.textContent;
+      if (restart && !await mutate(url + '/launch', {}, { launch: app.label })) {
+        throw new Error((result ? '已保存节点。' : problem) + ' 重新启动失败，请手动启动。' + ui.error.textContent);
+      }
+      if (!result) throw new Error(problem);
+      ui.picker.close();
+      ui.apps.querySelector('[data-app-control="' + CSS.escape(id + ':node') + '"]')?.focus({ preventScroll: true });
+    } catch (failure) {
+      error.textContent = failure.message || '切换失败，请重试。';
+      error.hidden = false;
+    } finally {
+      ui.choices.inert = false;
+      changingNode = false;
+    }
+  }
+
+  $('node-picker-close')?.addEventListener('click', () => ui.picker.close());
+  ui.picker?.addEventListener('click', event => {
+    if (event.target !== ui.picker || changingNode) return;
+    const rect = ui.picker.getBoundingClientRect();
+    if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) ui.picker.close();
+  });
+  ui.query?.addEventListener('input', renderChoices);
 
   function renderApps() {
     const apps = state && Array.isArray(state.apps) ? state.apps : [];
-    const signature = JSON.stringify([state?.platform, state?.capture_mode, apps]);
+    const signature = JSON.stringify([state?.platform, state?.capture_mode, state?.selected_node, apps]);
     if (signature === lastAppsSignature) return;
     lastAppsSignature = signature;
     const active = document.activeElement;
@@ -307,11 +339,11 @@
       const toggleMark = textElement('span', 'toggle-mark');
       enabledLabel.append(enabled, toggleMark);
 
-      const statusText = app.profile_preparing ? '检查应用资料…' : (app.cleanup_pending ? '清理待完成' : (app.active ? (isGlobal() ? '全局代理中运行' : (isWindows() ? '已启动 · 规则已启用' : '隔离中运行')) : (app.routed ? (isGlobal() ? '全局接管已启用' : '路径代理已启用') : (app.enabled ? '待启动' : '未启用'))));
+      const statusText = app.node_missing ? '节点不可用' : app.profile_preparing ? '检查应用资料…' : (app.cleanup_pending ? '清理待完成' : (app.active ? (isGlobal() ? '全局代理中运行' : (isWindows() ? '运行中' : '隔离中运行')) : (app.routed ? (isGlobal() ? '全局接管已启用' : '已接管') : (app.enabled ? '待启动' : '未启用'))));
       const statusClass = (app.profile_preparing || app.cleanup_pending) ? 'is-pending' : (app.active ? 'is-active' : (app.enabled ? 'is-enabled' : ''));
-      const originalWebApp = (isWindows() || isLinux()) && app.web_app && app.use_original_data === true;
+      const originalWebApp = (isWindows() || isLinux()) && app.web_app && app.use_original_data === true && !app.private_for_node;
       const sharedWebApp = isWindows() && originalWebApp;
-      const adapter = app.web_app ? `Web 应用 · ${originalWebApp ? '原所属 Profile' : '独立资料'}` : friendlyAdapter(app.adapter, app.use_original_data === true);
+      const adapter = app.web_app ? `Web 应用 · ${originalWebApp ? '原所属 Profile' : '独立资料'}` : friendlyAdapter(app.adapter, app.use_original_data === true && !app.private_for_node);
 
       const cardHead = textElement('div', 'app-card-head');
       const headTitle = textElement('div', 'app-head-title');
@@ -351,7 +383,10 @@
         appInfo.append(relatedEl);
       }
 
-      if (isWindows() && !isGlobal() && app.effective_scope) appInfo.append(scopeEditor(app));
+      const routes = textElement('div', 'app-routing');
+      routes.append(nodeButton(app));
+      if (isWindows() && app.effective_scope) routes.append(scopeEditor(app));
+      if (app.node_missing) routes.append(textElement('span', 'node-warning', '节点已移除，请重新选择。'));
 
       const launch = textElement('button', 'button button-launch app-action', app.profile_preparing ? '检查应用资料…' : (app.cleanup_pending ? '关闭守卫' : (app.active ? (sharedWebApp ? '关闭共享实例' : '关闭实例') : (isWindows() || isGlobal() ? '启动应用 ↗' : '启动隔离实例 ↗'))));
       launch.type = 'button';
@@ -362,7 +397,7 @@
 
       const cardFooter = textElement('div', 'app-card-footer');
       cardFooter.append(launch, appTools(app));
-      row.append(cardHead, appInfo, cardFooter);
+      row.append(cardHead, appInfo, routes, cardFooter);
       ui.apps.append(row);
     }
     if (activeId) {
@@ -372,6 +407,7 @@
   }
 
   function webAppDataNote(app) {
+    if (app.proxy_node) return '使用此卡片的独立资料，首次需登录。原资料保留，改回跟随主节点后恢复原设置。';
     if (isLinux()) {
       const original = app.use_original_data === true;
       const profile = original
@@ -420,7 +456,11 @@
     shortcut.dataset.appControl = `${app.id}:shortcut`;
     shortcut.addEventListener('click', () => createShortcut(app));
     tools.append(shortcut);
-    if (isBrowserAdapter(app.adapter) && (!app.web_app || isWindows() || isLinux())) {
+    if (app.proxy_node && isChromiumAdapter(app.adapter)) {
+      const mode = textElement('span', 'app-private', '独立资料');
+      mode.title = '此节点使用独立资料。跟随主节点时恢复原来的资料选择。';
+      tools.append(mode);
+    } else if (isBrowserAdapter(app.adapter) && (!app.web_app || isWindows() || isLinux())) {
       const profileLabel = textElement('label', 'app-profile-option');
       const label = '使用原应用数据';
       const blockedHint = profileSwitchHint(app);
@@ -498,7 +538,7 @@
   }
 
   function compatibilityHint(adapter) {
-    if (isWindows()) return '按应用设置接管范围，可展开选择安装目录或子进程。';
+    if (isWindows()) return '每个程序都可指定节点和接管范围。';
     if (adapter === 'chromium' || adapter === 'chrome' || adapter === 'edge' || adapter === 'brave') return '使用独立配置；已有窗口不会自动接管。';
     if (adapter === 'firefox') return '使用独立 Firefox 配置；已有窗口不会接管。';
     if (adapter === 'environment' || adapter === 'env') return '应用若不遵循代理设置，其联网请求会被阻断。';
@@ -911,7 +951,7 @@
     ui.statusDot.className = `status-indicator ${state.running ? 'is-running' : ''}`;
     ui.statusTitle.textContent = state.running ? '核心正在运行' : (state.imported ? '配置已就绪' : '等待导入配置');
     const scope = isGlobal() ? '全局系统代理' : '选中应用';
-    ui.statusDetail.textContent = state.imported ? scope + '  ·  通过当前节点转发，保留拒绝规则' : '从「配置」导入 YAML 或通过「同步」拉取配置';
+    ui.statusDetail.textContent = state.imported ? scope + '  ·  ' + ((state.apps || []).some(a => a.proxy_node && a.enabled) ? '按应用分配节点' : '跟随主节点') : '从「配置」导入 YAML 或通过「同步」拉取配置';
     if (ui.activeNodePill) {
       ui.activeNodePill.hidden = !state.selected_node;
       ui.activeNodePill.textContent = state.selected_node ? `当前节点：${state.selected_node}` : '';
@@ -952,9 +992,9 @@
       : '';
     const protection = state.protection || {};
     const supported = !!protection.supported;
-    if (ui.captureMode) ui.captureMode.value = state.capture_mode || 'applications';
+    selectSegment(ui.captureMode, state.capture_mode || 'applications');
     if (ui.captureModeDetail) ui.captureModeDetail.textContent = isGlobal()
-      ? '全局只接管遵循系统代理的应用。停止后自动恢复原系统代理。'
+      ? '全局接管遵循系统代理的应用，已指定节点的卡片除外。停止后自动恢复。'
       : (isWindows() ? '按所选程序及辅助路径接管。同一路径的其他窗口也可能受影响。'
                       : '从面板启动的应用进入独立隔离，其他应用继续使用原网络。');
     ui.stop.textContent = needsRecovery(state) ? '重试恢复网络与清理'
@@ -983,16 +1023,14 @@
     ui.autostartRow.classList.toggle('is-stale', autostart === 'stale');
     ui.autostart.checked = autostart === 'on';
     ui.autostartDetail.textContent = autostart === 'stale' ? AUTOSTART_STALE_TEXT : AUTOSTART_TEXT;
-    ui.appGuardRow.hidden = !isWindows() || isGlobal();
-    ui.appGuard.checked = state.windows_app_guard === true;
-    ui.localIpcRow.hidden = !isWindows() || isGlobal();
-    ui.localIpcSummary.textContent = localIpcSummary(state);
-    ui.localIpcRow.classList.toggle('is-stale', !!protection.status?.local_ipc?.error || protection.status?.local_ipc?.state === 'failed');
-    ui.advancedNetwork.hidden = !isWindows() || isGlobal();
-    ui.advancedNetworkSummary.textContent = networkSummary(state);
-    if (isWindows() && !isGlobal() && state.windows_network) renderNetwork(state);
-    const systemOption = ui.captureMode?.querySelector?.('option[value="global"]');
-    if (systemOption) systemOption.textContent = isWindows() ? '全局系统代理（WinINet）' : '全局（系统代理）';
+    if (ui.ipv6Row) {
+      ui.ipv6Row.hidden = !isWindows();
+      const ipv6 = state.windows_network?.ipv6 || 'auto';
+      selectSegment(ui.ipv6, ipv6);
+      const detected = state.ipv6_available == null ? '启动后检测' : (state.ipv6_available ? '双栈' : '仅 IPv4');
+      ui.ipv6Probe.textContent = ipv6 === 'auto' ? '按节点检测，主节点' + (state.ipv6_available == null ? detected : '当前使用' + detected)
+        : (ipv6 === 'dual' ? '允许所选程序使用 IPv4 和 IPv6。' : '所选程序仅使用 IPv4。');
+    }
     ui.coreSettings.hidden = isWindows();
     ui.relatedField.hidden = !isWindows();
     const ordinaryOption = ui.appAdapter.querySelector('option[value="environment"]');
@@ -1000,17 +1038,17 @@
     if (isGlobal()) {
       $('connection-intro').textContent = '启动后把系统代理指向本机核心，遵循系统代理的程序都会经过规则。';
       $('protection-note').textContent = '不读取系统代理的程序仍会直连。切换模式前请先停止。';
-      $('apps-intro').textContent = '全局模式下，从面板启动的应用额外继承代理环境变量；其余程序按系统代理设置联网。';
+      $('apps-intro').textContent = '系统代理跟随主节点。单独指定的应用从这里或快捷方式启动，使用自己的节点。';
       $('compatibility-note').textContent = '全局模式不安装 TUN、不改防火墙和 DNS；恢复系统代理失败时请按提示重试，指向不可用端口期间可能暂时无法联网。';
     } else if (isWindows()) {
       $('connection-intro').textContent = '启动核心后，应用条目的程序路径交给 ProxiFyre 转发。';
       $('protection-note').textContent = '兼容模式下，同一路径的所有实例都会受规则影响。已有连接需重启应用；关闭单个实例不会取消路径规则，关闭对应开关或停止核心才会取消。';
-      $('apps-intro').textContent = '开启应用开关即加入接管清单。可展开条目设置范围；实际出口请查看高级网络设置中的实时联网诊断。';
+      $('apps-intro').textContent = '默认跟随主节点。点击节点单独指定，同一浏览器的 Web 应用可分别选择。';
       $('compatibility-note').textContent = 'DNS 默认直连。IPv6 分片或引擎停止时可能直连。规则状态只代表配置已应用，不能确认每条连接的出口。';
     } else {
       $('connection-intro').textContent = '应用从面板启动并进入独立隔离后使用代理。';
       $('protection-note').textContent = '仅面板或快捷方式启动的隔离实例受保护；其他已有实例保持原网络。';
-      $('apps-intro').textContent = '已添加的应用显示待启动；启动后进入独立网络隔离。';
+      $('apps-intro').textContent = '每个应用和它的子进程共用一个隔离网络。点击节点可单独指定出口。';
       $('compatibility-note').textContent = 'Linux 按应用模式继续使用独立命名空间；不支持的流量阻断。';
     }
     ui.availablePaths.replaceChildren();
@@ -1259,8 +1297,8 @@
   ui.testNodes.addEventListener('click', testAllNodes);
   ui.speedtestNodes?.addEventListener('click', speedtestAllNodes);
   ui.start.addEventListener('click', () => mutate('/api/start'));
-  ui.captureMode?.addEventListener('change', async () => {
-    const result = await mutate('/api/mode', { body: { capture_mode: ui.captureMode.value } });
+  ui.captureMode?.addEventListener('change', async event => {
+    const result = await mutate('/api/mode', { body: { capture_mode: event.target.value } });
     if (!result && state) render(state);
     else if (result?.capture_mode === 'global' && ui.discoveryDrawer) ui.discoveryDrawer.open = false;
   });
@@ -1278,134 +1316,9 @@
     if (!result && state) render(state);  // put the switch back when the change failed
   });
 
-  const routePanel = $('route-diagnostics');
-  let inspecting = false, observedPolicy = '';
-  function routeIdentity(current) {
-    const service = current?.protection?.status;
-    return JSON.stringify([current?.running, current?.capture_mode, current?.selected_node,
-      service?.generation, service?.running, current?.windows_network,
-      current?.apps?.filter(app => app.enabled).map(app => [app.id, app.path, app.effective_scope])]);
-  }
-  function diagnosticControls(sample) {
-    const ready = !inspecting && !busy && !!state?.running && isWindows() && !isGlobal()
-      && !!state?.apps?.some(app => app.enabled);
-    $('inspect-routes').disabled = !ready;
-    $('start-sample').disabled = !ready;
-    $('start-sample').hidden = !!sample?.active;
-    $('cancel-sample').hidden = !sample?.active;
-    $('cancel-sample').disabled = !ready;
-  }
-  function renderDiagnostics(value) {
-    const sample = value.sample;
-    ui.advancedNetworkSummary.textContent = networkSummary(state, sample);
-    const phase = sample.state === 'restore_failed' ? '采样恢复未确认' : sample.active ? '深度采样中，剩余 ' + sample.remaining + ' 秒'
-      : ({ completed: '采样完成', cancelled: '已取消采样',
-           failed: '采样失败' }[sample.state] || '常规检查');
-    const session = { off: '未请求', running: '已启动', missing: '未启动', unknown: '无法确认' };
-    const stats = ['已走代理 ' + value.counts.proxied, '存在直连外联 ' + value.counts.direct,
-      '被阻断 ' + value.counts.blocked, '无法确认 ' + value.counts.unknown];
-    $('diagnostic-summary').textContent = [phase, sample.log_level, value.running ? '引擎运行中' : '引擎未运行',
-      'ETW ' + session[value.etw.state], value.controller_available ? '已读取 Mihomo' : 'Mihomo 未确认',
-      ...stats, new Date(value.captured_at * 1000).toLocaleTimeString()].join(' · ');
-    $('diagnostic-warnings').replaceChildren(...value.warnings.map(line => textElement('li', '', line)));
-    const rows = value.rows.map(item => {
-      const line = textElement('div', 'route-observation');
-      const target = item.remote ? ' → ' + item.remote + ' / ' + item.remote_port : '';
-      const title = item.pid ? item.process + ' · PID ' + item.pid + (item.depth ? ' · 子进程' : '') : '引擎报告';
-      line.append(textElement('strong', 'route-' + item.state, item.label),
-        textElement('span', '', title + ' · ' + item.protocol + (item.port ? ' / ' + item.port : '') + target),
-        textElement('small', '', item.reason));
-      return line;
-    });
-    if (!rows.length) rows.push(textElement('p', '', '无法确认 · 本次未找到可归属的活跃连接，请在应用内发起一次联网操作。'));
-    $('diagnostic-rows').replaceChildren(...rows);
-    $('diagnostic-decisions').hidden = !value.decisions.length;
-    $('diagnostic-events').replaceChildren(...value.decisions.map(item => textElement('li', '',
-      item.network.toUpperCase() + ' / ' + item.local_port + ' → ' + (item.dns ? 'DNS' : item.remote + ' / ' + item.remote_port))));
-  }
-  async function inspectRoutes(action = 'inspect') {
-    if (busy || inspecting || stopped || !state?.token || !isWindows() || isGlobal()) return;
-    if (!state.running || !state.apps.some(app => app.enabled)) return;
-    const body = { action };
-    if (action === 'start') {
-      if (!window.confirm('开启 20 秒深度采样？开始与结束会短暂重启 ProxiFyre 服务，可能影响现有连接及已退出父进程的在跑子进程继承链。临时抓包可能包含全机报文内容。结束或取消后清除本次临时文件并自动恢复 Info。')) return;
-      body.confirmed = true;
-    }
-    const requestPolicy = routeIdentity(state);
-    let sample = state.protection?.status?.sample;
-    inspecting = true;
-    diagnosticControls(sample);
-    try {
-      const response = await fetch('/api/windows/diagnostics', { method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-RuleProxy-Token': state.token },
-        body: JSON.stringify(body) });
-      const value = await response.json();
-      if (requestPolicy !== routeIdentity(state)) return;
-      if (!response.ok) throw new Error(value.error || '无法确认联网状态。');
-      sample = value.sample;
-      renderDiagnostics(value);
-    } catch (error) {
-      if (requestPolicy === routeIdentity(state)) clearDiagnostics(error.message);
-    } finally {
-      inspecting = false;
-      diagnosticControls(requestPolicy === routeIdentity(state) ? sample : state?.protection?.status?.sample);
-    }
-  }
-  function clearDiagnostics(message) {
-    $('diagnostic-summary').textContent = message;
-    $('diagnostic-rows').replaceChildren();
-    $('diagnostic-warnings').replaceChildren();
-    $('diagnostic-events').replaceChildren();
-    $('diagnostic-decisions').hidden = true;
-  }
-  routePanel?.addEventListener('toggle', () => { if (routePanel.open) inspectRoutes(); });
-  $('inspect-routes')?.addEventListener('click', () => inspectRoutes());
-  $('start-sample')?.addEventListener('click', () => inspectRoutes('start'));
-  $('cancel-sample')?.addEventListener('click', () => inspectRoutes('cancel'));
-
-  let savedNetwork = '';
-  function renderNetwork(next) {
-    if (routePanel) {
-      diagnosticControls(next.protection?.status?.sample);
-      const policy = routeIdentity(next);
-      if (!next.running || !next.apps?.some(app => app.enabled)) clearDiagnostics('请先启动核心，并启用至少一个应用。');
-      else if (observedPolicy && policy !== observedPolicy) clearDiagnostics('应用、节点或策略已变化，请重新检查连接。');
-      observedPolicy = policy;
-    }
-    const network = next.windows_network;
-    const signature = JSON.stringify(network);
-    if (signature !== savedNetwork) {
-      savedNetwork = signature;
-      ui.dnsProxy.checked = network.dns.mode === 'Proxy';
-      ui.dnsServer.value = network.dns.serverOverride || '';
-      ui.dnsServer.disabled = !ui.dnsProxy.checked;
-      ui.ipv6.value = network.ipv6;
-      ui.excludes.value = network.excludes.join('\n');
-    }
-    const result = next.ipv6_available == null ? '待启动检测' : (next.ipv6_available ? '允许双栈' : '仅 IPv4');
-    $('ipv6-probe').textContent = '自动模式检查本机路由，并通过当前节点访问 Cloudflare IPv6 测试地址。无法确认时仅用 IPv4。'
-      + (network.ipv6 === 'auto' ? ' 当前：' + result + '。' : '') + 'IPv6 分片可能直连。';
-  }
-
-  ui.dnsProxy?.addEventListener('change', () => { ui.dnsServer.disabled = !ui.dnsProxy.checked; });
-  ui.networkSave?.addEventListener('click', async () => {
-    const dns = { mode: ui.dnsProxy.checked ? 'Proxy' : 'Direct' };
-    if (ui.dnsProxy.checked && ui.dnsServer.value.trim()) dns.serverOverride = ui.dnsServer.value.trim();
-    const excludes = ui.excludes.value.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-    const body = { dns, excludes, ipv6: ui.ipv6.value };
-    ui.networkFeedback.textContent = '正在核对设置…';
-    savedNetwork = '';
-    const result = await mutate('/api/windows/network', { body });
-    ui.networkFeedback.textContent = result ? '已保存。策略变化后请重新建立连接。' : '未保存，请查看错误提示。';
-    if (!result && state) renderNetwork(state);
-  });
-
-  ui.appGuard.addEventListener('change', async () => {
-    const enabled = ui.appGuard.checked;
-    const result = await mutate('/api/app-guard', { body: { enabled } }, {
-      notice: enabled ? '基础出站守卫已配置；本机通信将自动核验，以组件实际状态为准。' : '出站守卫已关闭。',
-    });
-    if (!result && state) render(state);  // put the switch back when the change failed
+  ui.ipv6?.addEventListener('change', async event => {
+    const result = await mutate('/api/windows/network', { body: { ipv6: event.target.value } });
+    if (!result && state) render(state);
   });
 
   ui.quit.addEventListener('click', async () => {
@@ -1561,6 +1474,5 @@
     if (document.hidden && ++hiddenTicks < 6) return;
     hiddenTicks = 0;
     readState({ quiet: true });
-    if (routePanel?.open && ui.advancedNetwork.open && !document.hidden) inspectRoutes();
   }, 5000);
 })();

@@ -234,45 +234,6 @@ class SleepWakeAndThrottleTests(unittest.TestCase):
                     self.assertEqual(once.call_count, 1)
         self.assertEqual(sleeps, [])
 
-    def test_broker_check_lease_throttles_ipc_refresh_and_status_reuses_recent_refresh(self):
-        fixture = broker_fixtures.BrokerTests("setUp")
-        fixture.setUp()
-        self.addCleanup(fixture.temp.cleanup)
-        main = r"c:\apps\main.exe"
-        fixture.handle(paths=[main])
-        guard = Mock()
-        guard.status.return_value = {"supported": True, "active": True}
-        guard.purge.return_value = {"active": False}
-        fixture.broker.app_guard_gate, fixture.broker.app_guard_intent = guard, True
-        tracker = Mock(records=(), waiting_restart_count=0)
-        fixture.broker.local_ipc_factory = Mock(return_value=tracker)
-        fixture.broker._verify_ipc_base = Mock()
-
-        clock = StepClock(100.0)
-        with patch.object(service, "time", clock):
-            clock.time_ns = time.time_ns
-            fixture.handle("local_ipc", groups=[[main]])
-            self.assertEqual(tracker.refresh.call_count, 1)
-            # Skipping IPC refresh on non-refresh ticks does not touch tracker.
-            fixture.broker.check_lease(refresh_ipc=False)
-            self.assertEqual(tracker.refresh.call_count, 1)
-            # Read-only status within 2s reuses the recent refresh.
-            clock.now += 0.5
-            fixture.handle("status")
-            self.assertEqual(tracker.refresh.call_count, 1)
-            # After 2.0s, status refreshes again.
-            clock.now += 2.0
-            fixture.handle("status")
-            self.assertEqual(tracker.refresh.call_count, 2)
-            # Direct check_lease() defaults to refresh_ipc=True.
-            fixture.broker.check_lease()
-            self.assertEqual(tracker.refresh.call_count, 3)
-            # Even with refresh_ipc=False, process death closes IPC immediately.
-            fixture.broker.core.live = False
-            fixture.broker.check_lease(refresh_ipc=False)
-            tracker.close.assert_called_once()
-
-
 class WatcherResilienceTests(unittest.TestCase):
     def _make_manager(self, ticks: int, clock: StepClock):
         class TickLimiter:
@@ -361,7 +322,7 @@ class WatcherResilienceTests(unittest.TestCase):
             mgr._watch()
         mgr.stop.assert_not_called()
 
-        # 3 consecutive timeouts -> fail closed with retain_app_guard=True.
+        # 3 consecutive timeouts -> close the panel-owned instance.
         clock2 = StepClock(200.0)
         mgr2 = self._make_manager(3, clock2)
         mgr2._windows_backend.snapshot.side_effect = [
@@ -371,7 +332,7 @@ class WatcherResilienceTests(unittest.TestCase):
         ]
         with patch.object(sys, "platform", "win32"), patch.object(manager_module, "time", clock2):
             mgr2._watch()
-        mgr2.stop.assert_called_once_with(retain_app_guard=True)
+        mgr2.stop.assert_called_once_with()
         self.assertIn("连续超时", mgr2.error)
 
     def test_watch_reaps_dead_aux_and_promotes_live_aux_when_primary_exits(self):

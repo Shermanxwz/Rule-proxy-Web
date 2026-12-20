@@ -6,7 +6,6 @@ import unittest
 from unittest.mock import patch
 
 from ruleproxy import launcher, windows_gemini as gemini
-from ruleproxy import windows_app_guard as guard
 
 
 class GeminiContractTests(unittest.TestCase):
@@ -61,46 +60,3 @@ class GeminiContractTests(unittest.TestCase):
                     launcher.prepare_app(app, 10809, root / 'profiles', transparent=True, native_proxy=True)
                 self.assertNotIn('secret.invalid', str(result.exception))
 
-    def test_all_installed_gemini_images_covered(self):
-        with tempfile.TemporaryDirectory() as temp:
-            app = self._fixture(Path(temp))
-            with patch.dict(os.environ, LOCALAPPDATA=temp):
-                paths = gemini.routing_paths(app['path'])
-                self.assertEqual(len(paths), 5)
-                self.assertEqual(len(set(paths)), 5)
-
-
-class GuardContractTests(unittest.TestCase):
-    def setUp(self):
-        self.rules = guard._plan([b'main-id', b'helper-id'], 10809)
-
-    def test_both_families_and_app_identities_covered(self):
-        self.assertEqual(len(self.rules), 8)
-        self.assertEqual(guard.AppGuard._consistent(guard.AppGuard._expected(self.rules)), (2, 10809))
-
-    def test_current_contract_excludes_other_local_ports(self):
-        # This intentionally documents an UNRESOLVED IPC compatibility gap.
-        # It is not a native filtering test or a claim that IPC has been repaired.
-        for rule in self.rules:
-            if rule.name.startswith('permit-'):
-                self.assertIn(('flags', 6, 3, 1), rule.conditions)
-                self.assertIn(('remote_port', 0, 2, 10809), rule.conditions)
-                self.assertNotIn(('remote_port', 0, 2, 54321), rule.conditions)
-            else:
-                self.assertEqual(len(rule.conditions), 1)
-                self.assertEqual(rule.conditions[0][0], 'app')
-
-    def test_missing_family_rule_is_not_accepted(self):
-        filters = guard.AppGuard._expected(self.rules)
-        del filters[(6, 'block-1')]
-        with self.assertRaises(guard.ProxyError):
-            guard.AppGuard._consistent(filters)
-
-    def test_invalid_port_is_rejected(self):
-        for port in (True, 0, 1024, 65536, '10809'):
-            with self.subTest(port=port), self.assertRaises(ValueError):
-                guard._plan([b'app'], port)
-
-
-if __name__ == '__main__':
-    unittest.main()

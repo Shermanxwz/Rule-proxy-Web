@@ -282,6 +282,8 @@ class _Engine:
             'FwpmProviderAdd0': ([_P, C.POINTER(_Provider), _P], _U32),
             'FwpmSubLayerAdd0': ([_P, C.POINTER(_Sublayer), _P], _U32),
             'FwpmFilterAdd0': ([_P, C.POINTER(_Filter), _P, C.POINTER(_U64)], _U32),
+            'FwpmProviderDeleteByKey0': ([_P, C.POINTER(_GUID)], _U32),
+            'FwpmSubLayerDeleteByKey0': ([_P, C.POINTER(_GUID)], _U32),
             'FwpmFilterDeleteByKey0': ([_P, C.POINTER(_GUID)], _U32),
             'FwpmGetAppIdFromFileName0': ([C.c_wchar_p, C.POINTER(C.POINTER(_Blob))], _U32),
         }

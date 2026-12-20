@@ -116,6 +116,27 @@ def exercise():
         assert gateways["B"].captured[-2:] == ["switched.invalid:443", "still-pinned.invalid:443"]
         assert gateways["A"].captured == ["recovered.invalid:443"]
         print("PASS transparent TLS hostname recovery, independent exits, REJECT and missing pins")
+        # Global mode. Simulate a program choosing the system proxy despite
+        # the environment. On Windows the caller is this Python executable.
+        image = str(Path(sys.executable).resolve()) if sys.platform == "win32" else r"C:\Apps (x86)\Sample, Inc\app.exe"
+        updated = compile_config(yaml.safe_dump(data), secret=secret, controller_port=api, mixed_port=mixed,
+                                 capture_mode="global", allow_udp=True, node_ports={"B": pinned},
+                                 system_routes={image: "B"}).config
+        for proxy in updated["proxies"]:
+            proxy["server"] = "127.0.0.1"
+        req = urllib.request.Request(f"http://127.0.0.1:{api}/configs", method="PUT",
+            data=json.dumps({"payload": yaml.safe_dump(updated)}).encode(),
+            headers={"Authorization":"Bearer "+secret,"Content-Type":"application/json"})
+        with urllib.request.urlopen(req, timeout=12) as response:
+            assert response.status == 204
+        check_listeners({"B": pinned}, core)
+        assert call(APP_GROUP)["now"] == "A"
+        connect(pinned, "global-pin.invalid")
+        connect(mixed, "system-client.invalid")
+        via = "B" if sys.platform == "win32" else "A"
+        assert "global-pin.invalid:443" in gateways["B"].captured
+        assert gateways[via].captured[-1] == "system-client.invalid:443", {k:g.captured for k,g in gateways.items()}
+        print("PASS global mode, controller reload and selected system client", via)
         print("PASS unified delay",ms,"ms",origin.head_count,"HEADs, 407 without auth, A stable, B measured",result)
 
 

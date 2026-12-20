@@ -2,14 +2,13 @@
 from __future__ import annotations
 
 import hashlib
-import ipaddress
 import json
 import ntpath
 from pathlib import PureWindowsPath
 import re
 
-SCHEMA_VERSION = 2
-V2_OPS = frozenset({"apply", "route_diagnostics", "sample_start", "sample_cancel"})
+SCHEMA_VERSION = 3
+POLICY_OPS = frozenset({"apply", "route_diagnostics"})
 SERVICE_NAME = "RuleProxyControl"
 ENGINE_SERVICE_NAME = "ProxiFyreService"
 # A UTF-8 YAML source has its own 2 MiB bound. JSON escaping can at most
@@ -17,9 +16,6 @@ ENGINE_SERVICE_NAME = "ProxiFyreService"
 MAX_GLOBAL_SOURCE = 2 * 1024 * 1024
 MAX_MESSAGE = 2 * MAX_GLOBAL_SOURCE + 64 * 1024
 MAX_PATHS = 128
-MAX_IPC_GROUPS = 128
-MAX_IPC_MEMBERSHIPS = 512
-MAX_IPC_CLIENT_RULES = 256
 SID_RE = re.compile(r"S-1-5-21-(?:\d+-){3}\d+\Z")
 HASH_RE = re.compile(r"[0-9a-f]{64}\Z")
 SENSITIVE_NAMES = frozenset({"svchost.exe", "services.exe", "lsass.exe", "winlogon.exe",
@@ -28,15 +24,9 @@ LIMITATIONS = [
     "规则按程序路径匹配，同一路径的其他实例也可能被接管；已有连接需要重启应用后重新建立。",
     "仅主程序按完整 EXE 路径匹配。安装目录规则会覆盖目录内新增的程序。排除项会中断子进程继承。",
     "子进程依赖 ETW，服务重启后已退出的父进程无法补录，必要时请重启应用。",
-    "DNS 默认为直连（UDP 和 TCP 53）；开启 DNS 代理会影响全机，包括未选应用。",
+    "系统 DNS 保持直连。常见 Web 连接可从请求中恢复目标域名。",
     "仅 IPv4 会阻断匹配应用的普通 IPv6 流量，但上游可能直放 IPv6 分片。",
     "代理引擎停止或故障后可能恢复直连；Windows 模式不提供严格隔离。",
-]
-APP_GUARD_LIMITATIONS = [
-    "出站守卫已启用：所选程序仅可连接本机代理端口，直连、局域网、其他本机端口、直连 DNS 与 IPv6 出站均被 WFP 持久规则阻断。",
-    "系统服务代办的 DNS 解析不是应用自身连接，仍可能从网卡外发；应用自身的直连 DNS 已被阻断。",
-    "规则按程序路径身份匹配；异名子进程需要显式添加其程序路径才会纳入守卫。",
-    "启用前已建立的连接需要重启应用后才受守卫约束；守卫尚未通过 Windows 原生不泄漏验收，不提供 Linux 等效隔离。",
 ]
 GLOBAL_LIMITATIONS = [
     "全局模式会接管整台设备；应用仍以面板当前账户权限运行。",
@@ -153,79 +143,34 @@ def recommended_scope(path: str, adapter: str = "") -> str:
     return "exact"
 
 
-def normalize_excludes(values) -> list[str]:
-    if not isinstance(values, list) or len(values) > MAX_PATHS:
-        raise ProxyError("invalid_policy", "直连排除最多支持 128 项。")
-    result = {}
-    for value in values:
-        if not isinstance(value, str) or not value.strip() or value != value.strip():
-            raise ProxyError("invalid_policy", "直连排除请填写 EXE 名称或完整路径。")
-        if any(c in value for c in "\\/:"):
-            entry = _absolute(value)
-        else:
-            entry = value if value.lower().endswith(".exe") else value + ".exe"
-            if (not _EXE.fullmatch(entry) or _DEVICE.fullmatch(entry)
-                    or re.search(r"[\ud800-\udfff]", entry) or entry.startswith(".")):
-                raise ProxyError("invalid_policy", "直连排除只接受完整 EXE 名称或绝对路径，不能使用通配符。")
-        if ntpath.basename(entry).lower() in SHELL_NAMES:
-            raise ProxyError("invalid_policy", "不能排除系统进程或常见 shell，这会截断子进程继承链。")
-        result[ntpath.normcase(entry)] = entry
-    return [result[key] for key in sorted(result)]
-
-
-def _dns_server(value: str) -> str:
-    try:
-        if not isinstance(value, str) or not 1 <= len(value) <= 80 or "%" in value:
-            raise ValueError
-        port = None
-        match = re.fullmatch(r"\[([:a-fA-F0-9.]+)\]:([0-9]{1,5})", value)
-        if match:
-            address = ipaddress.IPv6Address(match[1])
-            port = int(match[2])
-        elif value.count(":") == 1:
-            host, number = value.split(":")
-            if not re.fullmatch(r"[0-9]{1,5}", number):
-                raise ValueError
-            address, port = ipaddress.IPv4Address(host), int(number)
-        else:
-            address = ipaddress.ip_address(value)
-        if (address.is_multicast or address.is_unspecified or address.is_loopback or address.is_link_local
-                or getattr(address, "ipv4_mapped", None) is not None
-                or address == ipaddress.IPv4Address("255.255.255.255")):
-            raise ValueError
-        if port is None:
-            return str(address)
-        if not 1 <= port <= 65535:
-            raise ValueError
-        return f"[{address}]:{port}" if address.version == 6 else f"{address}:{port}"
-    except ValueError as exc:
-        raise ProxyError("invalid_policy", "DNS 服务器须为可路由的 IP 地址，可附端口，IPv6 带端口时请加方括号。") from exc
-
-
 def normalize_network(value) -> dict:
-    if not isinstance(value, dict) or set(value) - {"dns", "ipv6", "excludes"}:
-        raise ProxyError("invalid_policy", "高级网络设置字段无效。")
+    if (not isinstance(value, dict) or set(value) - {"ipv6", "dns", "excludes"}
+            or value.get("dns", {"mode": "Direct"}) != {"mode": "Direct"} or value.get("excludes", []) != []):
+        raise ProxyError("invalid_policy", "仅支持配置 IPv6 策略。")
     mode = value.get("ipv6", "auto")
     if mode not in ("auto", "dual", "ipv4"):
         raise ProxyError("invalid_policy", "IPv6 策略必须是自动、允许双栈或仅 IPv4。")
-    dns = value.get("dns", {"mode": "Direct"})
-    if (not isinstance(dns, dict) or set(dns) - {"mode", "serverOverride"}
-            or dns.get("mode") not in ("Direct", "Proxy")
-            or ("serverOverride" in dns and dns["mode"] != "Proxy")):
-        raise ProxyError("invalid_policy", "仅开启全机 DNS 代理时可指定 DNS 服务器。")
-    result = {"mode": dns["mode"]}
-    if "serverOverride" in dns:
-        server = _dns_server(dns["serverOverride"])
-        if mode == "ipv4" and server.count(":") > 1:
-            raise ProxyError("invalid_policy", "仅 IPv4 时不能使用 IPv6 DNS 服务器。")
-        result["serverOverride"] = server
-    return {"dns": result, "ipv6": mode, "excludes": normalize_excludes(value.get("excludes", []))}
+    return {"dns": {"mode": "Direct"}, "ipv6": mode, "excludes": []}
+
+
+def _path_ports(selected, routing):
+    ports = routing.get("path_ports", {})
+    if not isinstance(ports, dict) or len(ports) > MAX_PATHS:
+        raise ProxyError("invalid_policy", "应用节点入口映射无效。")
+    allowed = {ntpath.normcase(path) for path in selected}
+    result = {}
+    for raw, port in ports.items():
+        key = ntpath.normcase(_absolute(raw))
+        if key not in allowed or key in result or type(port) is not int or not 1025 <= port <= 65535:
+            raise ProxyError("invalid_policy", "节点入口必须对应已选择的唯一程序路径和本地端口。")
+        result[key] = port
+    return result
 
 
 def route_options(selected: list[str], routing, **directories) -> tuple[dict, dict, bool]:
     if routing is None:
         routing = {}
-    if not isinstance(routing, dict) or set(routing) - {"network", "scopes", "ipv6_available"}:
+    if not isinstance(routing, dict) or set(routing) - {"network", "scopes", "ipv6_available", "path_ports", "dual_ports"}:
         raise ProxyError("invalid_policy", "Windows 应用策略字段无效。")
     network = normalize_network(routing.get("network", {}))
     available = routing.get("ipv6_available", False)
@@ -240,8 +185,6 @@ def route_options(selected: list[str], routing, **directories) -> tuple[dict, di
             raise ProxyError("invalid_policy", "请为所选主程序指定唯一的有效接管范围。")
         result[key] = scope
     dual = network["ipv6"] == "dual" or (network["ipv6"] == "auto" and available)
-    if not dual and network["dns"].get("serverOverride", "").count(":") > 1:
-        raise ProxyError("invalid_policy", "当前 IPv6 不可用，请更换 DNS 地址或手动允许双栈。")
     return result, network, dual
 
 
@@ -287,7 +230,20 @@ def build_policy(paths, proxy_port, *, routing=None, **directories) -> dict:
     # with a fixed final segment excludes only that exact executable name.
     excluded = _distinct([*DEFAULT_EXCLUDES, *network["excludes"]])
     excludes = [exact_image_pattern(item) if ntpath.dirname(item) else "**\\" + item for item in excluded]
-    groups = {"children": [], "exact": [], "directory": []}
+    ports = _path_ports(selected, routing or {})
+    dual_ports = (routing or {}).get("dual_ports", [])
+    if (not isinstance(dual_ports, list) or len(dual_ports) > MAX_PATHS
+            or any(type(p) is not int or p not in ports.values() for p in dual_ports)):
+        raise ProxyError("invalid_policy", "独立节点的 IPv6 能力无效。")
+    groups = {}
+    claimed = {}
+
+    def add(name, entry, port):
+        key = ntpath.normcase(entry)
+        if claimed.setdefault(key, port) != port:
+            raise ProxyError("invalid_policy", "相同路径不能选择不同节点，请缩小接管范围。")
+        groups.setdefault((name, port), []).append(entry)
+
     for path in selected:
         key = ntpath.normcase(path)
         if any(ntpath.normcase(item) == ntpath.basename(key) or
@@ -296,24 +252,31 @@ def build_policy(paths, proxy_port, *, routing=None, **directories) -> dict:
         smart = key not in scopes
         scope = scopes.get(key, recommended_scope(path))
         entry, pattern = routing_patterns(path, scope, smart=smart, **directories)
+        port = ports.get(key, proxy_port)
         if scope != "directory":
-            groups[scope].append(exact_image_pattern(entry) if entry == path else entry)
+            add(scope, exact_image_pattern(entry) if entry == path else entry, port)
         if smart and scope == "children" and entry == path:
-            groups["children"].append(ntpath.join(ntpath.dirname(path), "app-*", ntpath.basename(path)))
+            add("children", ntpath.join(ntpath.dirname(path), "app-*", ntpath.basename(path)), port)
         if pattern:
-            groups["directory"].append(pattern)
+            add("directory", pattern, port)
+    # First match wins. Specific images precede directory coverage.
+    ranks = {"children": 0, "exact": 1, "directory": 2}
     rules = []
-    for name, entries in groups.items():
-        if not entries:
-            continue
-        rules.append({"id": "ruleproxy-" + name, "appNames": _distinct(entries),
+    for name, port in sorted(groups, key=lambda item: (ranks[item[0]], item[1])):
+        entries = groups[name, port]
+        if name == "directory" and any(
+                other != port and a.startswith(b[:-2])
+                for (kind, other), others in groups.items() if kind == "directory"
+                for a in map(ntpath.normcase, entries) for b in map(ntpath.normcase, others)):
+            raise ProxyError("invalid_policy", "安装目录接管范围重叠，请改为仅主程序或子进程。")
+        use_v6 = dual if port == proxy_port or network["ipv6"] != "auto" else port in dual_ports
+        suffix = "" if port == proxy_port else "-" + str(port)
+        rules.append({"id": "ruleproxy-" + name + suffix, "appNames": _distinct(entries),
                       "includeChildren": name == "children",
-                      "socks5ProxyEndpoint": "127.0.0.1:" + str(proxy_port),
+                      "socks5ProxyEndpoint": "127.0.0.1:" + str(port),
                       "socks5Transport": "TCP", "supportedProtocols": ["TCP", "UDP"],
-                      "supportedAddressFamilies": ["IPv4", "IPv6"] if dual else ["IPv4"]})
-    dns = dict(network["dns"])
-    if dns["mode"] == "Proxy":
-        dns["proxyId"] = rules[0]["id"]
+                      "supportedAddressFamilies": ["IPv4", "IPv6"] if use_v6 else ["IPv4"]})
+    dns = {"mode": "Direct"}
     return {"logLevel": "Info", "bypassLan": False, "excludes": excludes, "dns": dns, "proxies": rules}
 
 
@@ -330,25 +293,6 @@ def policy_identity(compiled: dict) -> str:
             return [canonical(item) for item in value]
         return value
     return json.dumps(canonical(compiled), sort_keys=True, ensure_ascii=True, separators=(",", ":"))
-
-
-def normalize_ipc_groups(groups, **directories) -> list[list[str]]:
-    """Application membership only; never accept caller-selected ports or PIDs."""
-    if type(groups) is not list or len(groups) > MAX_IPC_GROUPS:
-        raise ProxyError('invalid_request', 'Local IPC requires at most 128 application groups')
-    result, seen, paths, memberships = [], set(), set(), 0
-    for group in groups:
-        normalized = normalize_paths(group, **directories)
-        key = tuple(sorted(ntpath.normcase(path) for path in normalized))
-        if key in seen:
-            continue
-        seen.add(key)
-        memberships += len(key)
-        paths.update(key)
-        if len(paths) > MAX_PATHS or memberships > MAX_IPC_MEMBERSHIPS:
-            raise ProxyError('invalid_request', 'Local IPC application membership limit exceeded')
-        result.append(list(key))
-    return sorted(result)
 
 
 def validate_global_request(request: dict) -> None:
@@ -397,28 +341,18 @@ def decode_request(raw: bytes) -> dict:
     if not isinstance(operation, str):
         raise ProxyError("invalid_request", "请求操作无效。")
     extra = {"apply": {"paths", "proxy_port", "mihomo_pid", "generation", "routing"},
-             "sample_start": {"confirmed"},
              "global_start": {"source", "secret", "mixed_port", "controller_port", "selected_node", "require_strict"},
              "global_select_node": {"selected_node"},
-             "app_guard_apply": {"proxy_port"}, "app_guard_revoke": set(),
-              "antigravity_ipc": {"enabled"}, "local_ipc": {"groups"},
              "container_allow": {"container", "proxy_port"}, "container_revoke": {"container"}}
     expected = common | extra.get(operation, set())
-    if (operation not in V2_OPS and operation not in {"status", "apply", "stop", "stop_retain_guard", "global_status", "global_start", "global_stop", "global_select_node",
-                           "app_guard_apply", "app_guard_revoke", "antigravity_ipc", "local_ipc",
+    if (operation not in POLICY_OPS and operation not in {"status", "stop", "global_status", "global_start", "global_stop", "global_select_node",
                           "container_allow", "container_revoke"}
             or set(request) != expected
-            or type(request.get("schema_version")) is not int or request.get("schema_version") != (SCHEMA_VERSION if operation in V2_OPS else 1)
+            or type(request.get("schema_version")) is not int or request.get("schema_version") != (SCHEMA_VERSION if operation in POLICY_OPS else 1)
             or not isinstance(request.get("request_id"), str)
             or not re.fullmatch(r"[0-9a-f]{32}", request["request_id"])
             or type(request.get("client_pid")) is not int or not 1 <= request["client_pid"] <= 0xFFFFFFFF):
         raise ProxyError("invalid_request", "请求协议或字段无效。")
-    if operation == "antigravity_ipc" and type(request["enabled"]) is not bool:
-        raise ProxyError("invalid_request", "IPC enabled must be a boolean")
-    if operation == 'local_ipc':
-        normalize_ipc_groups(request['groups'])
-    if operation == "sample_start" and request["confirmed"] is not True:
-        raise ProxyError("invalid_request", "请先确认服务重启和子进程继承风险。")
     if operation == "apply":
         if not isinstance(request["routing"], dict):
             raise ProxyError("invalid_policy", "应用接管策略必须为对象。")
@@ -426,9 +360,6 @@ def decode_request(raw: bytes) -> dict:
         for name in ("generation", "mihomo_pid"):
             if type(request[name]) is not int or not 1 <= request[name] <= 0xFFFFFFFF:
                 raise ProxyError("invalid_request", "配置代次或核心进程无效。")
-    if operation == "app_guard_apply":
-        if type(request["proxy_port"]) is not int or not 1025 <= request["proxy_port"] <= 65535:
-            raise ProxyError("invalid_request", "出站守卫代理端口无效。")
     if operation == "global_start":
         validate_global_request(request)
     if operation == "global_select_node":

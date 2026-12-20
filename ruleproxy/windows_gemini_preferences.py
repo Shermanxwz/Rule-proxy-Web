@@ -1,8 +1,4 @@
-"""Reversible Gemini-only native proxy preference, never a desktop proxy.
-Callers must stop all exact Gemini images before acquire/restore. The receipt
-contains only the previous proxy key, not other profile contents or sessions.
-Crash receipts are retained until a successful compare-and-restore.
-"""
+"""Restore legacy Gemini preferences only when the installed value still matches."""
 import json
 import os
 from pathlib import Path
@@ -10,7 +6,6 @@ import stat
 import tempfile
 
 LIMIT = 1024 * 1024
-TARGET_KEYS = {'mode', 'server', 'bypass_list'}
 
 
 def _safe(path):
@@ -90,7 +85,7 @@ def recover(profile, receipt):
     if raw is None:
         return
     if (set(saved) != {'schema', 'path', 'existed', 'previous', 'installed', 'port'}
-            or saved['schema'] != 1 or type(saved['existed']) is not bool
+            or type(saved['schema']) is not int or saved['schema'] != 1 or type(saved['existed']) is not bool
             or saved['path'] != str(target) or saved['installed'] != _proxy(saved['port'])):
         raise ValueError('Invalid Gemini preference receipt')
     current, prefs = _read(target)
@@ -133,39 +128,3 @@ class _Lock:
     def close(self):
         self.file.close()
 
-
-class Lease:
-    def __init__(self, profile, receipt, check_idle, lock):
-        self.profile, self.receipt, self.check_idle = profile, receipt, check_idle
-        self.lock = lock
-        self.closed = False
-
-    def close(self):
-        if not self.closed:
-            self.check_idle()
-            recover(self.profile, self.receipt)
-            self.closed = True
-            self.lock.close()
-
-
-def acquire(profile, receipt, port, check_idle):
-    installed = _proxy(port)
-    profile = _safe(profile)
-    receipt = _safe(receipt)
-    lock = _Lock(receipt)
-    try:
-        check_idle()
-        recover(profile, receipt)
-        target = profile / 'Preferences'
-        original, prefs = _read(target)
-        saved = {'schema': 1, 'path': str(target), 'existed': 'proxy' in prefs,
-                 'previous': prefs.get('proxy'), 'installed': installed, 'port': port}
-        _atomic(receipt, saved, None)
-        prefs['proxy'] = installed
-        # A failed write intentionally keeps the durable recovery receipt.
-        check_idle()
-        _atomic(target, prefs, original)
-        return Lease(profile, receipt, check_idle, lock)
-    except BaseException:
-        lock.close()
-        raise

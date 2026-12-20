@@ -57,10 +57,10 @@ def check_listeners(ports, core):
     raise ValueError("独立节点入口未能就绪，请检查端口并重试。")
 
 
-def launch_record(app, global_mode):
+def launch_record(app):
     # Chromium's network service and process singleton belong to a user data
     # directory. Preserve the original preference and data on unpin.
-    if not global_mode and app.get("proxy_node") and app.get("use_original_data") and (
+    if app.get("proxy_node") and app.get("use_original_data") and (
             app.get("web_app") or app.get("adapter") == "chromium"):
         return {**app, "use_original_data": False}
     return app

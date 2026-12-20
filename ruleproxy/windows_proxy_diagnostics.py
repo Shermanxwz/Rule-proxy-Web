@@ -18,15 +18,10 @@ import socket
 import stat
 import time
 
-SAMPLE_SECONDS = 20
 MAX_ROWS = 128
 MAX_TAIL = 256 * 1024
 _FILETIME_EPOCH = 116444736000000000
 STATES = {"proxied": "已走代理", "direct": "存在直连外联", "blocked": "被阻断", "unknown": "无法确认"}
-_REDIRECT = re.compile(
-    r"\bRedirecting (TCP|UDP)6?:?\s+([0-9a-f:.]+)\s+:\s+(\d{1,5})\s+->\s+([0-9a-f:.]+)\s+:\s+(\d{1,5})\b",
-    re.I)
-_DNS_REDIRECT = re.compile(r"Redirecting DNS over (TCP|UDP) from local port (\d{1,5}) to ", re.I)
 _ALERTS = {
     "etw_off": "ProxiFyreProcessTree 未启动或已停止，新的子进程可能直连。",
     "etw_loss": "ETW 丢失事件或缓冲区，子进程继承可能不完整。",
@@ -106,8 +101,8 @@ def trace_session():
         return {"state": "unknown"}
 
 
-def parse_log(text, *, deep=False):
-    flags, redirects, blocked = set(), [], set()
+def parse_log(text):
+    flags, blocked = set(), set()
     for line in text.splitlines():
         lowered = line.lower()
         if ("includechildren is disabled" in lowered or "process tracking could not start" in lowered
@@ -142,27 +137,12 @@ def parse_log(text, *, deep=False):
             flags.add("log_error")
         elif "|warn|" in lowered or "[warning]" in lowered or "|warning|" in lowered:
             flags.add("log_warning")
-        if not deep:
-            continue
-        match = _REDIRECT.search(line)
-        dns = _DNS_REDIRECT.search(line)
-        if match:
-            try:
-                item = {"network": match[1].lower(), "local": str(ipaddress.ip_address(match[2])),
-                        "local_port": int(match[3]), "remote": str(ipaddress.ip_address(match[4])),
-                        "remote_port": int(match[5])}
-            except ValueError:
-                continue
-            if 0 < item["local_port"] <= 65535 and 0 < item["remote_port"] <= 65535:
-                redirects.append(item)
-        elif dns and 0 < int(dns[2]) <= 65535:
-            redirects.append({"network": dns[1].lower(), "local_port": int(dns[2]), "dns": True})
-    return flags, redirects[-MAX_ROWS:], sorted(blocked)
+    return flags, sorted(blocked)
 
 
-def engine_report(engine, cursor, *, children, deep=False):
+def engine_report(engine, cursor, *, children):
     text, flags = read_epoch(engine, cursor)
-    warnings, redirects, blocked = parse_log(text, deep=deep)
+    warnings, blocked = parse_log(text)
     flags.update(warnings)
     etw = trace_session() if children else {"state": "off"}
     if etw["state"] == "missing":
@@ -171,7 +151,7 @@ def engine_report(engine, cursor, *, children, deep=False):
         flags.add("etw_unknown")
     if etw.get("events_lost") or etw.get("buffers_lost"):
         flags.add("etw_loss")
-    return {"etw": etw, "alerts": sorted(flags), "warnings": [_ALERTS[k] for k in sorted(flags)], "redirects": redirects,
+    return {"etw": etw, "alerts": sorted(flags), "warnings": [_ALERTS[k] for k in sorted(flags)],
             "blocked_ipv6": blocked}
 
 
@@ -384,7 +364,7 @@ def _excluded(path, excludes):
     return False
 
 
-def correlate(rows, processes, payload, engine, selected_node):
+def correlate(rows, processes, payload, engine, selected_node, routes=None):
     """Join unambiguous socket identities only. A destination alone is not proof."""
     images = {ntpath.normcase(p) for p in engine.get("paths", ())}
     folders = tuple(ntpath.normcase(p[:-2]) for p in engine.get("patterns", ()) if p.endswith("\\**"))
@@ -392,27 +372,9 @@ def correlate(rows, processes, payload, engine, selected_node):
                  for key in map(ntpath.normcase, engine.get("patterns", ()))
                  if ntpath.basename(ntpath.dirname(key)) == "app-*"}
     index = _controller_index(payload)
-    redirects = engine.get("redirects", []) if engine.get("sample", {}).get("active") else []
     source_counts = Counter(_source(row) for row in rows)
-    remote_counts = Counter(_destination(row) for row in rows if row.get("remote_port"))
-    outlet = engine.get("proxy_port")
+    outlets = {engine.get("proxy_port"): selected_node, **(routes or {})}
     running = engine.get("running") is True
-    via_engine = {}
-    for row in rows:
-        if (not running or row["pid"] != engine.get("engine_pid") or row["network"] != "tcp"
-                or row.get("state") != 5 or row.get("remote_port") != outlet
-                or not _is_loopback(row.get("remote")) or not _is_loopback(row.get("local"))):
-            continue
-        hits = index.get(_source(row), [])
-        if len(hits) == 1 and source_counts[_source(row)] == 1:
-            meta = hits[0]["metadata"]
-            reported = meta.get("processPath")
-            if reported and (not isinstance(reported, str) or
-                             ntpath.normcase(reported) != ntpath.normcase(engine.get("engine_image", ""))):
-                continue
-            target = (row["network"], _ip(meta.get("destinationIP")), _port(meta.get("destinationPort")))
-            if all(target):
-                via_engine.setdefault(target, []).append(hits[0])
     output = []
     for row in rows:
         pid = row["pid"]
@@ -423,35 +385,26 @@ def correlate(rows, processes, payload, engine, selected_node):
         name = ntpath.basename(info["path"])
         source, dest = _source(row), _destination(row)
         state, reason = "unknown", "没有可唯一关联的路由证据"
-        traces = [t for t in redirects if _source(t) == source
-                  and (not row.get("remote_port") or _destination(t) == dest)]
         established = row["network"] == "tcp" and row.get("state") == 5
         fresh = info.get("created", 0) > engine.get("started", 2**63)
         if row["network"] == "udp":
             reason = "UDP 端点表不提供远端或交付结果"
-        elif established and _is_loopback(row.get("remote")) and row.get("remote_port") == outlet:
+        elif established and _is_loopback(row.get("remote")) and row.get("remote_port") in outlets:
             hits = index.get(source, [])
             if running and len(hits) == 1 and source_counts[source] == 1:
                 meta = hits[0]["metadata"]
                 process_path = meta.get("processPath")
                 if (not process_path or (isinstance(process_path, str) and
                         ntpath.normcase(process_path) == ntpath.normcase(info["path"]))):
-                    state = _chain_state(hits[0], selected_node)
+                    state = _chain_state(hits[0], outlets[row["remote_port"]])
                     if state != "unknown":
                         reason = "本机套接字与 Mihomo 连接及出口链一致"
         elif established and not _is_loopback(row.get("remote")) and all(dest):
-            if (len(traces) == 1 and len(via_engine.get(dest, [])) == 1 and remote_counts[dest] == 1
-                    and source_counts[source] == 1 and fresh):
-                state = _chain_state(via_engine[dest][0], selected_node)
-                if state != "unknown":
-                    reason = "重定向四元组、引擎套接字与 Mihomo 出口链一致"
-            elif running and fresh and not traces:
+            if running and fresh:
                 if dest[2] == 53 and engine.get("dns_mode") == "Direct":
                     state, reason = "direct", "本轮已建立外部 TCP/53，DNS 直连"
                 elif dest[2] != 53 and _excluded(info["path"], engine.get("excludes", ())):
                     state, reason = "direct", "本轮已排除进程建立了外部 TCP 连接"
-        if traces and state == "unknown":
-            reason = "已记录重定向，尚未确认实际出口"
         output.append({"pid": pid, "process": name, "depth": depth, "protocol": row["network"].upper(),
                        "port": row["local_port"], "remote": dest[1], "remote_port": dest[2],
                        "state": state, "label": STATES[state], "reason": reason})
@@ -467,7 +420,7 @@ def correlate(rows, processes, payload, engine, selected_node):
             "state": next((key for key in ("direct", "blocked", "unknown", "proxied") if counts[key]), "unknown")}
 
 
-def panel_report(engine, owner_sid, controller, selected_node):
+def panel_report(engine, owner_sid, controller, selected_node, routes=None):
     rows, processes, warnings = native_snapshot(owner_sid)
     try:
         payload = controller("GET", "/connections")
@@ -485,11 +438,9 @@ def panel_report(engine, owner_sid, controller, selected_node):
         warnings.append("无法读取 Mihomo 连接，不能据此确认代理。")
     if not engine.get("running"):
         warnings.append("ProxiFyre 未运行或未由当前面板接管。")
-    report = correlate(rows, processes, payload, engine, selected_node)
-    sample = engine.get("sample", {})
+    report = correlate(rows, processes, payload, engine, selected_node, routes)
     return {**report, "label": STATES[report["state"]], "running": engine.get("running") is True,
-            "sample": sample, "etw": engine.get("etw", {"state": "unknown"}), "alerts": engine.get("alerts", []),
+            "etw": engine.get("etw", {"state": "unknown"}), "alerts": engine.get("alerts", []),
             "warnings": list(dict.fromkeys([*warnings, *engine.get("warnings", [])])),
             "controller_available": available,
-            "decisions": engine.get("redirects", [])[-MAX_ROWS:],
             "captured_at": int(time.time())}
