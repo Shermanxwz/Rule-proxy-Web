@@ -144,6 +144,14 @@ def bind_apps(shell, mode, cfg, daemon):
     return uids
 
 
+def dns_input(wire):
+    # Toybox base64 may write a byte at a time. Buffer the entire question
+    # so nc cannot split a single UDP request into several datagrams.
+    assert 0 < len(wire) < 512
+    packet = base64.b64encode(wire).decode()
+    return f"(printf %s {packet} | base64 -d | toybox dd ibs=1 obs=512 2>/dev/null; sleep 1)"
+
+
 def check_lan_dns(shell, as_uid, selected, outside):
     # A direct outgoing DNS packet from a selected UID must follow the same
     # resolver as getaddrinfo. Never send test traffic to an external resolver.
@@ -154,10 +162,9 @@ def check_lan_dns(shell, as_uid, selected, outside):
     for transport in ("udp", "tcp"):
         udp = transport == "udp"
         wire = query if udp else struct.pack("!H", len(query)) + query
-        packet = base64.b64encode(wire).decode()
         # nc half-closes its TCP socket at EOF on stdin. A DNS client waits
         # for the length-prefixed answer before closing the connection.
-        cmd = (f"(printf %s {packet} | base64 -d; sleep 1) | timeout 5 toybox nc -4 "
+        cmd = (f"{dns_input(wire)} | timeout 5 toybox nc -4 "
                f"{'-u ' if udp else ''}-w 2 -W 2 -q 2 10.0.2.2 53 2>/dev/null | base64")
         for uid in (selected, outside):
             answer = base64.b64decode(as_uid(uid, cmd))

@@ -9,7 +9,7 @@ import time
 
 from acceptance import (PKG, adb, child_core, enter, find, import_fixture, marker,
                         screenshot, snap, tap, vpn_consent, vpn_interface)
-from app_nodes import PORTS, WEB, Resolver, check_exit, check_web, peers
+from app_nodes import PORTS, WEB, Resolver, check_exit, check_web, dns_input, peers
 
 PROBE = "org.ruleproxy.netcheck"
 NODES = ("Hong Kong · 01", "Singapore · 02", "Tokyo · 03")
@@ -27,8 +27,7 @@ def check_dns(octet):
     # Send raw DNS through the selected Shell UID. The OS cache and its TTL
     # cannot obscure whether the live core retired the previous answer.
     query = b"\x51\x49\x01\0\0\1" + b"\0"*6 + b"\x07refresh\x07example\x03net\0\0\1\0\1"
-    packet = base64.b64encode(query).decode()
-    out = adb("shell", f"(printf %s {packet} | base64 -d; sleep 1) | timeout 6 "
+    out = adb("shell", f"{dns_input(query)} | timeout 6 "
               "toybox nc -4 -u -w 3 -W 2 -q 2 192.0.2.53 53 2>/dev/null | base64")
     answer = base64.b64decode(out)
     assert (len(answer) >= 12 and answer[:2] == query[:2] and answer[2] & 128
