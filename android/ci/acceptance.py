@@ -803,7 +803,7 @@ def rates(nodes):
     return min(count("下载"),count("上传"))
 
 
-def move_first_card():
+def move_first_card(duration=850):
     def point(name):
         node = find("拖动 "+name)
         l,t,r,b = map(int,re.findall(r"\d+",node["bounds"]))
@@ -811,7 +811,7 @@ def move_first_card():
     x,y,h = point("B")
     _,end,_ = point("A")
     assert y < end
-    adb("shell","input","swipe",x,y,x,end+h//3,850)
+    adb("shell","input","swipe",x,y,x,end+h//3,duration)
     def swapped(nodes):
         handles = {n["content-desc"]: int(re.findall(r"\d+",n["bounds"])[1])
                    for n in nodes if n["content-desc"].startswith("拖动 ")}
@@ -834,6 +834,11 @@ def test_reorder():
     tap("调整顺序")
     move_first_card()
     screenshot("06-card-order")
+    tap("取消")
+    card_order("B","A")
+    tap("调整顺序")
+    # A fast release must work even if the last MOVE and UP share a frame.
+    move_first_card(120)
     tap("取消")
     card_order("B","A")
     tap("调整顺序")
