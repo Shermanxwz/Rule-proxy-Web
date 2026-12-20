@@ -1279,7 +1279,13 @@
   });
 
   const routePanel = $('route-diagnostics');
-  let inspecting = false;
+  let inspecting = false, observedPolicy = '';
+  function routeIdentity(current) {
+    const service = current?.protection?.status;
+    return JSON.stringify([current?.running, current?.capture_mode, current?.selected_node,
+      service?.generation, service?.running, current?.windows_network,
+      current?.apps?.filter(app => app.enabled).map(app => [app.id, app.path, app.effective_scope])]);
+  }
   function diagnosticControls(sample) {
     const ready = !inspecting && !busy && !!state?.running && isWindows() && !isGlobal()
       && !!state?.apps?.some(app => app.enabled);
@@ -1292,8 +1298,8 @@
   function renderDiagnostics(value) {
     const sample = value.sample;
     ui.advancedNetworkSummary.textContent = networkSummary(state, sample);
-    const phase = sample.active ? '深度采样中，剩余 ' + sample.remaining + ' 秒'
-      : ({ completed: '采样完成', cancelled: '已取消采样', restore_failed: '恢复未确认',
+    const phase = sample.state === 'restore_failed' ? '采样恢复未确认' : sample.active ? '深度采样中，剩余 ' + sample.remaining + ' 秒'
+      : ({ completed: '采样完成', cancelled: '已取消采样',
            failed: '采样失败' }[sample.state] || '常规检查');
     const session = { off: '未请求', running: '已启动', missing: '未启动', unknown: '无法确认' };
     const stats = ['已走代理 ' + value.counts.proxied, '存在直连外联 ' + value.counts.direct,
@@ -1325,6 +1331,7 @@
       if (!window.confirm('开启 20 秒深度采样？开始与结束会短暂重启 ProxiFyre 服务，可能影响现有连接及已退出父进程的在跑子进程继承链。临时抓包可能包含全机报文内容。结束或取消后清除本次临时文件并自动恢复 Info。')) return;
       body.confirmed = true;
     }
+    const requestPolicy = routeIdentity(state);
     let sample = state.protection?.status?.sample;
     inspecting = true;
     diagnosticControls(sample);
@@ -1333,14 +1340,15 @@
         headers: { 'Content-Type': 'application/json', 'X-RuleProxy-Token': state.token },
         body: JSON.stringify(body) });
       const value = await response.json();
+      if (requestPolicy !== routeIdentity(state)) return;
       if (!response.ok) throw new Error(value.error || '无法确认联网状态。');
       sample = value.sample;
       renderDiagnostics(value);
     } catch (error) {
-      clearDiagnostics(error.message);
+      if (requestPolicy === routeIdentity(state)) clearDiagnostics(error.message);
     } finally {
       inspecting = false;
-      diagnosticControls(sample);
+      diagnosticControls(requestPolicy === routeIdentity(state) ? sample : state?.protection?.status?.sample);
     }
   }
   function clearDiagnostics(message) {
@@ -1359,7 +1367,10 @@
   function renderNetwork(next) {
     if (routePanel) {
       diagnosticControls(next.protection?.status?.sample);
+      const policy = routeIdentity(next);
       if (!next.running || !next.apps?.some(app => app.enabled)) clearDiagnostics('请先启动核心，并启用至少一个应用。');
+      else if (observedPolicy && policy !== observedPolicy) clearDiagnostics('应用、节点或策略已变化，请重新检查连接。');
+      observedPolicy = policy;
     }
     const network = next.windows_network;
     const signature = JSON.stringify(network);

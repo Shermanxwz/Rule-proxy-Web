@@ -46,6 +46,10 @@ jobs:
       - run: python -m pip install -r requirements.txt
       - name: Build the final offline ZIP
         run: python -B .github/build_windows_package.py windows-product-package
+      - name: Check the complete offline package before distribution to the test jobs
+        env:
+          PRIVATE_MARKERS: ${{ secrets.PRIVATE_MARKERS }}
+        run: python -B .github/privacy.py windows-product-package/*
       - uses: actions/upload-artifact@v7
         with:
           name: windows-proxifyre-product-package

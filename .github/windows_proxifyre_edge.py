@@ -173,6 +173,9 @@ def verify(url, root, check, wait_for, status, config, phase, main, external, ne
                   and previous["generation"] + 1 == current["generation"])
 
         scope("exact")
+        expect("edge_policy_change_clears_decisions",
+               "el('#diagnostic-events li')===null && el('#diagnostic-decisions').hidden"
+               " && el('#diagnostic-summary').textContent.includes('重新检查')")
         phase("edge_exact_outside_child_direct", external, None, parent=main)
         scope("directory")
         phase("edge_directory_updated_helper", newer, "B")

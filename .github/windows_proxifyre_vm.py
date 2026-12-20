@@ -66,10 +66,12 @@ SOURCE_IDENTITIES = frozenset({"manager.py", "server.py", "launcher.py", "window
     "windows_proxy_pins.py", "windows_app_process.py", "windows_core_process.py",
     "windows_appcontainer.py", "windows_proxy_selection.py", "windows_proxy_diagnostics.py", "windows_proxy_sample.py"})
 ROUTE_CHECKS = frozenset({
+    "auto_node_initial", "auto_node_positive", "auto_node_return", "launcher_exited_before_first_socket",
     "panel_crash_during_debug", "panel_crash_restores_info", "controller_crash_during_debug",
     "scm_recovers_controller", "controller_crash_restores_info",
     "deep_captures_private", "deep_capture_removed", "automatic_capture_removal",
-    "no_early_directory_shadow", "edge_scope_engine_exact", "edge_scope_engine_directory",
+    "no_early_directory_shadow", "edge_policy_change_clears_decisions",
+    "edge_scope_engine_exact", "edge_scope_engine_directory",
     "edge_scope_engine_children", "edge_rejected_shell_keeps_service",
     "edge_network_applied_dual", "edge_network_applied_auto",
     "edge_live_two_modes_closed", "edge_live_etw_and_four_states", "edge_decline_keeps_engine",
@@ -86,6 +88,7 @@ ROUTE_CHECKS = frozenset({
     "deep_connection_snapshot", "deep_cancel_restores_info", "deep_automatic_info_restore", "scenario_cleanup",
 })
 ROUTE_PHASES = frozenset({
+    "auto_actor_initial", "auto_actor_positive", "auto_actor_return", "etw_exited_launcher",
     "edge_exact_outside_child_direct", "edge_directory_updated_helper", "edge_children_outside_child",
     "edge_excluded_child_direct", "edge_system_dns_override", "edge_activated_ipv6", "edge_reenabled_child",
     "only_main_direct_helper", "recursive_folder_helper", "recursive_folder_after_update",
@@ -368,6 +371,7 @@ def verify_result(result, *, package_sha256=None):
     user_checks = user.get("checks", {}) if isinstance(user, dict) else None
     if (not all(isinstance(value, dict) for value in (checks, user, identities, package, user_checks))
             or not isinstance(receiver, list) or any(not isinstance(row, dict) for row in receiver)
+            or checks.get("ipv6_node_probe_receiver") is not True
             or checks.get("install_and_reinstall") is not True
             or checks.get("uninstall_preserves_user_state_and_shared_driver") is not True
             or user.get("status") != "passed" or user.get("is_elevated") is not False

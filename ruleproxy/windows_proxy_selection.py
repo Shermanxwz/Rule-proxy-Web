@@ -13,7 +13,7 @@ import urllib.parse
 from .windows_proxy_policy import install_root, normalize_network, recommended_scope
 
 _VERSION = re.compile(r"app-(\d{1,10}(?:\.\d{1,10}){0,6})\Z", re.I)
-_IPV6_TARGET = "2606:4700:4700::1111"
+_IPV6_PROBE_URL = "https://[2606:4700:4700::1111]/cdn-cgi/trace"
 
 
 def _plain(path: Path, *, directory: bool) -> None:
@@ -94,13 +94,15 @@ def ipv6_available(compiled, controller) -> bool:
         return False
     try:
         # UDP connect only queries the route. No datagram is sent to the target.
+        target = urllib.parse.urlsplit(_IPV6_PROBE_URL)
+        address = str(ipaddress.IPv6Address(target.hostname))
         with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as route:
-            route.connect((_IPV6_TARGET, 443))
+            route.connect((address, target.port or 443))
             source = ipaddress.IPv6Address(route.getsockname()[0])
             if source.is_loopback or source.is_link_local or source.is_unspecified or source.ipv4_mapped:
                 return False
         path = "/proxies/" + urllib.parse.quote(compiled.selected_node, safe="") + "/delay?"
-        path += urllib.parse.urlencode({"url": f"https://[{_IPV6_TARGET}]/cdn-cgi/trace",
+        path += urllib.parse.urlencode({"url": _IPV6_PROBE_URL,
                                         "timeout": 2500, "expected": "200"})
         result = controller("GET", path, timeout=3)
         return isinstance(result, dict) and type(result.get("delay")) is int and result["delay"] > 0

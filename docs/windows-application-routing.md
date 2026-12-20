@@ -55,6 +55,6 @@ Windows 的接管范围和网络偏好仅保存在本机，不进入 WebDAV 节�
 
 ## 验收证据
 
-使用本次提交的 [Windows 产品验收工作流](../.github/workflows/windows-proxifyre-product.yml) 记录，按 ZIP SHA-256 对齐 Server 2025 和 Windows 11 x64 来宾报告。两端安装同一离线包并通过普通账户运行，分别验证真实套接字、独立接收标记、服务重载和 Edge 控件。另一台独立的 Server 从已发布的 v0.5.6 安装包检查就地升级和修复，核对升级前后的主程序、辅助程序出口与 Gemini 历史偏好恢复。验收使用保留地址、临时 IPv6 邻居、受控 SOCKS 出口和可执行的模拟安装目录。公网出口、真实商业应用登录、公共 IPv6 可达性、离线断网和实验性 WFP 完整隔离需要各自的证据。
+使用本次提交的 [Windows 产品验收工作流](../.github/workflows/windows-proxifyre-product.yml) 记录，按 ZIP SHA-256 对齐 Server 2025 和 Windows 11 x64 来宾报告。两端安装同一离线包并通过普通账户运行，分别验证真实套接字、独立接收标记、服务重载和 Edge 控件。另一台独立的 Server 从已发布的 v0.5.6 安装包检查就地升级和修复，核对升级前后的主程序、辅助程序出口与 Gemini 历史偏好恢复。验收使用保留地址、临时 IPv6 邻居、受控 SOCKS 出口和可执行的模拟安装目录。自动切换的额外用例只在验收进程内把公网探测地址换成保留 IPv6 地址上的受控 HTTP 服务。节点 A 关闭探测连接，节点 B 返回成功。按 A → B → A 切换，分别核对实际探测请求、服务进程、应用连接和独立接收记录。公网出口、真实商业应用登录、公共 IPv6 可达性、离线断网和实验性 WFP 完整隔离需要各自的证据。
 
 参考 [上游 2.11.0 配置说明](https://github.com/wiresock/proxifyre/blob/v2.11.0/docs/configuration.md) 和 [上游 Debug 写入逻辑](https://github.com/wiresock/proxifyre/blob/v2.11.0/socksify/socksify_unmanaged.cpp)。

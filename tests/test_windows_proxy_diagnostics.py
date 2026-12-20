@@ -57,6 +57,14 @@ class DiagnosticsTests(unittest.TestCase):
         self.engine.update(sample={"active": True}, redirects=[app])
         self.assertEqual(self.report(app)["state"], "unknown")
         self.assertEqual(self.report(app, engine)["state"], "proxied")
+        self.engine["redirects"] = [app, app]
+        self.assertEqual(self.report(app, engine)["state"], "unknown")
+        self.engine.update(redirects=[app], engine_image=r"C:\Apps\Engine\ProxiFyre.exe")
+        self.item["metadata"]["processPath"] = r"C:\Unknown\ProxiFyre.exe"
+        self.assertEqual(self.report(app, engine)["state"], "unknown")
+        self.item["metadata"]["processPath"] = self.engine["engine_image"]
+        self.assertEqual(self.report(app, engine)["state"], "proxied")
+        self.item["metadata"].pop("processPath")
         self.assertEqual(self.report(app, engine, dict(app, pid=99, local_port=40999))["state"], "unknown")
         self.engine["sample"]["active"] = False
         self.assertEqual(self.report(app, engine)["state"], "unknown")
@@ -143,6 +151,13 @@ Redirecting DNS over UDP from local port 42000 to resolver via the DNS proxy
         ]:
             with self.subTest(line=line):
                 self.assertEqual(routes.parse_log("|WARN|" + line)[0], {expected})
+
+    def test_oversized_controller_snapshot_cannot_hide_a_duplicate_socket(self):
+        payload = {"connections": [self.item] + [None] * 16383 + [self.item]}
+        with patch.object(routes, "native_snapshot", return_value=([self.tcp], self.processes, [])):
+            result = routes.panel_report(self.engine, "test", Mock(return_value=payload), "node")
+        self.assertFalse(result["controller_available"])
+        self.assertEqual(result["state"], "unknown")
 
     def test_missing_controller_cannot_prove_proxy(self):
         with patch.object(routes, "native_snapshot", return_value=([self.tcp], self.processes, [])):

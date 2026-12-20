@@ -309,6 +309,8 @@ def _tracked(pid, processes, images, folders, versioned):
 
 
 def _ip(value):
+    if not isinstance(value, str):
+        return None
     try:
         ip = ipaddress.ip_address(value)
         return str(getattr(ip, "ipv4_mapped", None) or ip)
@@ -328,7 +330,11 @@ def _controller_index(payload):
     index = {}
     if not isinstance(payload, dict) or not isinstance(payload.get("connections"), list):
         return index
-    for item in payload["connections"][:16384]:
+    # Truncating can discard a second owner of the same endpoint and turn
+    # an ambiguous match into a false confirmation.
+    if len(payload["connections"]) > 16384:
+        return index
+    for item in payload["connections"]:
         if not isinstance(item, dict):
             continue
         meta = item.get("metadata")
@@ -400,6 +406,10 @@ def correlate(rows, processes, payload, engine, selected_node):
         hits = index.get(_source(row), [])
         if len(hits) == 1 and source_counts[_source(row)] == 1:
             meta = hits[0]["metadata"]
+            reported = meta.get("processPath")
+            if reported and (not isinstance(reported, str) or
+                             ntpath.normcase(reported) != ntpath.normcase(engine.get("engine_image", ""))):
+                continue
             target = (row["network"], _ip(meta.get("destinationIP")), _port(meta.get("destinationPort")))
             if all(target):
                 via_engine.setdefault(target, []).append(hits[0])
@@ -430,7 +440,7 @@ def correlate(rows, processes, payload, engine, selected_node):
                     if state != "unknown":
                         reason = "本机套接字与 Mihomo 连接及出口链一致"
         elif established and not _is_loopback(row.get("remote")) and all(dest):
-            if (traces and len(via_engine.get(dest, [])) == 1 and remote_counts[dest] == 1
+            if (len(traces) == 1 and len(via_engine.get(dest, [])) == 1 and remote_counts[dest] == 1
                     and source_counts[source] == 1 and fresh):
                 state = _chain_state(via_engine[dest][0], selected_node)
                 if state != "unknown":
@@ -469,7 +479,8 @@ def panel_report(engine, owner_sid, controller, selected_node):
             and all(type(payload.get(k)) is int and payload[k] >= 0
                     for k in ("downloadTotal", "uploadTotal", "memory"))):
         payload = {**payload, "connections": []}
-    available = isinstance(payload, dict) and isinstance(payload.get("connections"), list)
+    available = (isinstance(payload, dict) and isinstance(payload.get("connections"), list)
+                 and len(payload["connections"]) <= 16384)
     if not available:
         warnings.append("无法读取 Mihomo 连接，不能据此确认代理。")
     if not engine.get("running"):

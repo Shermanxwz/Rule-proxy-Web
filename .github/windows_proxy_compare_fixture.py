@@ -274,6 +274,15 @@ class Fixture:
             raise ValueError("HTTP header exceeds fixed bound")
         line = bytes(request).split(b"\r\n", 1)[0].decode("ascii")
         parts = line.split(" ")
+        # Isolated capability check. A closes without a reply, B proves that
+        # the real Mihomo delay test reached the intended IPv6 destination.
+        if (len(parts) == 3 and parts[0] == "HEAD" and parts[1] == "/capability/" + self.nonce
+                and parts[2] == "HTTP/1.1" and host == self.target_ipv6 and port == 80):
+            if node == "B":
+                connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            self._record(node, "ipv6_capability", host, port, nonce=self.nonce,
+                         evidence_role="health", response_complete=node == "B")
+            return
         if len(parts) != 3 or parts[0] != "GET" or parts[2] not in ("HTTP/1.0", "HTTP/1.1"):
             raise ValueError("only fixed GET requests are supported")
         path = parts[1]

@@ -83,6 +83,48 @@ def discover_resolver(candidates):
     raise RuntimeError("No working IPv4 UDP+TCP DNS resolver for the Direct control")
 
 
+def qualify_auto_ipv6(lab, spec, result, phase, check):
+    """Run an independent installed manager after the normal panel exits.
+
+    Substitute only the public HTTPS target with a fixed documentation IPv6
+    address on the disposable test network. Keep the actual route lookup,
+    Mihomo URL test, selected node, pipe, SCM, NDIS and actor sockets.
+    """
+    from ruleproxy import windows_proxy_selection as selection
+    from ruleproxy.manager import Manager
+    original = selection._IPV6_PROBE_URL
+    file = Path(spec["engine"]) / "app-config.json"
+    observed = result["route_evidence"]["auto_switch"] = []
+    manager = Manager(lab / "actors/auto-state", 29878, mixed_port=21808, controller_port=30096)
+    try:
+        selection._IPV6_PROBE_URL = "http://[2001:db8:211::2]:80/capability/" + spec["nonce"]
+        manager.import_yaml(spec["yaml"])
+        manager.add_app({"label": "IPv6 selector", "path": str(lab / "runtime/selected.exe"),
+                         "adapter": "environment"})
+        manager.select_node("A")
+        manager.start()
+        previous = None
+        for label, node, supported in (("initial", "A", False), ("positive", "B", True), ("return", "A", False)):
+            if previous:
+                manager.select_node(node)
+            state = manager.state()
+            status = state["protection"]["status"]
+            current = json.loads(file.read_text(encoding="utf-8-sig"))
+            families = current["proxies"][0]["supportedAddressFamilies"]
+            observed.append({"node": node, "available": state["ipv6_available"], "families": families})
+            check("auto_node_" + label, state["selected_node"] == node
+                  and state["windows_network"]["ipv6"] == "auto" and state["ipv6_available"] is supported
+                  and families == (["IPv4", "IPv6"] if supported else ["IPv4"])
+                  and current["logLevel"] == "Info" and status["running"] and status["engine_pid"] > 0
+                  and (not previous or (status["engine_pid"] != previous["engine_pid"] and
+                                         status["generation"] == previous["generation"] + 1)))
+            phase("auto_actor_" + label, "selected", node, family="ipv6" if supported else "ipv4")
+            previous = status
+    finally:
+        selection._IPV6_PROBE_URL = original
+        manager.close()
+
+
 def qualify(lab, spec, result, api, phase, check, wait_for, edge, url):
     root = lab / "actors/ScopeFixtures"
     runtime = lab / "runtime"
@@ -235,6 +277,7 @@ def qualify(lab, spec, result, api, phase, check, wait_for, edge, url):
         phase("etw_external_child", external, "B", parent=main)
         phase("similar_parent_no_inheritance", external, None, parent=sibling)
         phase("etw_grandchild", external, "B", parent=[main, inner])
+        phase("etw_exited_launcher", external, "B", parent=main, exit_launcher=True)
         probe = diagnostic()
         evidence["etw"] = probe.get("etw")
         check("etw_tracking_running", probe["etw"]["state"] == "running" and

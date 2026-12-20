@@ -721,10 +721,10 @@ def ordinary_suite(spec_path, result_path):
         return process
     def phase(name, exe="selected", node="A", protocol="tcp", connected=False, *, parent=None,
               family="ipv4", target=None, dns_override=False, dns_original=False, decline=False, blocked=False,
-              count=2, udp_port=39017, try_ipv6_first=False):
+              count=2, udp_port=39017, try_ipv6_first=False, exit_launcher=False):
         ident = secrets.token_hex(8)
         actor_spec = {"nonce": spec["nonce"], "token": ident, "role": name, "count": count,
-            "try_ipv6_first": try_ipv6_first,
+            "try_ipv6_first": try_ipv6_first, "wait_for_launcher_exit": exit_launcher,
             "target": target or ("2001:db8:211::2" if family == "ipv6" else "1.1.1.1"),
             "protocol": protocol, "family": family, "connected_udp": connected, "decline": decline,
             "udp_ports": [udp_port] if protocol == "udp" else []}
@@ -734,11 +734,37 @@ def ordinary_suite(spec_path, result_path):
         image = exe if isinstance(exe, Path) else LAB / "runtime" / (exe + ".exe")
         command = [str(image), "-I", "-S", str(LAB / "actor.py"), "--actor", str(source),
                    "--actor-result", str(output)]
-        for ancestor in reversed(parent if isinstance(parent, list) else [parent] if parent else []):
-            command = [str(ancestor), "-I", "-S", "-c",
-                       "import subprocess,sys,time;time.sleep(.35);sys.exit(subprocess.call(sys.argv[1:]))", *command]
+        if exit_launcher:
+            # The child cannot open its first socket until the test process
+            # has observed a successful launcher exit. Do not inherit pipes.
+            spawn = """
+import os, subprocess, sys, time
+from pathlib import Path
+time.sleep(.35)
+child = subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+deadline = time.monotonic() + 8
+while not Path(sys.argv[-1]).with_suffix(".child-ready").exists():
+    if child.poll() is not None or time.monotonic() >= deadline:
+        sys.exit(1)
+    time.sleep(.05)
+time.sleep(1.2)
+print(os.getpid(), child.pid)
+"""
+            command = [str(parent), "-I", "-S", "-c", spawn, *command]
+        else:
+            for ancestor in reversed(parent if isinstance(parent, list) else [parent] if parent else []):
+                command = [str(ancestor), "-I", "-S", "-c",
+                           "import subprocess,sys,time;time.sleep(.35);sys.exit(subprocess.call(sys.argv[1:]))", *command]
         execution = subprocess.run(command, capture_output=True, timeout=45)
+        if exit_launcher:
+            execution.check_returncode()
+            launcher, child = map(int, execution.stdout.split())
+            output.with_suffix(".launcher-exited").touch()
+            wait_for(lambda: output.is_file(), timeout=35)
         value = json.loads(output.read_text(encoding="ascii"))
+        if exit_launcher:
+            check("launcher_exited_before_first_socket",
+                  value["pid"] == child and value["launcher_pid"] == launcher and launcher != child)
         rows = value.get("rows", [])
         evidence = {"label": name, "token": ident, "expected_node": node, "actor": value,
                     "try_ipv6_first": try_ipv6_first,
@@ -983,6 +1009,7 @@ def ordinary_suite(spec_path, result_path):
         api("/api/quit", {})
         panel.wait(timeout=10)
         start_cmd_phase()
+        scenarios.qualify_auto_ipv6(LAB, spec, result, phase, check)
         result["user_state_hashes"] = {name: digest(LAB / "actors/user-state" / name)
                                         for name in ("settings.json", "source.yaml")}
         result["status"] = "passed"
@@ -1276,6 +1303,18 @@ def controller(package_dir, output):
             raise RuntimeError("Ordinary installed launcher lacks independent explicit-proxy environment evidence")
         if process.poll() != 0 or report["ordinary_suite"]["status"] != "passed":
             raise RuntimeError("Installed ordinary-user product suite failed")
+        probes = []
+        for row in report["receiver_final"]["transactions"]:
+            if row.get("protocol") != "ipv6_capability":
+                continue
+            if (row["destination"] != "2001:db8:211::2" or row["destination_port"] != 80
+                    or row["response_complete"] != (row["node"] == "B")):
+                raise RuntimeError("Unexpected IPv6 capability transaction")
+            if not probes or probes[-1] != row["node"]:
+                probes.append(row["node"])
+        if probes != ["A", "B", "A"]:
+            raise RuntimeError("IPv6 probe did not follow the active selector")
+        report["checks"]["ipv6_node_probe_receiver"] = True
         report["receiver_phase_evidence"] = receiver_evidence(report["ordinary_suite"]["phases"], report["receiver_final"])
         if not report["receiver_phase_evidence"] or not all(row["passed"] for row in report["receiver_phase_evidence"]):
             raise RuntimeError("Transparent actor markers lack matching independent receiver evidence")

@@ -176,6 +176,16 @@ def actor(spec_path, result_path):
               "explicit_proxy_used": False, "role": spec["role"], "children": []}
     if os.name == "nt":
         result["is_elevated"] = bool(ctypes.windll.shell32.IsUserAnAdmin())
+    if spec.get("wait_for_launcher_exit"):
+        ready = Path(result_path).with_suffix(".child-ready")
+        release = Path(result_path).with_suffix(".launcher-exited")
+        result["launcher_pid"] = os.getppid()
+        ready.touch()
+        deadline = time.monotonic() + 15
+        while not release.exists():
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Waiting for launcher exit")
+            time.sleep(.05)
     if spec.get("try_ipv6_first"):
         first = http_attempt(dict(spec, family="ipv6", target="2001:db8:211::2"), spec["token"] + "-v6")
         result["first_ipv6"] = {**first, "pid": os.getpid()}

@@ -41,7 +41,8 @@ def successful_result():
             "ordinary_launcher": {"method": "WTSQueryUserToken+CreateProcessAsUserW", "session_id": 1},
             "actual_os": {"major": 10, "build": 26200, "product_type": 1, "architecture": "AMD64"},
             "checks": {"install_and_reinstall": True, "uninstall_preserves_user_state_and_shared_driver": True,
-                       "proxifyre_2_11_installed": True, "temporary_ipv6_removed": True},
+                       "proxifyre_2_11_installed": True, "temporary_ipv6_removed": True,
+                       "ipv6_node_probe_receiver": True},
             "source_matches_bundle": {name: True for name in vm.SOURCE_IDENTITIES},
             "package": {"manifest_verified": True, "sha256": "a" * 64},
             "receiver_phase_evidence": [{"label": "real_edge_visible", "passed": True}] + [

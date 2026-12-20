@@ -1626,6 +1626,7 @@ class Broker:
         return {**result, "sample": self._sample_state(), "engine_pid": status.get("pid"),
                 "running": self.engine_owned and status["state"] == 4, "proxy_port": self.port,
                 "paths": self.paths, "started": self.started,
+                "engine_image": str(self._config.parent / "ProxiFyre.exe"),
                 "patterns": [p for r in compiled.get("proxies", []) for p in r["appNames"] if "*" in p[3:]],
                 "excludes": compiled.get("excludes", []), "dns_mode": compiled.get("dns", {}).get("mode")}
 

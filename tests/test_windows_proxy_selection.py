@@ -88,6 +88,9 @@ class SelectionTests(unittest.TestCase):
         with patch.object(socket, "has_ipv6", True), patch.object(socket, "socket", route):
             self.assertTrue(selection.ipv6_available(compiled, controller))
             self.assertIn("/proxies/A%2FB/delay?", controller.call_args.args[1])
+            route.return_value.__enter__.return_value.connect.assert_called_once_with(("2606:4700:4700::1111", 443))
+            self.assertIn("https%3A%2F%2F%5B2606%3A4700%3A4700%3A%3A1111%5D%2Fcdn-cgi%2Ftrace",
+                          controller.call_args.args[1])
             for value in ({}, {"delay": False}, {"delay": 0}, None):
                 controller.return_value = value
                 self.assertFalse(selection.ipv6_available(compiled, controller))
