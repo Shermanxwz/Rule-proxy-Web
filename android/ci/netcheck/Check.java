@@ -145,6 +145,7 @@ public final class Check extends Instrumentation {
                         resolved = ADDRESS.equals(destination.getHostAddress()) ? "fixture" : "other";
                     } catch (java.net.UnknownHostException e) {
                         resolved = "negative";
+                        result.putString("reason", String.valueOf(e.getCause()));
                     }
                     result.putString("resolver", resolved);
                     if ("check".equals(operation) && "fixture".equals(resolved)) {

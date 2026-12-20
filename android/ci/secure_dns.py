@@ -26,11 +26,12 @@ def response(packet):
         assert 0 < size <= 63
         labels.append(packet[end+1:end+1+size].lower())
         end += size + 1
-    assert re.fullmatch(rb"scope[a-z0-9-]{0,32}\.example\.com", b".".join(labels))
-    answer = packet[end+1:end+5] == b"\0\1\0\1"
-    header = packet[:2] + struct.pack("!5H", 0x8180, 1, int(answer), 0, 0)
+    # Background lookups must never get the test address or crash a worker.
+    controlled = bool(re.fullmatch(rb"scope[a-z0-9-]{0,32}\.example\.com", b".".join(labels)))
+    answer = controlled and packet[end+1:end+5] == b"\0\1\0\1"
+    header = packet[:2] + struct.pack("!5H", 0x8180 if controlled else 0x8183, 1, int(answer), 0, 0)
     record = struct.pack("!HHHIH4B", 0xc00c, 1, 1, 90, 4, 198, 18, 13, 10)
-    return header + packet[12:end+5] + (record if answer else b""), (labels[0].decode(), "A" if answer else "other")
+    return header + packet[12:end+5] + (record if answer else b""), (labels[0].decode() if controlled else "-", "A" if answer else "other")
 
 
 class Peer(BaseHTTPRequestHandler):
@@ -123,6 +124,13 @@ def peer():
 def configure(shell, config, daemon):
     # Change the address only after checking the real compiled transports and
     # explicit detour. No public DNS server or distribution trust store is used.
+    # Keep the emulator's own network validation on its normal DNS path.
+    # No test name matches these policies. The primary for the controlled
+    # names still points at NetCheck so even a silent direct fallback fails.
+    config["dns"]["nameserver-policy"] = {
+        "+." + zone: "udp://10.0.2.3#DIRECT"
+        for zone in ("google.com", "gstatic.com", "googleapis.com", "android.com", "google.cn")
+    }
     config["log-level"] = "debug"
     paths = config["dns"]["fallback"]
     assert paths == ["tls://8.8.8.8#RuleProxySelected", "https://8.8.8.8/dns-query#RuleProxySelected"], paths
@@ -160,6 +168,9 @@ def exercise(shell, server, fixture):
     # Repeat an identical cached name across full restarts and app UID changes.
     # Every new engine must fetch it again. A new app process in the same
     # session must also work with a warm Android resolver.
+    server.attempts.clear()
+    server.answers.clear()
+    server.errors.clear()
     server.blocked = {"853"}
     query("repeat", "443", True)
     query("repeat", "443", False)
