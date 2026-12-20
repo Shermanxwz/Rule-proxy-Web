@@ -149,6 +149,7 @@ def verify(url, root, check, wait_for, status, config, phase, main, external, ne
         js("el('#start-sample').click()", accept=True)
         expect("edge_debug_visible",
                "el('#diagnostic-summary').textContent.includes('Debug') && !el('#cancel-sample').hidden")
+        expect("edge_sampling_disclosure", "el('#advanced-network-summary').textContent.includes('Debug 采样中')")
         check("edge_debug_service", status()["engine_pid"] != before and config()["logLevel"] == "Debug")
         phase("edge_sampling_actor", main, "B")
         expect("edge_cancel_ready", "!el('#cancel-sample').disabled && !el('#cancel-sample').hidden")
@@ -193,6 +194,8 @@ def verify(url, root, check, wait_for, status, config, phase, main, external, ne
                 "el('#save-windows-network').click()})()")
             expect("edge_network_saved_" + desired, "el('#network-feedback').textContent.includes('已保存')"
                    " && !el('#save-windows-network').disabled && el('#ipv6-policy').value===" + json.dumps(desired))
+            expect("edge_machine_dns_label_" + desired,
+                   "el('#advanced-network-summary').textContent.includes('全机 DNS 代理已启用')===" + json.dumps(enable))
             after = status()
             data = config()
             check("edge_network_applied_" + desired, after["running"] and after["engine_pid"] != previous["engine_pid"]

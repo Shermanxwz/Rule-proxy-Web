@@ -240,6 +240,7 @@ def main():
                 page.reload()
                 expect(advanced).not_to_have_attribute("open", "")
                 advanced.locator(":scope > summary").click()
+                expect(page.locator("#advanced-network-summary")).to_contain_text("已配置全机 DNS 代理")
                 expect(page.locator("#direct-excludes")).to_have_value("RdpSync.exe")
                 expect(page.locator("#dns-server-override")).to_have_value("1.1.1.1:53")
                 expect(page.locator("#ipv6-policy")).to_have_value("ipv4")
@@ -260,6 +261,8 @@ def main():
                 for width in (390, 1024):
                     page.set_viewport_size({"width": width, "height": 900})
                     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                    page.set_viewport_size({"width": width, "height": 1240})
+                    advanced.evaluate("el => el.scrollIntoView({block: 'center', behavior: 'instant'})")
                     advanced.screenshot(path=f"desktop-network-{width}.png", animations="disabled")
                 manager.change_app(manager.settings["apps"][0]["id"], delete=True)
             print("PASS Edge Windows scopes, invalid shell rollback, DNS/IPv6/exclusions persistence, layout")

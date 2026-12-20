@@ -96,6 +96,18 @@
     return value?.windows_app_guard === true ? '出站守卫已配置，尚未确认生效' : '出站守卫未开启';
   }
 
+  function networkSummary(value, sample = value?.protection?.status?.sample) {
+    const status = value?.protection?.status;
+    const labels = [];
+    if (sample?.state === 'restore_failed') labels.push('采样恢复未确认');
+    else if (sample?.active) labels.push('Debug 采样中');
+    if (value?.windows_network?.dns?.mode === 'Proxy') {
+      labels.push(status?.running && status.dns_mode === 'Proxy' ? '全机 DNS 代理已启用' : '已配置全机 DNS 代理');
+    }
+    labels.push(guardSummary(value));
+    return labels.join(' · ');
+  }
+
   function needsRecovery(value) {
     const status = value?.protection?.status || {};
     const guard = status.app_guard || {}, ipc = status.local_ipc || {};
@@ -977,7 +989,7 @@
     ui.localIpcSummary.textContent = localIpcSummary(state);
     ui.localIpcRow.classList.toggle('is-stale', !!protection.status?.local_ipc?.error || protection.status?.local_ipc?.state === 'failed');
     ui.advancedNetwork.hidden = !isWindows() || isGlobal();
-    ui.advancedNetworkSummary.textContent = guardSummary(state);
+    ui.advancedNetworkSummary.textContent = networkSummary(state);
     if (isWindows() && !isGlobal() && state.windows_network) renderNetwork(state);
     const systemOption = ui.captureMode?.querySelector?.('option[value="global"]');
     if (systemOption) systemOption.textContent = isWindows() ? '全局系统代理（WinINet）' : '全局（系统代理）';
@@ -1279,6 +1291,7 @@
   }
   function renderDiagnostics(value) {
     const sample = value.sample;
+    ui.advancedNetworkSummary.textContent = networkSummary(state, sample);
     const phase = sample.active ? '深度采样中，剩余 ' + sample.remaining + ' 秒'
       : ({ completed: '采样完成', cancelled: '已取消采样', restore_failed: '恢复未确认',
            failed: '采样失败' }[sample.state] || '常规检查');

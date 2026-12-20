@@ -1722,6 +1722,7 @@ class Broker:
         return {"backend": "ProxiFyre", "mode": "application_proxy", "strict_isolation": False,
             "state": state, "running": state == "running",
             "policy_protocol": policy.SCHEMA_VERSION, "sample": self._sample_state(),
+            "dns_mode": (self.compiled or {}).get("dns", {}).get("mode"),
             "engine_running": engine_running, "engine_pid": engine.get("pid"),
             "engine_owned": self.engine_owned, "generation": self.generation,
             "owner_pid": self.panel.pid if self.panel else None, "path_count": len(self.paths),
