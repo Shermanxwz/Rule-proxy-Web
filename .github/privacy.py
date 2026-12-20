@@ -63,7 +63,7 @@ def git(*args):
 
 
 def github_test_merge(commit):
-    """Identify only GitHub's synthetic pull-request ref, never a pushed commit."""
+    """Identify GitHub's synthetic pull-request merge ref."""
     if os.environ.get("GITHUB_EVENT_NAME") != "pull_request" or os.environ.get("GITHUB_SHA") != commit:
         return False
     try:
@@ -77,12 +77,25 @@ def github_test_merge(commit):
         return False
 
 
+def github_pr_merge(commit):
+    """Identify a GitHub-created two-parent pull-request merge commit."""
+    try:
+        parents = git("show", "-s", "--format=%P", commit).decode("ascii").split()
+        if len(parents) != 2:
+            return False
+        subject = git("show", "-s", "--format=%s", commit).decode("utf-8", "replace").strip()
+        return bool(re.match(r"^Merge pull request #[0-9]+ from ", subject))
+    except (OSError, ValueError):
+        return False
+
+
 def commit_metadata(commit):
-    # GitHub creates a temporary merge whose committer is GitHub itself.
-    # Omit only that exact service mailbox in that field. Scan both names,
-    # author email, full message, both parents' histories and merged files.
+    # GitHub creates synthetic PR test merges and merged PR commits whose
+    # committer is GitHub itself. Omit only that exact service mailbox in
+    # that field. Scan both names, author email, full message, both parents'
+    # histories and merged files.
     fmt = "%an %ae %cn %ce %B"
-    if github_test_merge(commit):
+    if github_test_merge(commit) or github_pr_merge(commit):
         identity = git("show", "-s", "--format=%cn <%ce>", commit).rstrip(b"\r\n")
         if identity == b"GitHub <noreply" + b"@github.com>":
             fmt = "%an %ae %cn %B"

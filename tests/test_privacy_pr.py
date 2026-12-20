@@ -27,12 +27,15 @@ class PullRequestPrivacyTests(unittest.TestCase):
         self.addCleanup(env.stop)
         self.mailbox = b"noreply" + b"@github.com"
         self.identity = b"GitHub <" + self.mailbox + b">"
+        self.subject = b"Test merge"
         self.gate.git = self.fake_git
 
     def fake_git(self, command, quiet, fmt, commit):
         self.assertEqual((command, quiet), ("show", "-s"))
         if fmt == "--format=%P":
-            return " ".join(self.parents).encode()
+            return " ".join(self.parents).encode() if commit == self.commit else b"0" * 40
+        if fmt == "--format=%s":
+            return self.subject
         if fmt == "--format=%cn <%ce>":
             return self.identity
         self.assertIn("%an %ae %cn ", fmt)
@@ -50,6 +53,16 @@ class PullRequestPrivacyTests(unittest.TestCase):
         self.assertIn(("file.txt", "contact address"), self.gate.failed)
         self.identity = b"ordinary user"
         self.assertIn(self.mailbox, self.gate.commit_metadata(self.commit))
+
+    def test_github_pr_merge_commit_committer_is_exempt_only_for_two_parent_pr_merge(self):
+        self.subject = b"Merge pull request #16 from owner/branch"
+        with patch.dict(os.environ, {"GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/main"}):
+            record = self.gate.commit_metadata(self.commit)
+            self.assertNotIn(self.mailbox, record)
+            # Single-parent commit with the same subject and committer must remain strict.
+            self.assertIn(self.mailbox, self.gate.commit_metadata(self.parents[0]))
+            self.identity = b"ordinary user"
+            self.assertIn(self.mailbox, self.gate.commit_metadata(self.commit))
 
     def test_push_parent_missing_event_and_different_merge_are_strict(self):
         for change in ({"GITHUB_EVENT_NAME": "push"}, {"GITHUB_REF": "refs/heads/main"},
