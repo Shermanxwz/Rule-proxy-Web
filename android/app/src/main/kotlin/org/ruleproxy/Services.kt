@@ -195,6 +195,7 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
     private var process: Process?=null
     @Volatile private var descriptor: ParcelFileDescriptor?=null
     private var bridgeStarted=false
+    private var appRoutes: VpnAppRoutes?=null
     private var ownsFiles=false
     private val connectivity get()=service.getSystemService(ConnectivityManager::class.java)
     private val pulse=Channel<Unit>(Channel.CONFLATED)
@@ -506,6 +507,8 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
             runCatching { HevTunNative.stopService() }
             bridgeStarted=false
         }
+        appRoutes?.close()
+        appRoutes=null
         process?.let {
             it.destroy()
             if (!it.waitFor(3,TimeUnit.SECONDS)) {
@@ -619,10 +622,11 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
             withContext(Dispatchers.Main) { updateUnderlying() }
             val bridge=File(home,"bridge.yaml")
             bridge.persist(bridgeConfig(ports,policy.ipv6).toByteArray())
-            bridgeStarted=HevTunNative.startService(bridge.path,checkNotNull(descriptor).fd)
+            if (policy.nodes.isNotEmpty()) appRoutes=VpnAppRoutes(connectivity,policy,ports)
+            bridgeStarted=HevTunNative.startService(bridge.path,checkNotNull(descriptor).fd,appRoutes?.fd ?: -1)
             if (!bridgeStarted) throw EngineLost()
             delay(250)
-            if (!HevTunNative.isRunning() || process?.isAlive!=true) throw EngineLost()
+            if (!HevTunNative.isRunning() || appRoutes?.alive==false || process?.isAlive!=true) throw EngineLost()
         }
         withContext(Dispatchers.Main) {
             if (vpn!=null) {
@@ -675,7 +679,7 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
                 lastPeriod=period
                 withTimeoutOrNull(period) { pulse.receive() }
                 currentCoroutineContext().ensureActive()
-                if (process?.isAlive==false || vpn!=null && !HevTunNative.isRunning()) throw EngineLost()
+                if (process?.isAlive==false || appRoutes?.alive==false || vpn!=null && !HevTunNative.isRunning()) throw EngineLost()
                 try { daemon?.ensureAlive() } catch (_: UserError) { throw EngineLost() }
                 val data=runCatching { core.info("connections") }.getOrNull()
                 if (data==null) {

@@ -27,6 +27,7 @@ class EngineInputs : ContentProvider() {
             putString("id",Store.active)
             putBoolean("all",Store.all)
             putStringArray("apps",Store.apps.toTypedArray())
+            if (!Store.all && Store.appNodes.isNotEmpty()) putString("nodes",org.json.JSONObject(Store.appNodes).toString())
             putStringArray("options",Store.options.toTypedArray())
             putBoolean("english",Store.english)
             putLong("today",Store.readToday())

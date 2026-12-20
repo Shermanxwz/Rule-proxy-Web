@@ -31,6 +31,22 @@ VPN Service runs in `:vpn`. In the default controlled mode TPROXY and TUN run in
 
 Android may recreate the foreground owner of an interrupted session. A VPN core failure keeps the existing descriptor during recovery. A controlled Root session requires a confirmed exit and a valid grant. A force stop, permission loss or explicit stop cannot rearm an interrupted Android service.
 
+### Per-app nodes
+
+Stop the proxy, choose a profile and go to **Settings → App scope → Choose apps**. Select an app. Tap **Default** in its row and pick a node, then start the proxy. Choose **Follow default** to undo. If a profile has a single node, the extra control is unnecessary and stays hidden.
+
+* Switching the default changes new connections for apps that follow it. Pins apply only where the profile would normally select the current proxy. Direct, reject, DNS and local-network policies still apply. All apps temporarily ignores the pins. The speed test uses its own selector.
+* Assignments are saved per profile on this device. The source YAML and WebDAV documents remain unchanged. Remove a selection to clear its assignment. When a pinned node disappears, select another node or restore the default before starting.
+* Apps sharing an Android UID share a route. A request made by a separate browser or system service belongs to that process. TPROXY ROOT and TUN ROOT use Mihomo UID rules. The system resolver can be shared, and encrypted DNS via the profile's default selector continues to follow the default.
+* On Android 10 and later, the active VPN uses [Android connection ownership](https://developer.android.com/reference/android/net/ConnectivityManager#getConnectionOwnerUid(int,%20java.net.InetSocketAddress,%20java.net.InetSocketAddress)) when establishing TCP or UDP sessions. Dedicated loopback SOCKS listeners require session credentials. On Android 8 and 9 VPN Service still supports selecting apps with the default node.
+* No per-app assignments means no extra route lookups or listeners.
+
+#### Browser-hosted web apps
+
+A [Chromium WebAPK](https://web.dev/articles/webapks) can open its site through a separate browser UID. Select the browser as well as the web app. RuleProxy asks before adding a browser to the selection. App scope shows the host browser and site when the WebAPK manifest identifies them. Only the hostname is used. URL paths, query strings and page contents are not needed.
+
+With a web app assigned to a node, RuleProxy checks the browser UID and exact hostname before the ordinary browser rule. The same hostname in a regular browser tab shares that assignment. Separate hosts used for sign-in or content, and connections where the hostname is unavailable, follow the browser's route. Paths on a single host and tabs sharing a connection cannot be distinguished. Plain bookmarks have no separate package and use the browser route.
+
 ### TPROXY ROOT and per-app DNS
 
 RuleProxy compiles DNS settings for the current session without writing back to the source profile or WebDAV. A fallback-filter domain may use only its fallback group. A healthy primary resolver alone cannot cover a blocked fallback.

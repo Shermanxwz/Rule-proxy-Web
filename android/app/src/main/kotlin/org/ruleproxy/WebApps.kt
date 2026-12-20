@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: GPL-3.0
+package org.ruleproxy
+
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+
+private const val SHELL="org.chromium.webapk.shell_apk."
+internal fun isWebApk(pkg: String)=pkg.startsWith("org.chromium.webapk.")
+
+// Keep only the exact DNS name. Paths and query strings from launch URLs
+// are never written into the runtime, preferences, logs or sync documents.
+internal fun siteName(value: String?): String? {
+    val url=value?.toHttpUrlOrNull() ?: return null
+    val name=url.host.removeSuffix(".")
+    if (url.username.isNotEmpty() || url.password.isNotEmpty() || name.length>253 ||
+        name.none { it in 'a'..'z' } || '.' !in name) return null
+    return name.takeIf { it.split('.').all { label ->
+        label.length in 1..63 && !label.startsWith("-") && !label.endsWith("-") &&
+            label.all { c -> c in 'a'..'z' || c in '0'..'9' || c=='-' }
+    } }
+}
+
+internal data class WebApp(val browser: String, val site: String, val label: String)
+
+internal fun PackageManager.webApp(pkg: String): WebApp? {
+    if (!isWebApk(pkg)) return null
+    return runCatching {
+        val meta=getApplicationInfo(pkg,PackageManager.GET_META_DATA).metaData ?: return null
+        val site=siteName(meta.getString(SHELL+"startUrl")) ?: return null
+        val scope=meta.getString(SHELL+"scope")
+        if (!scope.isNullOrBlank() && siteName(scope)!=site) return null
+        val bound=meta.getString(SHELL+"runtimeHost")?.takeIf { it.isNotBlank() }
+        // Do not treat an arbitrary app named by manifest data as a browser.
+        val intent=Intent(Intent.ACTION_VIEW,Uri.parse("https://example.com/"))
+            .addCategory(Intent.CATEGORY_BROWSABLE).setPackage(bound)
+        val info=resolveActivity(intent,PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.applicationInfo ?: return null
+        if (!info.enabled || info.packageName==pkg || info.packageName=="android" ||
+            (bound!=null && info.packageName!=bound)) return null
+        WebApp(info.packageName,site,info.loadLabel(this).toString())
+    }.getOrNull()
+}
+
+// A WebAPK launches a host browser. Match its selected browser UID AND
+// its own exact hostname. Never silently add another UID to the app list.
+internal fun browserRoutes(
+    selected: Map<String,Int>, saved: Map<String,String>, resolve: (String)->WebApp?
+): Map<Int,Map<String,String?>> {
+    if (saved.isEmpty()) return emptyMap()
+    val routes=mutableMapOf<Int,MutableMap<String,String?>>()
+    for (pkg in selected.keys.filter(::isWebApk)) {
+        val app=resolve(pkg)
+        val uid=app?.let { selected[it.browser] }
+        if (app==null || uid==null) {
+            if (pkg in saved) throw UserError(
+                "请同时选中网页应用的浏览器，或将该应用改为默认",
+                "Select the browser hosting the web app or reset the app to Default.")
+            continue
+        }
+        val node=saved[pkg]
+        val hosts=routes.getOrPut(uid) { mutableMapOf() }
+        if (app.site in hosts && hosts[app.site]!=node) throw UserError(
+            "同一浏览器中同域名的网页应用需选择同一节点",
+            "Web apps on the same host in one browser must use the same node.")
+        hosts[app.site]=node
+    }
+    return routes.filter { (uid,hosts) ->
+        hosts.values.any { it!=null } || saved.keys.any { selected[it]==uid }
+    }
+}

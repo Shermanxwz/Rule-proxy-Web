@@ -1,0 +1,176 @@
+"""End-to-end app routing through Android VpnService, only on a hosted test AVD."""
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import time
+
+from acceptance import (PKG, adb, child_core, enter, find, import_fixture, marker,
+                        screenshot, snap, tap, vpn_consent, vpn_interface)
+from app_nodes import PORTS, WEB, check_exit, check_web, peers
+
+PROBE = "org.ruleproxy.netcheck"
+NODES = ("Hong Kong · 01", "Singapore · 02", "Tokyo · 03")
+CHOOSE = "为 RuleProxy NetCheck 选择节点"
+
+
+def probe(expected):
+    result = adb("shell", "am", "instrument", "-w", "-e", "op", "route", PROBE + "/.Check")
+    for key in ("tcp", "udp"):
+        assert key + "=exit-" + expected in result, result[:260]
+    print("PASS independent app UID via VPN, TCP and unconnected UDP through", expected)
+
+
+def compact_picker():
+    scale = adb("shell", "settings get system font_scale")
+    try:
+        adb("shell", "wm size 760x1550")
+        adb("shell", "settings put system font_scale 1.30")
+        adb("shell", "cmd uimode night yes")
+        time.sleep(1)
+        node = find(CHOOSE)
+        left, top, right, bottom = map(int, re.findall(r"\d+", node["bounds"]))
+        assert right <= 760 and right - left >= 110 and bottom - top >= 110, node["bounds"]
+        screenshot("14-scope-compact-dark")
+        tap(CHOOSE)
+        find("跟随默认")
+        find(NODES[1])
+        screenshot("14-nodes-compact-dark")
+        adb("shell", "input keyevent BACK")
+        find(CHOOSE)
+    finally:
+        adb("shell", "wm size reset")
+        adb("shell", "cmd uimode night no")
+        if not scale or scale == "null":
+            adb("shell", "settings delete system font_scale")
+        else:
+            adb("shell", "settings put system font_scale", scale)
+        time.sleep(1)
+
+
+def assign():
+    import_fixture("RP-nodes.yaml", {
+        "proxies": [dict(name=name, type="socks5", server="10.0.2.2", port=port, udp=True)
+                    for name, port in zip(NODES, PORTS)],
+        "dns": {"enable": True, "ipv6": False, "enhanced-mode": "redir-host", "nameserver": ["udp://10.0.2.2:19883#DIRECT"]},
+        "rules": ["MATCH," + NODES[0]]
+    })
+    tap("设置")
+    tap("VPN Service")
+    tap("选择应用")
+    enter(0, "com.android.shell")
+    tap("Shell")
+    find("已选 1 项")
+    tap("清空")
+    # Linking must be explicit. Cancelling cannot add the browser or the app.
+    enter(0, WEB)
+    tap("Web Notes")
+    find("同时选中 RuleProxy NetCheck？")
+    tap("取消")
+    find("已选 1 项")
+    tap("清空")
+    enter(0, PROBE)
+    tap("RuleProxy NetCheck")
+    find("已选 2 项")
+    tap(CHOOSE)
+    find("跟随默认")
+    find(NODES[1])
+    screenshot("14-nodes")
+    tap(NODES[1])
+    find(CHOOSE)
+    find(NODES[1])
+    tap("清空")
+    find("默认")
+    find("已选 2 项")
+    enter(0, WEB)
+    tap("Web Notes")
+    find("已选 3 项")
+    tap("为 Web Notes 选择节点")
+    find("跟随默认")
+    screenshot("14-web-picker")
+    tap(NODES[2])
+    find("为 Web Notes 选择节点")
+    tap("清空")
+    find("已选 3 项")
+    screenshot("14-scope")
+    tap("全部应用 · 全局")
+    find("所有应用按配置规则分流，直连规则仍有效。")
+    tap("选中应用")
+    find(NODES[1])
+    compact_picker()
+    # Restart the UI and worker to prove the mapping is not UI-only.
+    adb("shell", "am", "force-stop", PKG)
+    adb("shell", "am", "start", "-W", "-n", PKG + "/org.ruleproxy.MainActivity")
+    find(NODES[0])
+    tap("启动")
+    vpn_consent(True)
+    find("停止")
+    core, tun = child_core(), vpn_interface()
+    assert core and marker()
+    probe("B")
+    check_exit(lambda cmd: adb("shell", cmd), "VPN default", "A")
+    check_web(lambda cmd: adb("shell", cmd), "VPN")
+    adb("shell","am","start","-W","-n",PKG+"/org.ruleproxy.MainActivity")
+    find("停止")
+    tap("代理")
+    tap(NODES[2])
+    tap("首页")
+    find(NODES[2])
+    probe("B")
+    check_exit(lambda cmd: adb("shell", cmd), "VPN switched default", "C")
+    assert core == child_core() and tun == vpn_interface()
+    tap("停止")
+    find("启动")
+    tap("设置")
+    tap("选择应用")
+    tap(CHOOSE)
+    tap("跟随默认")
+    find(CHOOSE)
+    assert NODES[1] not in snap["ui"]
+    # Toggling the top row must keep the neighbouring rows on screen.
+    tap("RuleProxy NetCheck")
+    find("已选 2 项")
+    find("关联浏览器")
+    tap("RuleProxy NetCheck")
+    find("已选 3 项")
+    find("为 Web Notes 选择节点")
+    tap("Web Notes")
+    find("已选 2 项")
+    tap("‹  返回")
+    tap("首页")
+    tap("启动")
+    find("停止")
+    probe("C")
+    config = json.loads(adb("exec-out", "run-as", PKG, "cat", "files/core/config.yaml"))
+    assert "sub-rules" not in config
+    tap("停止")
+    find("启动")
+    print("PASS VPN node pin, persisted scope, default change without reconnect, clear and follow")
+
+
+def main():
+    assert os.environ.get("GITHUB_ACTIONS") == "true" and PKG == "org.ruleproxy.android.debug"
+    assert adb("shell", "getprop", "ro.kernel.qemu") == "1"
+    assert adb("shell", "id", "-u") == "2000"
+    adb("install", "--no-incremental", "-r", Path(os.environ["RUNNER_TEMP"]) / "netcheck/netcheck.apk")
+    adb("install", "--no-incremental", "-r", Path(os.environ["RUNNER_TEMP"]) / "netcheck/web.apk")
+    try:
+        with peers():
+            assign()
+    except BaseException:
+        screenshot("14-nodes-failure")
+        print("Fixture UI", snap.get("ui"))
+        subprocess.run(["adb", "shell", "run-as", PKG, "tail", "-n", "12", "files/error.log"], timeout=5)
+        raise
+    finally:
+        adb("uninstall", WEB)
+        adb("uninstall", PROBE)
+        # The original acceptance suite requires a fresh VPN consent prompt.
+        adb("uninstall", PKG)
+        adb("shell", "rm", "-f", "/sdcard/Download/RP-nodes.yaml")
+        adb("install", "--no-incremental", "-r", "-g", "app/build/outputs/apk/debug/app-debug.apk")
+
+
+if __name__ == "__main__":
+    main()

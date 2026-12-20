@@ -11,6 +11,7 @@ from zipfile import ZipFile
 
 from acceptance import Handler, ThreadingHTTPServer, traffic
 import secure_dns
+import app_nodes
 
 BASE = "/data/local/tmp/rp-accept"
 FILES = Path("app/build/ci-inputs")
@@ -156,12 +157,16 @@ def check_engine(mode, fixture=None, crash=False, resolver=None):
     fixture = fixture or mode
     cfg = json.loads((FILES / (fixture + ".json")).read_text())
     for node in cfg["proxies"]:
-        if node.get("name") in {"A","B"}:
+        if not fixture.startswith("NODES-") and node.get("name") in {"A","B"}:
             node.update(type="http", server="10.0.2.2", port=18880)
+    if fixture.startswith("NODES-"):
+        cfg["log-level"] = "debug"
     if fixture == "SCOPED-TPROXY":
         cfg["hosts"] = {"scope.test": "192.0.2.123"}
         cfg["dns"]["use-hosts"] = True
     daemon = json.loads((FILES / (fixture + ".root.json")).read_text())
+    if fixture.startswith("NODES-"):
+        assigned = app_nodes.bind_apps(shell, mode, cfg, daemon)
     if resolver is not None:
         secure_dns.configure(shell, cfg, daemon)
     (TEMP / "daemon.json").write_text(json.dumps(daemon))
@@ -201,7 +206,25 @@ def check_engine(mode, fixture=None, crash=False, resolver=None):
             assert before["iptables -t mangle -S"] != during["iptables -t mangle -S"]
         else:
             assert shell("test -e /sys/class/net/rp0 && echo present") == "present"
-        if resolver is not None:
+        if fixture.startswith("NODES-"):
+            try:
+                app_nodes.check_app(shell, mode, "org.ruleproxy.netcheck", "B")
+                app_nodes.check_exit(lambda cmd: as_uid(2000,cmd), f"{mode} UID 2000", "A")
+                app_nodes.check_app(shell, mode, "org.ruleproxy.second", "C")
+                app_nodes.check_web(shell, mode)
+                app_nodes.check_app(shell, mode, "org.ruleproxy.netcheck", "B")
+            except AssertionError:
+                print(shell(f"tail -150 {BASE}/active/error.log | grep -Ei 'error|warning|process|uid|app[.]example|198[.]18[.]10[.]17|RuleProxyApp' | tail -25"))
+                print("Selection", shell(f"ip -4 route get 198.18.10.17 uid {assigned[10324]}"), cfg["rules"], cfg["sub-rules"], flush=True)
+                # The AVD has both synthetic and real UIDs. Record each policy
+                # verdict on failure instead of inferring the cause from nc.
+                for who in (2000, *assigned.values()):
+                    print("Probe",who,as_uid(who,"id; printf rp-route | timeout 4 toybox nc -4 -u -w 2 -W 2 -q 1 198.18.10.17 18888 2>&1 || true"),flush=True)
+                print("Filter counters",shell("for table in raw mangle filter nat; do iptables -t $table -nvxL | grep -E 'rp0|mihomo|REJECT|DROP|uidmatch|owner UID'; done | tail -55"))
+                print("Network rules",shell("ip rule show | head -35"))
+                print("Android policy",shell("logcat -d -t 400 | grep -iE 'avc: denied|netd|bpf|trafficcontroller' | tail -15 || true"))
+                raise
+        elif resolver is not None:
             try:
                 secure_dns.exercise(shell, resolver, fixture)
             except AssertionError:
@@ -273,6 +296,17 @@ def main():
         threading.Thread(target=server.serve_forever,daemon=True).start()
         try:
             settle_network()
+            adb("install","--no-incremental","-r",TEMP/"netcheck/netcheck.apk")
+            adb("install","--no-incremental","-r",TEMP/"netcheck/second.apk")
+            adb("install","--no-incremental","-r",TEMP/"netcheck/web.apk")
+            try:
+                with app_nodes.peers():
+                    for mode in ("TPROXY","TUN"):
+                        check_engine(mode, "NODES-" + mode)
+            finally:
+                adb("uninstall",app_nodes.WEB)
+                adb("uninstall","org.ruleproxy.second")
+                adb("uninstall","org.ruleproxy.netcheck")
             for mode in ("TPROXY","TUN"):
                 check_engine(mode)
             check_engine("TPROXY","FAKE")
@@ -286,8 +320,15 @@ def main():
             server.shutdown()
             if data!="0":
                 shell("svc data enable")
-            adb("unroot")
-            adb("wait-for-device")
+            # adbd may disconnect before the console acknowledges the request.
+            for _ in range(3):
+                try:
+                    adb("unroot")
+                except subprocess.CalledProcessError:
+                    time.sleep(1)
+                adb("wait-for-device")
+                if shell("id -u")=="2000":
+                    break
     assert shell("id -u")=="2000"
 
 

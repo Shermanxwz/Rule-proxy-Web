@@ -152,10 +152,45 @@ public final class Check extends Instrumentation {
         }
     }
 
+    // The matching GitHub-hosted test server only speaks two synthetic replies.
+    // Exercise unconnected, wildcard-bound UDP as used by QUIC clients as well
+    // as TCP. Do not bind either socket to a particular Android Network.
+    private void route(Bundle result) throws Exception {
+        awaitDefaultNetwork(result);
+        InetAddress dest = InetAddress.getByName("198.18.10.17");
+        try (Socket socket = new Socket()) {
+            socket.connect(new java.net.InetSocketAddress(dest, 8080), 4000);
+            socket.setSoTimeout(5000);
+            socket.getOutputStream().write(("GET /pinned HTTP/1.1\r\nHost: app.example.net\r\n"
+                    + "Connection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+            BufferedReader input = new BufferedReader(new InputStreamReader(
+                    socket.getInputStream(), StandardCharsets.US_ASCII));
+            for (String line; (line = input.readLine()) != null;) {
+                if (line.matches("exit-[ABC]")) result.putString("tcp", line);
+            }
+        }
+        try (DatagramSocket socket = new DatagramSocket()) {
+            socket.setSoTimeout(5000);
+            byte[] data = "rp-route".getBytes(StandardCharsets.US_ASCII);
+            socket.send(new DatagramPacket(data, data.length, dest, 18888));
+            DatagramPacket reply = new DatagramPacket(new byte[32], 32);
+            socket.receive(reply);
+            if (!dest.equals(reply.getAddress()) || reply.getPort() != 18888)
+                throw new IllegalStateException("unexpected sender");
+            String value = new String(reply.getData(), 0, reply.getLength(), StandardCharsets.US_ASCII);
+            if (value.matches("exit-[ABC]")) result.putString("udp", value);
+        }
+    }
+
     @Override public void onStart() {
         Bundle result = new Bundle();
         int status = Activity.RESULT_CANCELED;
         try {
+            if ("route".equals(operation)) {
+                route(result);
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
             if (!valid(name)) throw new IllegalArgumentException();
             InetAddress loopback = InetAddress.getByName("127.0.0.1");
             try (DatagramSocket dns = new DatagramSocket(DNS, loopback);

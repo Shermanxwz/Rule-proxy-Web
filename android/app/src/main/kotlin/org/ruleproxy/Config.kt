@@ -20,7 +20,9 @@ internal data class Policy(
     val mode: Mode, val ipv6: Boolean, val prefer6: Boolean,
     val apps: Set<String>?, val uids: List<Int>, val self: Int, val sharing: List<String>,
     val strictPrivateDns: Boolean = false,
-    val packageUids: Map<String,Int> = emptyMap()
+    val packageUids: Map<String,Int> = emptyMap(),
+    val nodes: Map<Int,String> = emptyMap(),
+    val browsers: Map<Int,Map<String,String?>> = emptyMap()
 )
 
 // Resolve the exact selection once, including packages restored from another
@@ -46,6 +48,10 @@ internal class Ports {
         }
         error("No free ports")
     }
+    private val browserPorts=mutableMapOf<Int,Int>()
+    fun browserPort(uid: Int): Int = browserPorts.getOrPut(uid) { reserve() }
+    private val appPorts=mutableMapOf<String,Int>()
+    fun appPort(node: String): Int = appPorts.getOrPut(node) { reserve() }
     val api = reserve()
     val mixed = reserve()
     val probe = reserve()
@@ -169,6 +175,7 @@ internal fun compileDns(raw: Map<*, *>?, policy: Policy): Map<String, Any> {
 }
 
 internal fun Profile.runtime(p: Ports, policy: Policy): Fields {
+    val appRoutes=AppRoutes(this,policy,p)
     val groups = source.entriesFor("proxy-groups")
     val candidates = listOf(active) + (names - active)
     fun selector(name: String) = mapOf("type" to "select","name" to name,"hidden" to (name == PROBE),
@@ -177,6 +184,7 @@ internal fun Profile.runtime(p: Ports, policy: Policy): Fields {
         mapOf("name" to PROBE, "type" to "http", "port" to p.probe, "listen" to "127.0.0.1",
             "proxy" to PROBE, "users" to listOf(mapOf("username" to "probe", "password" to p.password)))
     )
+    listeners.addAll(appRoutes.listeners)
     val tun = policy.mode == Mode.TUN
     if (policy.mode == Mode.TPROXY) listeners.add(mapOf("name" to "RPTransparent","type" to "tproxy",
         "port" to p.transparent,"listen" to if (policy.ipv6) "::" else "0.0.0.0","udp" to true))
@@ -228,11 +236,11 @@ internal fun Profile.runtime(p: Ports, policy: Policy): Fields {
             fields[target] = when (val action = fields[target]) {
                 "DIRECT","REJECT","REJECT-DROP","PASS" -> action
                 in dnsAliases -> if (dns["enable"]!=false) DNS else action
-                else -> SELECT
+                else -> appRoutes.target
             }
             add(fields.joinToString(","))
         }
-        if (rules.none { it.startsWith("MATCH,",true) }) add("MATCH,$SELECT")
+        if (rules.none { it.startsWith("MATCH,",true) }) add("MATCH,${appRoutes.target}")
     }
     return linkedMapOf<String,Any>(
         "mixed-port" to p.mixed, "allow-lan" to false, "bind-address" to "127.0.0.1",
@@ -247,7 +255,13 @@ internal fun Profile.runtime(p: Ports, policy: Policy): Fields {
         "dns" to dns, "listeners" to listeners, "rules" to routing,
         "proxies" to (proxies.map {
             if (it.name in names && policy.prefer6 && policy.ipv6) it + ("ip-version" to "ipv6-prefer") else it
-        } + listOf(mapOf("name" to DNS,"type" to "dns"))),
-        "proxy-groups" to (groups + listOf(selector(PROBE),selector(SELECT)))
-    ).apply { if (tunnel!=null) put("tun",tunnel) }
+        } + listOf(mapOf("name" to DNS,"type" to "dns")) + listOfNotNull(appRoutes.adapter.takeIf { appRoutes.enabled })),
+        "proxy-groups" to (groups + listOf(selector(PROBE),selector(SELECT)) + appRoutes.groups)
+    ).apply {
+        if (tunnel!=null) put("tun",tunnel)
+        if (appRoutes.enabled) {
+            put("sub-rules",mapOf(appRoutes.target to appRoutes.path))
+            if (policy.mode!=Mode.VPN) put("find-process-mode","strict")
+        }
+    }
 }

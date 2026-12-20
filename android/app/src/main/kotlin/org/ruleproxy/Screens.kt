@@ -244,9 +244,10 @@ private fun Section(title: String) {
 }
 
 @Composable
-private fun ScopeChoice() {
+private fun ScopeChoice(standalone: Boolean=false) {
     Segment(listOf(text("选中应用","Selected apps"),text("全部应用 · 全局","All apps")),
-        if (Store.all) 1 else 0, Store.idle && !Store.working) {
+        if (Store.all) 1 else 0, Store.idle && !Store.working,
+        if (standalone) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.background) {
         Store.all=it==1
         Store.savePrefs()
         Store.message=""
@@ -457,16 +458,22 @@ internal fun Settings(navigate:(Int)->Unit) {
     }
 }
 
-private data class AppItem(val info: ApplicationInfo,val label: String)
+private data class AppItem(val info: ApplicationInfo,val label: String,val web: WebApp?)
 
 @Composable
 internal fun Apps() {
-    Panel {
-        ScopeChoice()
-        if (Store.all) Text(text("保留了 ${Store.apps.size} 个已选应用，切回后可以继续使用。",
-            "Your ${Store.apps.size} selected apps are kept when switching back."),color=muted,fontSize=13.sp,lineHeight=19.sp)
+    ScopeChoice(standalone=true)
+    if (Store.all) {
+        Text(text("已保留 ${Store.apps.size} 个应用的选择和节点设置。","Selections and nodes for ${Store.apps.size} apps are saved."),
+            color=muted,fontSize=13.sp,lineHeight=19.sp)
+        return
     }
-    if (Store.all) return
+    val focus=LocalFocusManager.current
+    val profile=Store.profile
+    val editable=Store.idle && !Store.working
+    val supported=Store.mode!=Mode.VPN || Build.VERSION.SDK_INT>=29
+    var link by remember(Store.active) { mutableStateOf<AppItem?>(null) }
+    var picking by rememberSaveable(Store.active) { mutableStateOf<String?>(null) }
     val app=Store.app
     var search by remember { mutableStateOf("") }
     var items by remember { mutableStateOf(listOf<AppItem>()) }
@@ -487,18 +494,14 @@ internal fun Apps() {
             merged.values.filter { it.packageName!=app.packageName && it.enabled }
                 .map { info ->
                     val label=runCatching { info.loadLabel(pm).toString() }.getOrDefault(info.packageName)
-                    AppItem(info,label.ifBlank { info.packageName })
+                    AppItem(info,label.ifBlank { info.packageName },pm.webApp(info.packageName))
                 }.sortedBy { it.label.lowercase() }
         }
         loading=false
     }
     Spacer(Modifier.height(10.dp))
-    OutlinedTextField(search,{ search=it },singleLine=true,modifier=Modifier.fillMaxWidth(),
-        shape=RoundedCornerShape(16.dp),label={ Text(text("搜索名称或包名","Search apps or packages")) },
-        trailingIcon={
-            if (search.isNotBlank()) TextButton({ search="" }) { Text(text("清空","Clear")) }
-        })
-    Row(Modifier.fillMaxWidth().padding(vertical=10.dp,horizontal=6.dp),horizontalArrangement=Arrangement.SpaceBetween) {
+    ScopeSearch(search) { search=it }
+    Row(Modifier.fillMaxWidth().padding(vertical=12.dp,horizontal=6.dp),horizontalArrangement=Arrangement.SpaceBetween) {
         Text(text("已选 ${Store.apps.size} 项","${Store.apps.size} selected"),color=accent,fontWeight=FontWeight.Medium,fontSize=13.sp,lineHeight=18.sp)
         Text(text("未选应用直连","Other apps bypass"),color=muted,fontSize=13.sp,lineHeight=18.sp)
     }
@@ -524,18 +527,72 @@ internal fun Apps() {
             }
         }
     }
-    val visible=items.filter { it.label.contains(search,true) || it.info.packageName.contains(search,true) }
-        .sortedByDescending { it.info.packageName in Store.apps }
+    val selectedApps=Store.apps
+    val byUid=remember(items,selectedApps) {
+        items.filter { it.info.packageName in selectedApps }.groupBy({ it.info.uid },{ it.info.packageName })
+    }
+    // Group selections on entry and on each new search. Re-sorting while
+    // tapping moves the keyed row and can jump an entire screen away.
+    val visible=remember(items,search) {
+        val term=search.trim()
+        items.filter { it.label.contains(term,true) || it.info.packageName.contains(term,true) || it.web?.site?.contains(term,true)==true }
+            .sortedByDescending { it.info.packageName in selectedApps }
+    }
     val scroll=rememberLazyListState()
     LaunchedEffect(search) { scroll.scrollToItem(0) }
     if (visible.isEmpty() && items.isNotEmpty())
         Text(text("没有匹配的应用","No matching apps"),color=muted,fontSize=14.sp)
+    if (editable) link?.let { item ->
+        val web=checkNotNull(item.web)
+        AlertDialog(containerColor=MaterialTheme.colorScheme.surface,onDismissRequest={ link=null },
+            title={ Text(text("同时选中 ${web.label}？","Also select ${web.label}?")) },
+            text={ Text(text("${item.label} 通过 ${web.label} 联网。其他网站会按浏览器的设置分流。",
+                "${item.label} uses ${web.label}. Other sites opened in the browser will follow its proxy settings.")) },
+            confirmButton={ TextButton({
+                if (Store.idle && !Store.working) {
+                    Store.apps=Store.apps+item.info.packageName+web.browser
+                    Store.savePrefs()
+                    if (profile!=null && supported && profile.names.size>1) picking=item.info.packageName
+                }
+                link=null
+            }) { Text(text("同时选中","Select both")) } },
+            dismissButton={ TextButton({ link=null }) { Text(text("取消","Cancel")) } })
+    }
+    if (picking!=null && profile!=null && editable) {
+        items.firstOrNull { it.info.packageName==picking && it.info.packageName in selectedApps }?.let { item ->
+            val pkg=item.info.packageName
+            val members=byUid[item.info.uid].orEmpty().toMutableSet()
+            if (item.web!=null) items.filter { it.info.packageName in selectedApps &&
+                it.web==item.web }.mapTo(members) { it.info.packageName }
+            AppNodePicker(item.label,pkg,icons[pkg],members,profile,
+                supported && (!isWebApk(pkg) || item.web!=null),item.web) {
+                picking=null
+            }
+        }
+    }
+    val width=androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+    val compact=width<360 || androidx.compose.ui.platform.LocalDensity.current.fontScale>1.18f
     LazyColumn(state=scroll,modifier=Modifier.fillMaxWidth().clip(radius).background(MaterialTheme.colorScheme.surface),
         contentPadding=PaddingValues(vertical=4.dp)) {
         items(visible,key={it.info.packageName}) { item ->
             val pkg=item.info.packageName
-            val selected=pkg in Store.apps
-            val enabled=Store.idle && !Store.all && !Store.working
+            val selected=pkg in selectedApps
+            val uid=item.info.uid
+            val assigned=Store.appNodes[pkg]
+            val web=item.web
+            val needsBrowser=web!=null && web.browser !in selectedApps
+            val canPin=selected && profile!=null && uid>0 && uid!=AID_DNS && uid!=AID_DNS_TETHER &&
+                (assigned!=null || supported && profile.names.size>1 && (!isWebApk(pkg) || web!=null))
+            val below=compact && assigned!=null && canPin
+            val sub=when {
+                web!=null -> "${web.label} · ${web.site}"
+                isWebApk(pkg) -> text("未识别到宿主浏览器","Unknown browser host")
+                else -> pkg
+            }
+            val open: ()->Unit={
+                focus.clearFocus()
+                if (needsBrowser) link=item else picking=pkg
+            }
             val icon by produceState<ImageBitmap?>(icons[pkg],pkg) {
                 if (value==null) {
                     val loaded=withContext(Dispatchers.IO) {
@@ -548,19 +605,42 @@ internal fun Apps() {
                     if (loaded!=null) { icons[pkg]=loaded; value=loaded }
                 }
             }
-            Row(Modifier.fillMaxWidth().background(if(selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
-                .toggleable(selected,enabled,role=Role.Checkbox) {
-                Store.apps=if (it) Store.apps+pkg else Store.apps-pkg
-                Store.savePrefs()
-            }.padding(horizontal=14.dp,vertical=11.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=gap) {
-                if (icon!=null) Image(icon!!,null,Modifier.size(38.dp))
-                else Spacer(Modifier.size(38.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(item.label,fontSize=15.sp,lineHeight=21.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
-                    Text(pkg,color=muted,fontSize=12.sp,lineHeight=18.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+            Row(Modifier.fillMaxWidth().toggleable(selected,editable,role=Role.Checkbox) {
+                if (it && needsBrowser) {
+                    focus.clearFocus()
+                    link=item
+                    return@toggleable
                 }
-                Checkbox(selected,null,enabled=enabled)
+                val inherited=byUid[uid]?.firstNotNullOfOrNull { name -> Store.appNodes[name] } ?:
+                    web?.let { dest -> items.firstNotNullOfOrNull { other ->
+                        if (other.web==dest) Store.appNodes[other.info.packageName] else null
+                    } }
+                Store.apps=if (it) Store.apps+pkg else Store.apps-pkg
+                if (it && inherited!=null) Store.assignNode(setOf(pkg),inherited) else Store.savePrefs()
+            }.padding(start=12.dp).heightIn(min=68.dp),verticalAlignment=Alignment.CenterVertically) {
+                val size=if (compact) 32.dp else 36.dp
+                if (icon!=null) Image(icon!!,null,Modifier.size(size)) else Spacer(Modifier.size(size))
+                Column(Modifier.weight(1f).padding(start=10.dp,end=6.dp,top=10.dp,bottom=10.dp)) {
+                    Text(item.label,fontSize=15.sp,lineHeight=22.sp,fontWeight=FontWeight.Medium,maxLines=1,overflow=TextOverflow.Ellipsis)
+                    if (!below || search.isNotBlank() || web!=null)
+                        Text(sub,color=muted,fontSize=12.sp,lineHeight=18.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                    if (below && profile!=null && !needsBrowser)
+                        NodeChip(item.label,assigned,assigned!=null && assigned !in profile.names,editable,open)
+                }
+                if (selected && needsBrowser) {
+                    TextButton(open,enabled=editable) { Text(text("关联浏览器","Link browser"),fontSize=13.sp) }
+                } else if (canPin && !below && profile!=null) {
+                    Box(Modifier.widthIn(max=when { compact -> 84.dp; width>=420 -> 152.dp; else -> 116.dp })) {
+                        NodeChip(item.label,assigned,assigned!=null && assigned !in profile.names,editable,open)
+                    }
+                }
+                Box(Modifier.size(48.dp),contentAlignment=Alignment.Center) {
+                    Checkbox(selected,null,enabled=editable,
+                        colors=CheckboxDefaults.colors(uncheckedColor=MaterialTheme.colorScheme.outline))
+                }
             }
+            if (item!=visible.last()) HorizontalDivider(Modifier.padding(start=58.dp),
+                color=MaterialTheme.colorScheme.outlineVariant.copy(alpha=.7f))
         }
     }
 }
