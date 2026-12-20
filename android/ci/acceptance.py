@@ -150,6 +150,15 @@ def tree():
     if "<hierarchy" not in xml or "</hierarchy>" not in xml:
         return []
     root=ET.fromstring(xml[xml.index("<hierarchy"):xml.index("</hierarchy>")+12])
+    # Some API 33 accessibility trees expose a label with an
+    # empty rectangle but keep its real touch target on the parent.
+    for parent in root.iter("node"):
+        if parent.get("clickable")!="true" or parent.get("bounds")=="[0,0][0,0]":
+            continue
+        for child in parent:
+            if (child.get("package")==PKG and child.get("text")
+                    and child.get("bounds")=="[0,0][0,0]"):
+                child.set("bounds",parent.get("bounds"))
     nodes=[x.attrib for x in root.iter("node")]
     snap["ui"]=[x["text"] for x in nodes if x["text"] and x.get("password")!="true"]
     return nodes

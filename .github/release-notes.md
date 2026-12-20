@@ -5,6 +5,7 @@
 - 停止代理，进入「设置 → 接管范围 → 选择应用」，点已选应用旁的「默认」即可指定节点。点「跟随默认」撤销。TPROXY ROOT、TUN ROOT 和 Android 10 及以上的 VPN Service 均支持。
 - 网页应用支持识别 Chromium WebAPK 的宿主浏览器。请同时选中两者。同一浏览器中，匹配该域名和端口的连接共用指定节点，包括普通标签页。
 - 切换默认节点时，指定了节点的应用保持原选择。「全部应用」会暂停这些指定，切回后恢复。设置只保存在当前设备和配置中，直连、拒绝和 DNS 规则保持原样。
+- 部分 ReDroid 容器无法通过系统接口获取应用归属。VPN 模式会在容器允许的范围内核对当前连接，不需要 Root。开启指定节点后，归属无法确认的连接会被拦截，以免走错节点。
 
 - Root 守护升级到 `asteriskd 2.5.3`，改善 Android 切换网络和重新验证期间的连接。TPROXY 提前处理代理标记。开启 IPv6 时，兼容的纯 IPv4 网络可为接管范围内的 UID 提供临时 IPv6 路由。
 - 修复 TUN ROOT 下路由器提供内网 DNS 时网页可能打不开的问题。只补充接管范围内的普通 DNS 查询，其他局域网访问保持直连。
@@ -18,6 +19,7 @@
 - Stop the proxy, open Settings → App scope → Choose apps and tap Default next to a selected app. Pick a node or choose Follow default to reset it. Available in TPROXY ROOT, TUN ROOT and VPN Service on Android 10+.
 - Select the host browser alongside a Chromium WebAPK to route its recognized site. Regular tabs in that browser visiting the same hostname and port share this route.
 - Pinned apps keep their node when the default changes. All apps suspends pins until you switch back. Assignments stay on this device per profile. Direct, reject and DNS rules still apply.
+- On ReDroid hosts with missing socket diagnostics, VPN mode can identify a flow from readable socket tables without requesting root. When pins are active, unresolved connections are blocked to avoid sending traffic through the wrong node.
 
 - Updated the Root supervisor to `asteriskd 2.5.3` for network handovers and Android validation. TPROXY handles marked traffic earlier and can provide UID-scoped routes on supported IPv4-only networks when IPv6 is enabled.
 - TUN ROOT now handles plain DNS for the selected scope when Android receives a local resolver address from a router. Other LAN connections retain their usual route.
