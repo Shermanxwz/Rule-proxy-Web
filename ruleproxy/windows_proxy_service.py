@@ -214,7 +214,12 @@ def load_deployment(root: Path, *, secure=True) -> dict:
     engine_root = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "ProxiFyre"
     if os.path.normcase(value.get("proxifyre_root", "")) != os.path.normcase(str(engine_root)):
         raise ProxyError("invalid_deployment", "ProxiFyre 安装位置无效。")
-    required = {"python/python.exe", "ruleproxy/windows_proxy_service.py", "ruleproxy/windows_proxy_policy.py"}
+    from ruleproxy.windows_proxy_pins import ENGINE_FILES, PROXIFYRE_VERSION
+    if value.get("proxifyre_version") != PROXIFYRE_VERSION:
+        raise ProxyError("setup_required", "需要升级 Windows 控制服务与 ProxiFyre，请运行新版 Setup-Windows.cmd。")
+    required = {"python/python.exe", "ruleproxy/windows_proxy_service.py", "ruleproxy/windows_proxy_policy.py",
+                "ruleproxy/windows_proxy_pins.py", "ruleproxy/windows_proxy_client.py",
+                "ruleproxy/windows_proxy_runtime.py"}
     if "global_backend_version" in value:
         expected_state = Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "RuleProxy-Web/global"
         if (type(value["global_backend_version"]) is not int or value["global_backend_version"] != 1
@@ -226,9 +231,8 @@ def load_deployment(root: Path, *, secure=True) -> dict:
                      "ruleproxy/windows_global_dns.py", "ruleproxy/windows_global_qualification.py"}
     if not required.issubset(value.get("files", {})):
         raise ProxyError("invalid_deployment", "Windows 安装清单缺少控制组件。")
-    engine_required = {"ProxiFyre.exe", "socksify.dll", "ProxiFyre.Configuration.dll", "Topshelf.dll", "NLog.dll", "NLog.config"}
-    if not engine_required.issubset(value.get("proxifyre_files", {})):
-        raise ProxyError("invalid_deployment", "Windows 安装清单缺少代理组件。")
+    if value.get("proxifyre_files") != ENGINE_FILES:
+        raise ProxyError("invalid_deployment", "ProxiFyre 安装清单与官方 MSI 不符，请运行 Setup-Windows.cmd。")
     for base, entries in ((root, value["files"]), (engine_root, value["proxifyre_files"])):
         if not isinstance(entries, dict) or not 1 <= len(entries) <= 4096:
             raise ProxyError("invalid_deployment", "Windows 安装文件清单无效。")
@@ -331,7 +335,9 @@ class ServiceControl:
                     actual = actual[:1]
                 if ([os.path.normcase(item) for item in actual] != [os.path.normcase(item) for item in command]
                         or (config.account or "").lower() not in {"localsystem", "nt authority\\system"}
-                        or config.type != 0x10):
+                        or config.type != 0x10
+                        or (name == policy.ENGINE_SERVICE_NAME and
+                            (config.start != 3 or (config.dependencies or "").casefold() != "ndisrd"))):
                     raise ProxyError("unsafe_service", "Windows 服务注册与固定组件不一致，请修复安装。")
             finally:
                 self.api.CloseServiceHandle(service)

@@ -186,8 +186,8 @@ foreach ($ownedProcess in Get-CimInstance Win32_Process) {
 # Protected deployment validation still needs ProxiFyre: finish this check
 # before the official uninstaller or residual cleanup can remove that root.
 Restore-OwnerSystemProxy
-$bundle = Join-Path $root 'installers\ProxiFyre-2.6.4-win-x64-setup.exe'
-if ((Get-FileHash -LiteralPath $bundle -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'afaf3ac8a2069f9653adb1b4a63b31d1edd8aa109ccdc367cf0d4462e78f5027') { throw 'Fixed official uninstall setup failed verification' }
+$bundle = Join-Path $root 'installers\ProxiFyre-2.11.0-win-x64-setup.exe'
+if ((Get-FileHash -LiteralPath $bundle -Algorithm SHA256).Hash.ToLowerInvariant() -ne '4ffa415134d8ff3983b2cfa594bf7c2460751a97f19cdf7b7d4b7d7f401e5d7e') { throw 'Fixed official uninstall setup failed verification' }
 $log = Join-Path $env:ProgramData 'RuleProxy-Web\uninstall-burn.log'
 # Burn unregisters its own ARP entry; permanent shared VC/NDIS are retained.
 $process = Start-Process -FilePath $bundle -ArgumentList ('/uninstall /quiet /norestart /log "' + $log + '"') -PassThru

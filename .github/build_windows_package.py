@@ -178,7 +178,7 @@ def release_notes(zip_name: str, digest: str, **_legacy) -> str:
             'Standard and administrator startup are supported without changing UAC; the panel and selected '
             'applications inherit the current account token. Elevated HTTP access is limited to that account. '
             'Import your own YAML through the Web panel. No user configuration or node credential is included.\n'
-            'Backend: ProxiFyre 2.6.4 + Mihomo 1.19.35, no TUN. Dependencies are included for offline setup. '
+            'Backend: ProxiFyre 2.11.0 + Mihomo 1.19.35, no TUN. Dependencies are included for offline setup. '
             'Path rules also affect other matching instances; UDP 53 and system DNS can go direct, '
             'IPv6 fragments can go direct, and engine failure can restore direct access. '
             'See the included README.md for routing and fault boundaries. '
