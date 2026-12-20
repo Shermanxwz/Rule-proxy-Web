@@ -13,6 +13,7 @@ import socket
 import sys
 import threading
 import time
+import traceback
 import urllib.parse
 import webbrowser
 
@@ -285,7 +286,13 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, self.state_payload())
         except (ValueError, TypeError, OSError, RuntimeError) as exc:
             self.reply(400, {"error": str(exc)})
-        except Exception:
+        except Exception as exc:
+            # Record frame locations only. Paths, exception messages and
+            # request contents can include private profile or node data.
+            frames = " ".join(f"{frame.f_code.co_name}:{line}"
+                              for frame, line in traceback.walk_tb(exc.__traceback__))
+            if sys.stderr is not None:
+                print(f"PanelFailure {type(exc).__name__} {frames}", file=sys.stderr, flush=True)
             self.reply(500, {"error": "操作未完成。启动失败时不会启动应用；运行中发生故障时不保证阻止直连。请查看本机 panel.log 或运行终端。"})
 
 

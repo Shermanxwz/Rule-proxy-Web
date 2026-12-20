@@ -1112,6 +1112,14 @@ print(os.getpid(), child.pid)
         result["status"] = "passed"
     except Exception as exc:
         result.update(status="failed", error=str(exc), traceback=traceback.format_exc()[-12000:])
+        try:
+            with (LAB / "actors/panel-stdio.log").open("rb") as stream:
+                stream.seek(max(0, stream.seek(0, 2) - 8192))
+                frames = re.findall(rb"(?m)^PanelFailure [A-Za-z_]+(?: [A-Za-z0-9_<>]+:[0-9]+)+\r?$",
+                                    stream.read())
+                result["panel_failures"] = [line.decode("ascii").rstrip() for line in frames[-3:]]
+        except OSError:
+            pass
     finally:
         if panel is not None and panel.poll() is None:
             try:

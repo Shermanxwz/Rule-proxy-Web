@@ -199,7 +199,7 @@ def _enable_locked(directory, port, watchdog_session):
     try:
         if kind == 'wininet':
             from .windows_wininet import set_flags
-            set_flags(data['connection_flags']['target'])
+            set_flags(data['connection_flags']['target'], data['target'])
         write(data['target'])
         if kind == 'wininet':
             if query_flags() != data['connection_flags']['target']:
@@ -271,16 +271,16 @@ def _journal(raw, kind, ours):
         raise SystemProxyError('系统代理恢复记录损坏或不匹配；记录已保留，请检查系统代理设置。') from error
 
 
-def _finish_win_restore(previous, changed, flags, read):
+def _finish_win_restore(previous, changed, flags, read, target):
     """Refresh connection mode before verifying the final registry values."""
     from .windows_wininet import query_flags, set_flags
-    set_flags(flags)
+    set_flags(flags, changed)
     if query_flags() != flags:
         raise SystemProxyError('Windows 代理连接标志恢复未能确认，恢复记录已保留。')
     observed = read()
     # Fresh profiles can acquire disabled/empty defaults during refresh.
     # Restore the original key presence without a second refresh cycle.
-    # Only normalize equivalent defaults, never a nonempty endpoint.
+    # Undo only equivalent defaults or literal markers from our transaction.
     defaults = {'ProxyServer': ['', 1], 'ProxyOverride': ['', 1], 'AutoConfigURL': ['', 1]}
     if not flags & 2:
         defaults['ProxyEnable'] = [0, 4]
@@ -288,6 +288,12 @@ def _finish_win_restore(previous, changed, flags, read):
     for key, default in defaults.items():
         old, now = previous[key], observed[key]
         if key in changed and ((old is None and now == default) or (old == default and now is None)):
+            corrections[key] = old
+    for key in ('ProxyServer', 'ProxyOverride', 'AutoConfigURL'):
+        if key not in changed:
+            continue
+        old, now = previous[key], observed[key]
+        if old != now and (now == target[key] or (old and now and old[0] == now[0] and now[1] == 1)):
             corrections[key] = old
     if previous['AutoDetect'] is not None and observed['AutoDetect'] is None:
         corrections['AutoDetect'] = previous['AutoDetect']
@@ -319,7 +325,7 @@ def _restore_values(data, target, read, write):
                if current.get(key) == target[key] and current.get(key) != value}
     if changes or data['kind'] == 'wininet':
         write(changes)
-        observed = _finish_win_restore(previous, changes, flags['previous'], read) if flags else read()
+        observed = _finish_win_restore(previous, changes, flags['previous'], read, target) if flags else read()
         if any(observed.get(key) != value for key, value in changes.items()):
             details = ' ' + _win_readback_details(previous, observed) if data['kind'] == 'wininet' else ''
             raise SystemProxyError('系统代理恢复未能回读确认，恢复记录已保留。' + details)

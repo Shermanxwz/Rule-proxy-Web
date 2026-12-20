@@ -9,6 +9,7 @@ No TUN, system proxy, DNS, route, firewall, driver, or service is configured.
 """
 from __future__ import annotations
 
+from contextlib import ExitStack
 import ipaddress
 import json
 from pathlib import Path
@@ -119,10 +120,26 @@ def _dns_response(query, node):
     return header + question + answer, ".".join(labels) + ".", query_type, answer_ip
 
 
-def _unused_port():
-    with socket.socket() as connection:
-        connection.bind(("127.0.0.1", 0))
-        return connection.getsockname()[1]
+def _listener_ports():
+    # Mihomo needs both transports. A TCP-only ephemeral allocation can
+    # overlap a UDP listener, or the fixture's own upstreams on a fresh VM.
+    ports = {}
+    with ExitStack() as held:
+        for node in NODES:
+            for _ in range(24):
+                try:
+                    tcp = held.enter_context(socket.socket())
+                    tcp.bind(("127.0.0.1", 0))
+                    port = tcp.getsockname()[1]
+                    udp = held.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
+                    udp.bind(("127.0.0.1", port))
+                except OSError:
+                    continue
+                ports[node] = port
+                break
+            else:
+                raise OSError("could not allocate a disposable TCP/UDP listener")
+    return ports
 
 
 class Fixture:
@@ -145,11 +162,6 @@ class Fixture:
         self.dns_ports = (53, 39017)
         self.nonce = secrets.token_hex(16)
         self.ports = {}
-        for node in NODES:
-            port = _unused_port()
-            while port in self.ports.values():
-                port = _unused_port()
-            self.ports[node] = port
         self.process = None
         self.log = None
         self.readiness = {}
@@ -174,7 +186,15 @@ class Fixture:
                 listener.settimeout(.2)
                 self._listeners[node] = listener
                 self._thread(self._accept, node, listener)
-            self.start_proxy()
+            self.ports = _listener_ports()
+            try:
+                self.start_proxy()
+            except TimeoutError as exc:
+                # Only unadvertised fixture ports may be reassigned. The
+                # first health process was closed by start_proxy on failure.
+                print("Replacing initial health fixture ports:", exc, flush=True)
+                self.ports = _listener_ports()
+                self.start_proxy()
             return self
         except BaseException:
             self.close()
@@ -441,7 +461,7 @@ class Fixture:
                 if all(readiness.values()):
                     return {"started": True, "pid": self.process.pid, "readiness": self.readiness}
                 time.sleep(.1)
-            raise TimeoutError("owned A/B Mihomo readiness timeout")
+            raise TimeoutError(f"owned A/B Mihomo readiness timeout: {self.readiness}")
         except BaseException:
             self.stop_proxy()
             raise
