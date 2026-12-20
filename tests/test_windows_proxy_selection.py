@@ -37,6 +37,21 @@ class SelectionTests(unittest.TestCase):
             with self.subTest(pattern=value), self.assertRaisesRegex(ProxyError, "锚定"):
                 verify_selected_paths([r"C:\Apps\Example\Main.exe"], {"proxies": [{"appNames": [value]}]})
 
+    def test_custom_profile_or_ancestor_is_never_a_directory_or_inheritance_anchor(self):
+        home = r"d:\relocated\profiles\sample"
+        with patch("ruleproxy.windows_proxy_service._registered_profile_roots", return_value={home}):
+            for folder in (r"D:\Relocated\Profiles", r"D:\Relocated\Profiles\Sample"):
+                entry = folder + r"\Gemini.exe"
+                for rule in ({"appNames": [folder + r"\**"]}, {"appNames": [entry], "includeChildren": True}):
+                    with self.subTest(rule=rule), self.assertRaisesRegex(ProxyError, "用户根目录"):
+                        verify_selected_paths([entry], {"proxies": [rule]})
+
+    def test_service_cannot_bind_an_unselected_or_recursive_inheritance_entry(self):
+        entry = r"C:\Apps\Example\Main.exe"
+        for value in (r"C:\Apps\Example\Other.exe", r"C:\Apps\Example\**"):
+            with self.subTest(value=value), self.assertRaisesRegex(ProxyError, "入口"):
+                verify_selected_paths([entry], {"proxies": [{"appNames": [value], "includeChildren": True}]})
+
     def test_tree_budget_shell_and_reparse_escape(self):
         with tempfile.TemporaryDirectory() as path:
             root = Path(path)

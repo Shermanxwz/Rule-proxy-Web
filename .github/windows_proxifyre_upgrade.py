@@ -1,9 +1,13 @@
 """Upgrade the published v0.5.6 package in a disposable hosted Server VM."""
 from __future__ import annotations
 
+import ctypes
 from hashlib import sha256
 import io
 import json
+import os
+import secrets
+import traceback
 from pathlib import Path, PurePosixPath
 import stat
 import subprocess
@@ -65,9 +69,35 @@ def stage_release(lab, bundle):
     return old
 
 
-def check_upgrade(harness, bundle, spec, username, password, owner, report):
+def check_upgrade(harness, bundle, spec, username, password, owner, report, fixture):
     lab, installed = harness.LAB, harness.INSTALLED
     state_dir = lab / "actors/legacy-state"
+    def route(stage, image):
+        token = secrets.token_hex(8)
+        test = lab / (token + ".json")
+        output = lab / "actors" / (token + ".json")
+        harness.write(test, {"role": stage, "nonce": fixture.nonce, "token": token, "count": 2,
+                             "target": "1.1.1.1", "family": "ipv4", "protocol": "tcp"})
+        exe = lab / "runtime" / (image + ".exe")
+        process = harness.launch_user([exe, "-I", "-S", lab / "actor.py", "--actor", test,
+                                       "--actor-result", output], username, password, owner)
+        try:
+            if process.wait(timeout=40):
+                raise RuntimeError("Upgrade actor failed at " + stage)
+        finally:
+            process.terminate()
+            process.close()
+        actor = json.loads(output.read_bytes())
+        if (actor.get("is_elevated") is not False or Path(actor["exe"]) != exe.resolve()
+                or len(actor["rows"]) != 2 or not all(row["controlled_proxy_response"] and
+                row.get("node") == "B" for row in actor["rows"])):
+            raise RuntimeError("Saved route did not use node B at " + stage)
+        phase = {"label": stage + "_" + image, "token": token, "expected_node": "B", "actor": actor}
+        observed = harness.receiver_evidence([phase], fixture.snapshot())[0]
+        report["receiver_phase_evidence"].append(observed)
+        if not observed["passed"]:
+            raise RuntimeError("Missing independent upgrade receiver evidence")
+
     # Use a separate state directory and the same ordinary installation owner.
     def panel(previous=None):
         process = harness.launch_user([installed / "python/python.exe", "-I", "-S", "-m", "ruleproxy",
@@ -105,6 +135,8 @@ def check_upgrade(harness, bundle, spec, username, password, owner, report):
             elif (ident != previous or status["policy_protocol"] != 2 or running["windows_app_guard"]
                     or running["windows_network"] != {"dns": {"mode": "Direct"}, "ipv6": "auto", "excludes": []}):
                 raise RuntimeError("The upgraded controller changed an application or network default")
+            for image in ("selected", "helper"):
+                route("legacy" if previous is None else "upgraded", image)
             api("/api/stop", {})
             api("/api/quit", {})
             if process.wait(timeout=30):
@@ -208,3 +240,40 @@ elif not receipt.is_file() or current.get("proxy") == original["proxy"] or curre
     if result["returncode"] or installed.exists():
         raise RuntimeError("Upgraded installation did not uninstall cleanly")
     report["checks"]["upgrade_uninstall"] = True
+
+
+def run(harness, package_dir, output):
+    """A separate GitHub-hosted Server job with the same final ZIP."""
+    output = output.resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    report = {"status": "failed_or_incomplete", "checks": {}, "receiver_phase_evidence": []}
+    try:
+        if os.name != "nt" or sys.getwindowsversion().product_type != 3 or not ctypes.windll.shell32.IsUserAnAdmin():
+            raise RuntimeError("A disposable Windows Server administrator session is required")
+        username, password, owner = (os.environ.pop("RULEPROXY_TEST_" + key) for key in ("USER", "PASSWORD", "SID"))
+        report["build"] = sys.getwindowsversion().build
+        bundle = harness.prepare_lab(package_dir, report)
+        harness.prepare_runtime(bundle, report)
+        module = harness.module(Path(__file__).with_name("windows_proxy_compare_fixture.py"), "upgrade_fixture")
+        hosts = Path(os.environ["SystemRoot"]) / "System32/drivers/etc/hosts"
+        before = hosts.read_bytes()
+        with module.Fixture(bundle / "bin/windows-amd64/mihomo.exe", harness.LAB / "test-fixture") as fixture:
+            fixture.stop_proxy()
+            proxies = harness.fixture_nodes(fixture, report, before)
+            spec = {"yaml": json.dumps({"proxies": proxies,
+                    "proxy-groups": [{"name": "Select", "type": "select", "proxies": ["A", "B"]}],
+                    "rules": ["MATCH,Select"]})}
+            check_upgrade(harness, bundle, spec, username, password, owner, report, fixture)
+        if hosts.read_bytes() != before or len(report["receiver_phase_evidence"]) != 4:
+            raise RuntimeError("Upgrade evidence or cleanup is incomplete")
+        report["checks"]["saved_routes_both_versions"] = True
+        report["status"] = "passed_server_upgrade_qualification"
+    except Exception as exc:
+        report.update(error_type=type(exc).__name__, error=str(exc)[:240], traceback=traceback.format_exc()[-10000:])
+    harness.write(output / "upgrade-report.json", report)
+    print("UPGRADE_EVIDENCE " + json.dumps({
+        "status": report["status"], "checks": report["checks"], "build": report.get("build"),
+        "zip": report.get("package", {}).get("sha256"), "error_type": report.get("error_type"),
+        "receivers": [row["label"] for row in report["receiver_phase_evidence"] if row["passed"]],
+        "stages": list(report.get("upgrade", {}))}, ensure_ascii=True), flush=True)
+    return 0 if report["status"] == "passed_server_upgrade_qualification" else 1

@@ -152,6 +152,10 @@ def qualify(lab, spec, result, api, phase, check, wait_for, edge, url):
                 rows = [row for row in report["rows"] if row.get("pid") == ports["pid"]]
                 evidence["held_" + label] = [{k: row.get(k) for k in ("protocol", "state", "depth", "reason")}
                                              for row in rows[:4]]
+                evidence["snapshot_" + label] = {
+                    "controller": report["controller_available"],
+                    "tcp": any(r.get("protocol") == "TCP" and r.get("port") == ports["tcp"] for r in rows),
+                    "udp": any(r.get("protocol") == "UDP" and r.get("port") == ports["udp"] for r in rows)}
                 if transparent and state == "proxied":
                     from ruleproxy.windows_proxy_service import _tcp_connections
                     native = _tcp_connections(socket.AF_INET)
@@ -253,8 +257,13 @@ def qualify(lab, spec, result, api, phase, check, wait_for, edge, url):
         phase("selected_direct_tcp_53", main, None, "tcp_dns", target=resolver)
         phase("selected_direct_udp_53", main, None, "udp", target=resolver, udp_port=53, connected=True)
         phase("node_b_before_dns_override", main, "B")
-        network("dns_only_reload", dns={"mode": "Proxy", "serverOverride": "1.1.1.1:39017"})
+        network("dns_only_reload", dns={"mode": "Proxy"})
         try:
+            check("dns_default_destination", "serverOverride" not in config()["dns"])
+            phase("proxy_tcp_original_dns", external, "B", "tcp_dns", target="1.1.1.1", dns_original=True)
+            phase("proxy_udp_original_dns", external, "B", "udp", target="1.1.1.1", dns_original=True,
+                  udp_port=53, connected=True)
+            network("dns_override_only_reload", dns={"mode": "Proxy", "serverOverride": "1.1.1.1:39017"})
             policy = config()
             check("global_dns_bound_to_enabled_rule", policy["dns"]["proxyId"] == policy["proxies"][0]["id"])
             phase("unselected_proxy_tcp_53", external, "B", "tcp_dns", target=resolver, dns_override=True)
@@ -263,9 +272,12 @@ def qualify(lab, spec, result, api, phase, check, wait_for, edge, url):
             phase("system_dns_client", external, "B", "system_dns", dns_override=True)
             phase("dns_does_not_fallback", external, "B", "tcp_dns", target=resolver, dns_override=True,
                   decline=True, count=1)
+            phase("udp_dns_does_not_fallback", external, "B", "udp", target=resolver, dns_override=True,
+                  udp_port=53, connected=True, decline=True, count=1)
         finally:
             network("dns_direct_restored")
         phase("direct_tcp_53_after_dns_error", main, None, "tcp_dns", target=resolver)
+        phase("direct_udp_53_after_dns_error", main, None, "udp", target=resolver, udp_port=53, connected=True)
         result["system_dns_leak_prevention_tested"] = True
 
         check("ndis_ipv6_documentation_prefix", spec["ipv6_ready"] is True)
@@ -309,7 +321,9 @@ def qualify(lab, spec, result, api, phase, check, wait_for, edge, url):
         check("gemini_smart_children_before_directory",
               app["effective_scope"] == "children" and config()["proxies"][0]["includeChildren"]
               and any(p.endswith("\\**") for p in config()["proxies"][-1]["appNames"]))
-        check("no_early_directory_shadow", not any("遮蔽" in line for line in diagnostic()["warnings"]))
+        alerts = evidence["gemini_validator"] = diagnostic()["alerts"]
+        check("no_early_directory_shadow", "overlap" in alerts and not set(alerts).intersection(
+              {"shadow", "ignored", "broad_root", "chain_cut", "etw_off", "etw_loss"}))
         launch(app, "gemini_non_pinned_asar_launch")
         phase("gemini_original_child", external, "B", parent=old)
         new = copy_image(google / "app-99.2.0", "Gemini.exe")

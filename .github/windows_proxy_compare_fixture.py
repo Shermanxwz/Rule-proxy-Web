@@ -322,9 +322,12 @@ class Fixture:
                     if self.nonce not in qname.split("."):
                         raise ValueError("DNS question has no matching round nonce")
                     health = qname.startswith("health.")
+                    declined = qname.startswith("decline-")
                     self._record(node, "udp_dns", host, port, nonce=self.nonce, qname=qname,
-                                 query_type=query_type, answer_ip=answer_ip,
-                                 evidence_role="health" if health else "actor")
+                                 query_type=query_type, answer_ip=None if declined else answer_ip,
+                                 declined=declined, evidence_role="health" if health else "actor")
+                    if declined:
+                        continue
                     relay.sendto(b"\x00\x00\x00" + _encode_address(host, port) + response, sender)
                 except (ValueError, UnicodeError) as exc:
                     self._error(exc)

@@ -211,11 +211,46 @@ def _verify_tree(root, budget, deadline):
                     raise ProxyError("invalid_policy", "目录包含终端或系统程序，请改选仅主程序。")
 
 
+def _registered_profile_roots():
+    """Read only local registry strings. Never open a profile or network path."""
+    if os.name != "nt":
+        return ()
+    import winreg
+    roots = set()
+    branch = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList"
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, branch) as key:
+        count = winreg.QueryInfoKey(key)[0]
+        if count > 4096:
+            raise ProxyError("invalid_policy", "用户目录过多，无法核对根目录，请改选仅主程序。")
+        for i in range(count):
+            name = winreg.EnumKey(key, i)
+            if not name.startswith("S-1-"):
+                continue
+            try:
+                with winreg.OpenKey(key, name) as profile:
+                    raw, kind = winreg.QueryValueEx(profile, "ProfileImagePath")
+            except FileNotFoundError:
+                continue
+            if kind in (winreg.REG_SZ, winreg.REG_EXPAND_SZ) and isinstance(raw, str):
+                expanded = winreg.ExpandEnvironmentStrings(raw)
+                roots.add(ntpath.normcase(ntpath.normpath(expanded)).rstrip("\\"))
+    return roots
+
+
+def _verify_anchors(roots):
+    if roots:
+        for home in _registered_profile_roots():
+            for root in roots:
+                key = ntpath.normcase(root)
+                if home == key or home.startswith(key + "\\"):
+                    raise ProxyError("invalid_policy", "不能对 Windows 用户根目录或其上级开启接管，请选择应用专属目录。")
+
+
 def verify_selected_paths(paths, compiled=None, **directories):
     """Concrete paths remain the sole source of trust, including for WFP/IPC."""
     selected = policy.normalize_paths(paths, **directories)
-    patterns = {p for rule in (compiled or {}).get("proxies", []) for p in rule["appNames"]
-                if "*" in p or "?" in p}
+    rules = (compiled or {}).get("proxies", [])
+    patterns = {p for rule in rules for p in rule["appNames"] if "*" in p or "?" in p}
     allowed = {}
     for path in selected:
         try:
@@ -226,7 +261,21 @@ def verify_selected_paths(paths, compiled=None, **directories):
         allowed[ntpath.normcase(ntpath.join(anchor, "app-*", ntpath.basename(path)))] = anchor
     if any(ntpath.normcase(p) not in allowed for p in patterns):
         raise ProxyError("invalid_policy", "目录规则必须锚定在所选程序的安装目录内。")
+    roots = {allowed[ntpath.normcase(p)] for p in patterns}
+    anchors = set(roots)
+    concrete = {ntpath.normcase(p) for p in selected}
+    for rule in rules:
+        for entry in rule["appNames"]:
+            if entry in patterns:
+                if rule.get("includeChildren") and entry.endswith("\\**"):
+                    raise ProxyError("invalid_policy", "不能将整个目录设为子进程继承入口。")
+                continue
+            if ntpath.normcase(entry) not in concrete:
+                raise ProxyError("invalid_policy", "接管入口必须来自所选程序。")
+            if rule.get("includeChildren"):
+                anchors.add(policy.install_root(entry, **directories))
     try:
+        _verify_anchors(anchors)
         for value in selected:
             target = Path(value)
             if os.name == "nt":
@@ -242,7 +291,7 @@ def verify_selected_paths(paths, compiled=None, **directories):
             if os.name == "nt" and ntpath.normcase(str(target.resolve(strict=True))) != ntpath.normcase(value):
                 raise ProxyError("invalid_policy", "请使用实际安装路径，不能通过短名称或目录别名接管。")
         budget, deadline = [65536], time.monotonic() + 8
-        for root in {allowed[ntpath.normcase(p)] for p in patterns}:
+        for root in roots:
             _verify_tree(Path(root), budget, deadline)
     except (OSError, RuntimeError) as exc:
         if isinstance(exc, ProxyError):
@@ -1558,6 +1607,7 @@ class Broker:
         result = self._observations() if compiled else {}
         if self.sample_base is None and self.last_sample:
             result["redirects"] = self.last_sample.get("redirects", [])
+            result["alerts"] = sorted(set(result.get("alerts", [])) | set(self.last_sample.get("alerts", [])))
             result["warnings"] = list(dict.fromkeys([*result.get("warnings", []), *self.last_sample["warnings"]]))
             result["blocked_ipv6"] = sorted(set(result.get("blocked_ipv6", [])) | set(self.last_sample["blocked_ipv6"]))
         return {**result, "sample": self._sample_state(), "engine_pid": status.get("pid"),

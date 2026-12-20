@@ -212,8 +212,9 @@ def receiver_evidence(phases, snapshot):
         attempts = len(phase["actor"]["rows"])
         ok = (counts[expected] >= attempts and counts[{"A": "B", "B": "A"}[expected]] == 0
               if expected else not matches)
-        if phase.get("dns_override"):
-            ok = (ok and all(row.get("destination") == "1.1.1.1" and row.get("destination_port") == 39017
+        if phase.get("dns_override") or phase.get("dns_original"):
+            expected_port = 39017 if phase.get("dns_override") else 53
+            ok = (ok and all(row.get("destination") == "1.1.1.1" and row.get("destination_port") == expected_port
                              and bool(row.get("declined")) == bool(phase.get("decline")) for row in matches))
         if expected and all("token" in row for row in phase["actor"]["rows"]):
             ok = ok and all(any(attempt["token"] in (receipt.get("request_target", "") + receipt.get("qname", ""))
@@ -709,7 +710,7 @@ def ordinary_suite(spec_path, result_path):
             raise
         return process
     def phase(name, exe="selected", node="A", protocol="tcp", connected=False, *, parent=None,
-              family="ipv4", target=None, dns_override=False, decline=False, blocked=False,
+              family="ipv4", target=None, dns_override=False, dns_original=False, decline=False, blocked=False,
               count=2, udp_port=39017):
         ident = secrets.token_hex(8)
         actor_spec = {"nonce": spec["nonce"], "token": ident, "role": name, "count": count,
@@ -729,10 +730,12 @@ def ordinary_suite(spec_path, result_path):
         value = json.loads(output.read_text(encoding="ascii"))
         rows = value.get("rows", [])
         evidence = {"label": name, "token": ident, "expected_node": node, "actor": value,
-                    "dns_override": dns_override, "decline": decline}
+                    "dns_override": dns_override, "dns_original": dns_original, "decline": decline}
         result["phases"].append(evidence)
         def matches(row):
             if decline:
+                if protocol == "udp":
+                    return row.get("response_received") is False and bool(row.get("error"))
                 return row.get("tcp_handshake") is True and row.get("response_received") is False
             if blocked:
                 return row.get("connected") is False and bool(row.get("error"))
@@ -1039,6 +1042,42 @@ def product_digest(report):
         print("PRODUCT_CHECKS " + " ".join(sorted(checks)), flush=True)
 
 
+def prepare_lab(package_dir, report):
+    if LAB.exists():
+        raise RuntimeError("Disposable product lab already exists")
+    (LAB / "actors").mkdir(parents=True)
+    for path, grant in ((LAB, '*S-1-5-32-545:(OI)(CI)(RX)'), (LAB / "actors", '*S-1-5-32-545:(OI)(CI)(M)')):
+        cmd = ["icacls.exe", str(path), "/grant", grant]
+        subprocess.run(cmd, capture_output=True, check=True)
+    bundle, report["package"] = unpack_package(package_dir, LAB / "bundle")
+    return bundle
+
+
+def prepare_runtime(bundle, report):
+    shutil.copytree(bundle / "python", LAB / "runtime")
+    for name in ("selected", "helper", "outside"):
+        shutil.copyfile(LAB / "runtime/python.exe", LAB / "runtime" / (name + ".exe"))
+    report['fixture_runtime_source_files'] = fixture_runtime_manifest(LAB / 'runtime', bundle / 'python')
+    shutil.copyfile(Path(__file__).with_name("windows_proxy_compare.py"), LAB / "actor.py")
+
+
+def fixture_nodes(fixture, report, hosts_before):
+    # Production deliberately ignores system hosts. Use a real DNS name
+    # for these local synthetic upstreams, without changing product policy.
+    hostname = "node-" + fixture.nonce + ".127.0.0.1.sslip.io"
+    addresses = sorted({row[4][0] for row in socket.getaddrinfo(
+        hostname, None, socket.AF_INET, socket.SOCK_STREAM)})
+    report["fixture_dns"] = {"hostname": hostname, "resolved_ipv4": addresses,
+        "expected_ipv4": "127.0.0.1", "third_party_dns_test_dependency": "sslip.io",
+        "production_dependency": False, "hosts_modified": False,
+        "hosts_before_sha256": hashlib.sha256(hosts_before).hexdigest()}
+    if addresses != ["127.0.0.1"]:
+        raise RuntimeError("Synthetic fixture DNS did not resolve exclusively to 127.0.0.1")
+    proxies = [{"name": node, "type": "socks5", "server": hostname,
+                "port": fixture._listeners[node].getsockname()[1], "udp": True} for node in ("A", "B")]
+    return proxies
+
+
 def controller(package_dir, output):
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -1067,13 +1106,7 @@ def controller(package_dir, output):
         if interactive_session is not None and (interactive_session <= 0 or version.product_type != 1
                                                 or platform.machine() != "AMD64"):
             raise RuntimeError("Interactive product qualification requires a Windows client x64 desktop")
-        if LAB.exists():
-            raise RuntimeError("Disposable product lab already exists")
-        (LAB / "actors").mkdir(parents=True)
-        for path, grant in ((LAB, '*S-1-5-32-545:(OI)(CI)(RX)'), (LAB / "actors", '*S-1-5-32-545:(OI)(CI)(M)')):
-            cmd = ["icacls.exe", str(path), "/grant", grant]
-            subprocess.run(cmd, capture_output=True, check=True)
-        bundle, report["package"] = unpack_package(package_dir, LAB / "bundle")
+        bundle = prepare_lab(package_dir, report)
         source_root = Path(__file__).resolve().parent.parent
         compared = ["manager.py", "server.py", "launcher.py", "windows_proxy_service.py", "windows_proxy_policy.py",
                     "windows_proxy_client.py", "windows_proxy_runtime.py", "windows_proxy_pins.py",
@@ -1113,14 +1146,10 @@ def controller(package_dir, output):
         if shared_before["returncode"] or json.loads(shared_before["stdout"])["driver_signature"] != "Valid":
             raise RuntimeError("Installed signed shared dependencies could not be verified")
         report["installed_firewall_rules"] = powershell("Get-NetFirewallApplicationFilter -Program (Join-Path $env:ProgramFiles 'ProxiFyre\\ProxiFyre.exe') -ErrorAction SilentlyContinue|Get-NetFirewallRule|Select-Object Name,DisplayName,Enabled,Direction,Action|ConvertTo-Json -Compress")
-        shutil.copytree(bundle / "python", LAB / "runtime")
-        for name in ("selected", "helper", "outside"):
-            shutil.copyfile(LAB / "runtime/python.exe", LAB / "runtime" / (name + ".exe"))
-        report['fixture_runtime_source_files'] = fixture_runtime_manifest(LAB / 'runtime', bundle / 'python')
+        prepare_runtime(bundle, report)
         shutil.copyfile(__file__, LAB / "acceptance.py")
         shutil.copyfile(Path(__file__).with_name("windows_proxifyre_scenarios.py"), LAB / "scenarios.py")
         shutil.copyfile(Path(__file__).with_name("windows_proxifyre_edge.py"), LAB / "edge.py")
-        shutil.copyfile(Path(__file__).with_name("windows_proxy_compare.py"), LAB / "actor.py")
         fixture_module = module(Path(__file__).with_name("windows_proxy_compare_fixture.py"), "product_fixture")
         fixture = fixture_module.Fixture(INSTALLED / "bin/windows-amd64/mihomo.exe", output / "fixture",
                                          target_host=BROWSER_TARGET, target_ipv6="2001:db8:211::2")
@@ -1130,20 +1159,8 @@ def controller(package_dir, output):
         # listeners, but release the executable before product uninstall.
         report["fixture_health_core_stopped"] = fixture.stop_proxy()
         hosts_before = hosts_path.read_bytes()
-        # Production deliberately ignores system hosts. Use a real DNS name
-        # for these local synthetic upstreams, without changing product policy.
-        hostname = "node-" + fixture.nonce + ".127.0.0.1.sslip.io"
-        addresses = sorted({row[4][0] for row in socket.getaddrinfo(
-            hostname, None, socket.AF_INET, socket.SOCK_STREAM)})
-        report["fixture_dns"] = {"hostname": hostname, "resolved_ipv4": addresses,
-            "expected_ipv4": "127.0.0.1", "third_party_dns_test_dependency": "sslip.io",
-            "production_dependency": False, "hosts_modified": False,
-            "hosts_before_sha256": hashlib.sha256(hosts_before).hexdigest()}
+        proxies = fixture_nodes(fixture, report, hosts_before)
         checkpoint()
-        if addresses != ["127.0.0.1"]:
-            raise RuntimeError("Synthetic fixture DNS did not resolve exclusively to 127.0.0.1")
-        proxies = [{"name": node, "type": "socks5", "server": hostname,
-                    "port": fixture._listeners[node].getsockname()[1], "udp": True} for node in ("A", "B")]
         network = fixture_network()
         report["network_fixture"] = {"ready": network["ready"], "error": network["error"]}
         if deployment.get("proxifyre_version") != "2.11.0":
@@ -1289,9 +1306,6 @@ def controller(package_dir, output):
         if report["post_reinstall_uninstall"]["returncode"] or INSTALLED.exists():
             raise RuntimeError("Repeated uninstall after fresh reinstall failed")
         report["checks"]["uninstall_then_fresh_reinstall"] = True
-        if report["actual_os"]["product_type"] != 1:
-            upgrade = module(Path(__file__).with_name("windows_proxifyre_upgrade.py"), "upgrade")
-            upgrade.check_upgrade(sys.modules[__name__], bundle, spec, username, password, owner, report)
         client_windows = (report["actual_os"]["product_type"] == 1
                           and report["actual_os"]["build"] >= 22000
                           and report["actual_os"]["architecture"] == "AMD64")
@@ -1359,6 +1373,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--package-dir", type=Path)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--upgrade-only", action="store_true")
     parser.add_argument("--ordinary-suite", type=Path)
     parser.add_argument("--result", type=Path)
     parser.add_argument("--hold", type=Path)
@@ -1370,6 +1385,9 @@ def main():
         return ordinary_suite(args.ordinary_suite, args.result)
     if not args.package_dir or args.output is None:
         parser.error("package-dir and output are required")
+    if args.upgrade_only:
+        upgrade = module(Path(__file__).with_name("windows_proxifyre_upgrade.py"), "upgrade")
+        return upgrade.run(sys.modules[__name__], args.package_dir, args.output)
     return controller(args.package_dir, args.output)
 
 

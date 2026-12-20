@@ -54,7 +54,17 @@ jobs:
           retention-days: 7
 
   server-product:
-    name: Final ZIP · Server 2025 · ordinary user
+    name: Final ZIP · Server 2025 · ${{ matrix.case }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - case: ordinary user
+            artifact: windows-proxifyre-server-product-evidence
+            args: ''
+          - case: upgrade v0.5.6 and repair
+            artifact: windows-proxifyre-upgrade-evidence
+            args: '--upgrade-only'
     if: github.event_name != 'workflow_dispatch' || inputs.applications_product
     needs: package
     runs-on: windows-2025
@@ -81,7 +91,7 @@ jobs:
           $env:RULEPROXY_TEST_PASSWORD = $text
           $env:RULEPROXY_TEST_SID = $user.SID.Value
           try {
-            python -B .github/windows_proxifyre_product_acceptance.py --package-dir windows-product-package --output windows-product-results
+            python -B .github/windows_proxifyre_product_acceptance.py --package-dir windows-product-package --output windows-product-results ${{ matrix.args }}
             $result = $LASTEXITCODE
           } finally {
             Remove-Item Env:RULEPROXY_TEST_PASSWORD -ErrorAction SilentlyContinue
@@ -93,7 +103,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: windows-proxifyre-server-product-evidence
+          name: ${{ matrix.artifact }}
           path: windows-product-results/
           if-no-files-found: warn
           retention-days: 14

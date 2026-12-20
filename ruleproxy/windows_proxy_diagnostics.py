@@ -32,7 +32,11 @@ _ALERTS = {
     "etw_loss": "ETW 丢失事件或缓冲区，子进程继承可能不完整。",
     "etw_limit": "进程树快照失败或达到容量上限，部分子进程可能直连。",
     "etw_unknown": "无法查询 ProxiFyreProcessTree，尚未确认继承状态。",
-    "shadow": "发现规则遮蔽，请把子进程规则移到目录规则之前。",
+    "shadow": "子进程继承规则可能被前序规则遮蔽，请检查规则顺序。",
+    "overlap": "APP_MATCH_SHADOWED · 规则覆盖范围有重叠，前序规则优先。智能推荐会优先匹配继承入口，再匹配安装目录。",
+    "ignored": "引擎忽略或停用了子进程继承，请检查应用范围和配置。",
+    "broad_root": "子进程继承的入口范围过宽，请切换到具体应用程序。",
+    "chain_cut": "排除项匹配了继承入口或终端，子进程继承链可能中断。",
     "dns_drop": "引擎报告 DNS 阻断或丢包，请检查代理和地址族。",
     "log_error": "ProxiFyre 报告错误，请在本机检查引擎日志。",
     "log_warning": "ProxiFyre 报告警告，请在本机检查引擎日志。",
@@ -107,16 +111,29 @@ def parse_log(text, *, deep=False):
     for line in text.splitlines():
         lowered = line.lower()
         if ("includechildren is disabled" in lowered or "process tracking could not start" in lowered
+                or "process tree tracking failed to start" in lowered
                 or ("etw" in lowered and any(word in lowered for word in
                     ("failed to start", "not started", "unexpectedly", "could not start", "already in use")))):
             flags.add("etw_off")
         elif "lost events" in lowered or "lost real-time buffers" in lowered:
             flags.add("etw_loss")
-        elif "process tree:" in lowered and ("size limit" in lowered or "snapshot failed" in lowered):
+        elif (("process tree:" in lowered and ("size limit" in lowered or "snapshot failed" in lowered))
+              or "child-process inheritance skipped" in lowered):
             flags.add("etw_limit")
-        elif any(word in lowered for word in ("include_children_may_be_shadowed", "app_match_shadowed",
-                                               "include_children_ignored", "include_children_broad_root")):
+        elif ("include_children_may_be_shadowed" in lowered or
+              ("app_match_shadowed" in lowered and "includechildren on this rule" in lowered)):
             flags.add("shadow")
+        elif "app_match_shadowed" in lowered:
+            # 2.11 reports *any* intersection, even when the first rule
+            # correctly owns inheritance and the later one is a fallback.
+            flags.add("overlap")
+        elif any(word in lowered for word in ("include_children_ignored", "include_children_no_effect",
+                                              "include_children_rule_disabled")):
+            flags.add("ignored")
+        elif "include_children_broad_root" in lowered:
+            flags.add("broad_root")
+        elif "include_children_exclusion_breaks_chain" in lowered or "include_children_app_excluded" in lowered:
+            flags.add("chain_cut")
         elif "blocking ipv6" in lowered and "matched process" in lowered:
             blocked.add("UDP" if "udp" in lowered else "TCP")
         elif "dns" in lowered and ("dropped" in lowered or "blocked" in lowered):
@@ -154,7 +171,7 @@ def engine_report(engine, cursor, *, children, deep=False):
         flags.add("etw_unknown")
     if etw.get("events_lost") or etw.get("buffers_lost"):
         flags.add("etw_loss")
-    return {"etw": etw, "warnings": [_ALERTS[k] for k in sorted(flags)], "redirects": redirects,
+    return {"etw": etw, "alerts": sorted(flags), "warnings": [_ALERTS[k] for k in sorted(flags)], "redirects": redirects,
             "blocked_ipv6": blocked}
 
 
@@ -441,15 +458,22 @@ def panel_report(engine, owner_sid, controller, selected_node):
         payload = controller("GET", "/connections")
     except (OSError, ValueError, RuntimeError):
         payload = None
-    if not isinstance(payload, dict) or not isinstance(payload.get("connections"), list):
+    # Mihomo's empty Go slice serializes as null. Require the snapshot
+    # envelope so a missing key or arbitrary null response is still invalid.
+    if (isinstance(payload, dict) and "connections" in payload and payload["connections"] is None
+            and all(type(payload.get(k)) is int and payload[k] >= 0
+                    for k in ("downloadTotal", "uploadTotal", "memory"))):
+        payload = {**payload, "connections": []}
+    available = isinstance(payload, dict) and isinstance(payload.get("connections"), list)
+    if not available:
         warnings.append("无法读取 Mihomo 连接，不能据此确认代理。")
     if not engine.get("running"):
         warnings.append("ProxiFyre 未运行或未由当前面板接管。")
     report = correlate(rows, processes, payload, engine, selected_node)
     sample = engine.get("sample", {})
     return {**report, "label": STATES[report["state"]], "running": engine.get("running") is True,
-            "sample": sample, "etw": engine.get("etw", {"state": "unknown"}),
+            "sample": sample, "etw": engine.get("etw", {"state": "unknown"}), "alerts": engine.get("alerts", []),
             "warnings": list(dict.fromkeys([*warnings, *engine.get("warnings", [])])),
-            "controller_available": isinstance(payload, dict) and isinstance(payload.get("connections"), list),
+            "controller_available": available,
             "decisions": engine.get("redirects", [])[-MAX_ROWS:],
             "captured_at": int(time.time())}

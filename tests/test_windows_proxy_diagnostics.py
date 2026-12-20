@@ -121,12 +121,39 @@ Redirecting DNS over UDP from local port 42000 to resolver via the DNS proxy
             self.assertEqual(len(current["warnings"]), 1)
             self.assertIn("丢失", current["warnings"][0])
 
+    def test_intentional_directory_fallback_is_distinct_from_lost_inheritance(self):
+        for line, expected in [
+            ("APP_MATCH_SHADOWED: earlier rule wins.", "overlap"),
+            ("APP_MATCH_SHADOWED: includeChildren on this rule does not apply", "shadow"),
+            ("INCLUDE_CHILDREN_MAY_BE_SHADOWED", "shadow"),
+            ("INCLUDE_CHILDREN_IGNORED", "ignored"),
+            ("INCLUDE_CHILDREN_RULE_DISABLED", "ignored"),
+            ("INCLUDE_CHILDREN_BROAD_ROOT", "broad_root"),
+            ("INCLUDE_CHILDREN_EXCLUSION_BREAKS_CHAIN", "chain_cut"),
+            ("Process tree tracking failed to start", "etw_off"),
+            ("Child-process inheritance skipped for PID 1234", "etw_limit"),
+        ]:
+            with self.subTest(line=line):
+                self.assertEqual(routes.parse_log("|WARN|" + line)[0], {expected})
+
     def test_missing_controller_cannot_prove_proxy(self):
         with patch.object(routes, "native_snapshot", return_value=([self.tcp], self.processes, [])):
             result = routes.panel_report(self.engine, "test", Mock(side_effect=OSError), "node")
         self.assertFalse(result["controller_available"])
         self.assertEqual(result["label"], "无法确认")
         self.assertTrue(result["warnings"])
+
+    def test_empty_mihomo_snapshot_is_available_without_proving_a_proxy(self):
+        totals = {"downloadTotal": 0, "uploadTotal": 1, "memory": 2}
+        for payload, available in [({**totals, "connections": None}, True), ({"connections": []}, True),
+                                   ({"connections": None}, False), (totals, False),
+                                   ({**totals, "connections": None, "memory": False}, False), (None, False)]:
+            with self.subTest(payload=payload), patch.object(
+                    routes, "native_snapshot", return_value=([self.tcp], self.processes, [])):
+                result = routes.panel_report(self.engine, "test", Mock(return_value=payload), "node")
+                self.assertIs(result["controller_available"], available)
+                self.assertEqual(result["counts"]["proxied"], 0)
+                self.assertEqual(result["label"], "无法确认")
 
     def test_wire_requires_v2_and_explicit_confirmation(self):
         request = dict(client_pid=100, op="sample_start", schema_version=2, request_id="a"*32, confirmed=True)
