@@ -14,8 +14,10 @@ IFS= read -r request && [ "$request" = start ] || exit 1
 
 flush_dns() {
     for net in $(dumpsys dnsresolver 2>/dev/null | awk '/^[[:space:]]*NetId:[[:space:]]*[0-9]+/{print $2}'); do
+        case "$net" in ''|*[!0-9]*) continue ;; esac
+        # IDnsResolver.flushNetworkCache(netId) only. Legacy network-DNS
+        # clearing commands can erase the configured servers themselves.
         service call dnsresolver 11 i32 "$net" >/dev/null 2>&1 || true
-        ndc resolver clearnetdns "$net" >/dev/null 2>&1 || true
     done
 }
 

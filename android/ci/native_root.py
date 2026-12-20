@@ -107,6 +107,7 @@ def check_engine(mode, fixture=None, crash=False):
     (TEMP / "config.yaml").write_text(json.dumps(cfg))
     adb("push", TEMP / "config.yaml", BASE + "/source/config.yaml")
     adb("push", FILES / (fixture + ".root.json"), BASE + "/source/daemon.json")
+    private_dns = shell("settings get global private_dns_mode")
     before = snapshot()
     command = f"sh {BASE}/root-session.sh {BASE}/active {BASE}/libs {BASE}/source {mode} 8879 28879"
     process = subprocess.Popen(["adb", "shell", "-T", command], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -164,6 +165,7 @@ def check_engine(mode, fixture=None, crash=False):
             if '"level":"error"' in line or "level=error" in line or "failed" in line:
                 print(line[:500])
     assert "RP_EXIT" in status and (process.returncode!=0 if crash else process.returncode==0),status[:8]
+    assert shell("settings get global private_dns_mode") == private_dns, "Private DNS changed after stop"
     assert not shell("pidof asteriskd mihomo || true")
     assert not shell(f"ls {BASE}/active/*.yaml {BASE}/active/daemon.json /sys/class/net/rp0 2>/dev/null || true")
     after = snapshot()
@@ -181,6 +183,9 @@ def main():
     assert shell("id -u")=="0"
     shell(f"mkdir -p {BASE}/libs {BASE}/source")
     with ZipFile("app/build/outputs/apk/release/app-release-unsigned.apk") as apk:
+        for script in ("root-session.sh","resident.sh"):
+            source = apk.read("assets/"+script)
+            assert b"ndc resolver clearnetdns" not in source and b"service call dnsresolver 11 " in source
         for name, dest in [("assets/root-session.sh",""),("lib/x86_64/libasteriskd.so","libs/"),
                            ("lib/x86_64/libmihomo.so","libs/")]:
             path = TEMP / Path(name).name

@@ -96,7 +96,9 @@ def test_resident(adb,shell,snapshot,traffic):
             time.sleep(.4)
         print(shell(f"tail -c 600 {HOME}/watch.log; cat {HOME}/failure 2>/dev/null || true"))
         raise AssertionError("Root supervisor did not reach running")
+    private_dns=shell("settings get global private_dns_mode")
     def stopped():
+        assert shell("settings get global private_dns_mode")==private_dns, "Private DNS changed after Root stop"
         assert not shell("pidof asteriskd mihomo || true")
         assert not shell("ls /sys/class/net/rp0 2>/dev/null || true")
         after=snapshot()
