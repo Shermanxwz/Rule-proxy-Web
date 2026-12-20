@@ -110,10 +110,10 @@ public final class Check extends Instrumentation {
         }
     }
 
-    private boolean checkHttp() throws Exception {
+    private boolean checkHttp(InetAddress destination) throws Exception {
         try (Socket s = new Socket()) {
             s.setSoTimeout(3500);
-            s.connect(new java.net.InetSocketAddress(ADDRESS, 8080), 2500);
+            s.connect(new java.net.InetSocketAddress(destination, 8080), 2500);
             s.getOutputStream().write(("GET /rpcheck HTTP/1.1\r\nHost: " + name + "\r\nConnection: close\r\n\r\n")
                     .getBytes(StandardCharsets.US_ASCII));
             BufferedReader in = new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.US_ASCII));
@@ -139,15 +139,16 @@ public final class Check extends Instrumentation {
                     Thread.sleep(150);
                 } else {
                     String resolved;
+                    InetAddress destination = null;
                     try {
-                        String ip = InetAddress.getByName(name).getHostAddress();
-                        resolved = ADDRESS.equals(ip) ? "fixture" : "other";
+                        destination = InetAddress.getByName(name);
+                        resolved = ADDRESS.equals(destination.getHostAddress()) ? "fixture" : "other";
                     } catch (java.net.UnknownHostException e) {
                         resolved = "negative";
                     }
                     result.putString("resolver", resolved);
                     if ("check".equals(operation) && "fixture".equals(resolved)) {
-                        result.putString("http", checkHttp() ? "fixture" : "failed");
+                        result.putString("http", checkHttp(destination) ? "fixture" : "failed");
                     }
                 }
                 status = Activity.RESULT_OK;

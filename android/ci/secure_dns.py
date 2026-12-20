@@ -7,6 +7,7 @@ import ssl
 import struct
 import subprocess
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -29,7 +30,7 @@ def response(packet):
     answer = packet[end+1:end+5] == b"\0\1\0\1"
     header = packet[:2] + struct.pack("!5H", 0x8180, 1, int(answer), 0, 0)
     record = struct.pack("!HHHIH4B", 0xc00c, 1, 1, 90, 4, 198, 18, 13, 10)
-    return header + packet[12:end+5] + (record if answer else b"")
+    return header + packet[12:end+5] + (record if answer else b""), (labels[0].decode(), "A" if answer else "other")
 
 
 class Peer(BaseHTTPRequestHandler):
@@ -50,10 +51,13 @@ class Peer(BaseHTTPRequestHandler):
         if addr != ADDRESS or port not in ("853", "443"):
             self.send_error(403)
             return
-        server.attempts.append(port)
+        server.attempts.append((port, "blocked" if port in server.blocked else "open"))
         self.close_connection = True
         if port in server.blocked:
-            self.send_error(503)
+            self.send_response(503)
+            self.send_header("Connection", "close")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
             return
         self.send_response(200)
         self.end_headers()
@@ -63,7 +67,7 @@ class Peer(BaseHTTPRequestHandler):
                 with stream.makefile("rb") as source:
                     if port == "853":
                         length, = struct.unpack("!H", source.read(2))
-                        data = response(source.read(length))
+                        data, question = response(source.read(length))
                         stream.sendall(struct.pack("!H", len(data)) + data)
                     else:
                         method, path, _ = source.readline(8192).decode("ascii").split()
@@ -79,12 +83,12 @@ class Peer(BaseHTTPRequestHandler):
                         else:
                             assert method == "GET"
                             packet = base64.urlsafe_b64decode(parse_qs(url.query)["dns"][0] + "===")
-                        data = response(packet)
+                        data, question = response(packet)
                         stream.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/dns-message\r\n"
                                        b"Connection: close\r\nContent-Length: %d\r\n\r\n" % len(data) + data)
-                    server.answers.append(port)
+                    server.answers.append((port, *question))
         except (OSError, ValueError, struct.error) as error:
-            server.errors.append(type(error).__name__)
+            server.errors.append((port, type(error).__name__, str(error)[:80]))
 
     def do_GET(self):
         assert self.path == "/rpcheck"
@@ -119,6 +123,7 @@ def peer():
 def configure(shell, config, daemon):
     # Change the address only after checking the real compiled transports and
     # explicit detour. No public DNS server or distribution trust store is used.
+    config["log-level"] = "debug"
     paths = config["dns"]["fallback"]
     assert paths == ["tls://8.8.8.8#RuleProxySelected", "https://8.8.8.8/dns-query#RuleProxySelected"], paths
     config["dns"]["fallback"] = [s.replace("8.8.8.8", ADDRESS) for s in paths]
@@ -139,13 +144,18 @@ def exercise(shell, server, fixture):
     before = server.requests
 
     def query(label, expected, cold):
-        index = len(server.answers)
-        output = shell(f"am instrument -w -e name scope{label}.example.com {PKG}/.Check")
-        evidence = (output, server.attempts, server.answers, server.errors)
+        index, attempts, errors = len(server.answers), len(server.attempts), len(server.errors)
+        host = f"scope{label}"
+        started = time.monotonic()
+        output = shell(f"am instrument -w -e name {host}.example.com {PKG}/.Check")
+        evidence = (fixture, host, expected, output, server.attempts[attempts:],
+                    server.answers[index:], server.errors[errors:])
+        print("Probe", fixture, host, round(time.monotonic() - started, 2),
+              *evidence[4:], flush=True)
         assert "resolver=fixture" in output and "http=fixture" in output, evidence
         assert "queries=0" in output and "INSTRUMENTATION_CODE: -1" in output, evidence
         if cold:
-            assert expected in server.answers[index:], evidence
+            assert (expected, host, "A") in server.answers[index:], evidence
 
     # Repeat an identical cached name across full restarts and app UID changes.
     # Every new engine must fetch it again. A new app process in the same
@@ -153,7 +163,7 @@ def exercise(shell, server, fixture):
     server.blocked = {"853"}
     query("repeat", "443", True)
     query("repeat", "443", False)
-    assert "853" in server.attempts
+    assert ("853", "blocked") in server.attempts
     server.blocked = {"443"}
     query("alternate", "853", True)
     server.blocked = {"853"}

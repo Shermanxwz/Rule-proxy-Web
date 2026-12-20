@@ -19,7 +19,11 @@ owner="RuleProxy independent root v1 $pkg"
 action=${1:-status}
 
 flush_dns() {
-    for net in $(dumpsys dnsresolver 2>/dev/null | awk '/^[[:space:]]*NetId:[[:space:]]*[0-9]+/{print $2}'); do
+    for net in $(dumpsys dnsresolver 2>/dev/null | awk '
+        /^[[:space:]]*[Nn]et[Ii][Dd][[:space:]]*:[[:space:]]*[0-9]+([[:space:]]|$)/ {
+            sub(/^[^:]*:[[:space:]]*/, "")
+            if ($1 > 0 && $1 <= 65535 && !seen[$1]++) print $1
+        }'); do
         case "$net" in ''|*[!0-9]*) continue ;; esac
         # IDnsResolver.flushNetworkCache(netId) only. Legacy network-DNS
         # clearing commands can erase the configured servers themselves.
@@ -112,8 +116,14 @@ tun_free() {
 # Android mksh sets close-on-exec on descriptors above 2. Pass a duplicated
 # standard descriptor to toybox flock, keeping the same open file in mksh.
 monitor_active() { ! flock -n 1 >"$base/watch.lock"; }
+# Older supervisors have no readiness marker. New generations are not
+# usable until their own DNS setup has completed, including after a crash.
+ready_for_apps() {
+    running && { [ ! -e "$d/require-ready" ] ||
+        [ "$(cat "$d/dns-ready" 2>/dev/null)" = "$pid" ]; }
+}
 report() {
-    if running; then
+    if ready_for_apps; then
         # A published update can coexist with an older, still-live slot.
         # Only the running slot identifies the actual rules in use.
         if [ ! -f "$d/apk-version" ] || [ -L "$d/apk-version" ] ||
@@ -165,6 +175,7 @@ watch_session() {
         if [ "$mode" = TUN ] && ! tun_free; then reject RP_CONFLICT; fi
         (cd "$slot" && sha256sum -c checksums >/dev/null) || reject RP_FILES
         [ ! -e "$base/stopped" ] && [ -f "$permit" ] || exit 0
+        rm -f "$slot/dns-ready" || reject RP_FILES
         atomic active "$generation" || reject RP_FILES
         : > "$slot/asteriskd.log"
         "$slot/asteriskd" "$1" --config "$slot/daemon.json" < /dev/null >"$slot/launcher.log" 2>&1 9>&- &
@@ -176,6 +187,8 @@ watch_session() {
             if running && [ "$pid" = "$child" ]; then
                 disable_opportunistic_dns
                 flush_dns
+                printf '%s\n' "$pid" >"$slot/dns-ready.tmp" &&
+                    mv -f "$slot/dns-ready.tmp" "$slot/dns-ready" || break
                 ready=yes
                 break
             fi
@@ -237,6 +250,7 @@ publish() {
         done
         grep -qxE 'TUN|TPROXY' mode || exit 1
         printf '%s\n' "$apk_version" > apk-version || exit 1
+        : > require-ready || exit 1
         sha256sum config.yaml daemon.json control uid apps mode apk-version asteriskd mihomo \
             geoip.dat geosite.dat country.mmdb GeoLite2-ASN.mmdb > checksums || exit 1
         chmod 700 manager.sh || exit 1
@@ -338,7 +352,7 @@ case "$action" in
         exec 8>&-
         [ "$action" = start ] || exit 0
         for n in $(seq 1 135); do
-            if running; then report; exit 0; fi
+            if ready_for_apps; then report; exit 0; fi
             [ -e "$base/failure" ] || [ -e "$base/stopped" ] || { sleep .2; continue; }
             break
         done

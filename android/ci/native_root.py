@@ -146,7 +146,13 @@ def check_engine(mode, fixture=None, crash=False, resolver=None):
         else:
             assert shell("test -e /sys/class/net/rp0 && echo present") == "present"
         if resolver is not None:
-            secure_dns.exercise(shell, resolver, fixture)
+            try:
+                secure_dns.exercise(shell, resolver, fixture)
+            except AssertionError:
+                # The only names in the fixture are synthetic example.com names.
+                trace = shell(f"tail -n 250 {BASE}/active/error.log | grep -Ei 'scope[a-z0-9-]*[.]example[.]com|192[.]0[.]2[.]53' | tail -35")
+                print("Controlled resolver trace", trace[:5000], flush=True)
+                raise
         else:
             request = r"printf 'GET /live HTTP/1.1\r\nHost: check.example.net\r\nConnection: close\r\n\r\n' | toybox nc -w 5 -W 5 198.18.10.17 8080"
             # Drop to the selected application's UID for the actual traffic probe.

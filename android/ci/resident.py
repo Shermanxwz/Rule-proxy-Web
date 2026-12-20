@@ -88,6 +88,10 @@ def test_resident(adb,shell,snapshot,traffic):
                         # between the old supervisor exiting and the new bind.
                         if (isinstance(state,dict) and state["supervisorPid"]!=previous and state["phase"]=="running"
                                 and state["mode"]==mode.lower()):
+                            ready=shell(f"cat {HOME}/{gen}/dns-ready 2>/dev/null || true")
+                            if ready != str(state["supervisorPid"]):
+                                time.sleep(.1)
+                                continue
                             call("status",expected="RP_RUNNING")
                             check_traffic(mode)
                             return state
@@ -121,6 +125,13 @@ def test_resident(adb,shell,snapshot,traffic):
         shell(f"sh {ENTRY}")
         state=up("TPROXY")
         assert "RP_OLD_RUNTIME" not in call("status",expected="RP_RUNNING")
+        # Neither an early phase=running nor an old PID is proof that the
+        # current generation has completed Android resolver setup.
+        shell(f"echo 0 >{HOME}/{first}/dns-ready")
+        call("status",expected="RP_STARTING")
+        shell(f"echo {state['supervisorPid']} >{HOME}/{first}/dns-ready")
+        call("status",expected="RP_RUNNING")
+        print("PASS independent ready signal awaits current supervisor DNS setup")
         # A new controller sees the previous live slot even after a new one
         # has been staged. Reading the status must never disrupt the session.
         script=template.replace(b"__VERSION_CODE__",b"102")
