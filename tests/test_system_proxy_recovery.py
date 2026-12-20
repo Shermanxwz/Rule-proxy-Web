@@ -79,7 +79,7 @@ class SystemProxyRecoveryTests(unittest.TestCase):
         patch('ctypes.WinDLL', return_value=self.notify, create=True).start()
         self.flags = 9
         patch.object(windows_wininet, 'query_flags', side_effect=lambda: self.flags).start()
-        patch.object(windows_wininet, 'set_flags', side_effect=lambda value, values=None: setattr(self, 'flags', value)).start()
+        patch.object(windows_wininet, 'set_flags', side_effect=lambda value: setattr(self, 'flags', value)).start()
         self.previous = {'ProxyEnable': [0, 4], 'ProxyServer': ['old.example:8080', 1],
                          'ProxyOverride': None, 'AutoConfigURL': ['https://pac.invalid/settings', 1],
                          'AutoDetect': [1, 4]}
@@ -178,7 +178,7 @@ class SystemProxyRecoveryTests(unittest.TestCase):
         values.clear()
         before = proxy._win_read()
         proxy.enable(self.directory, 18809)
-        def refresh(flags, changed):
+        def refresh(flags):
             self.flags = flags
             values.update(ProxyEnable=[0, 4], ProxyServer=['', 1], ProxyOverride=['', 1])
         with patch.object(windows_wininet, 'set_flags', side_effect=refresh):
@@ -193,10 +193,9 @@ class SystemProxyRecoveryTests(unittest.TestCase):
         before = proxy._win_read()
         proxy.enable(self.directory, 18809)
         ours = proxy._win_ours(18809)
-        def replay(flags, changed):
+        def replay(flags):
             self.flags = flags
             for key in ('ProxyServer', 'ProxyOverride'):
-                self.assertIsNone(changed[key])
                 values[key] = ours[key]
         with patch.object(windows_wininet, 'set_flags', side_effect=replay):
             self.assertTrue(proxy.restore(self.directory))
@@ -207,18 +206,14 @@ class SystemProxyRecoveryTests(unittest.TestCase):
         values = self.registry.values[(Registry.HKEY_CURRENT_USER, proxy._WIN_KEY)]
         proxy.enable(self.directory, 18809)
         values['ProxyOverride'] = ['new-bypass', 1]
-        def restore(flags, changed):
-            self.flags = flags
-            self.assertNotIn('ProxyOverride', changed)
-        with patch.object(windows_wininet, 'set_flags', side_effect=restore):
-            self.assertTrue(proxy.restore(self.directory))
+        self.assertTrue(proxy.restore(self.directory))
         self.assertEqual(proxy._win_read()['ProxyOverride'], ['new-bypass', 1])
 
     def test_unexpected_refresh_value_cannot_be_normalized_or_disclosed(self):
         values = self.registry.values[(Registry.HKEY_CURRENT_USER, proxy._WIN_KEY)]
         values.clear()
         proxy.enable(self.directory, 18809)
-        def refresh(flags, changed):
+        def refresh(flags):
             self.flags = flags
             values.update(ProxyEnable=[1, 4], ProxyServer=['private.example:8080', 1])
         with patch.object(windows_wininet, 'set_flags', side_effect=refresh), \
@@ -257,7 +252,7 @@ class SystemProxyRecoveryTests(unittest.TestCase):
 
     def test_partial_api_change_or_notification_error_restores_the_original_flags(self):
         failed = []
-        def setter(value, values=None):
+        def setter(value):
             self.flags = value
             if not failed:
                 failed.append(True)

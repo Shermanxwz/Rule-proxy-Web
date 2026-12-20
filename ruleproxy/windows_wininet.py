@@ -45,29 +45,12 @@ def query_flags():
     raise OSError('WinINet connection flags could not be queried')
 
 
-def set_flags(flags, values=None):
-    """Update the connection record, including explicitly cleared strings.
-
-    FLAGS alone can resurrect the old connection record's proxy and bypass
-    even after deleting them from the user's Internet Settings key.
-    """
+def set_flags(flags):
     if type(flags) is not int or not 0 <= flags <= 0xffffffff:
         raise ValueError('Invalid WinINet connection flags')
-    entries = [Option(1)]  # FLAGS, not FLAGS_UI, when setting.
-    entries[0].Value.dwValue = flags
-    strings = []
-    for key, identifier in (('ProxyServer', 2), ('ProxyOverride', 3), ('AutoConfigURL', 4)):
-        if values is None or key not in values:
-            continue
-        item = values[key]
-        # A null string pointer can mean leave unchanged. Keep an actual
-        # empty wide string and retain its storage until the API returns.
-        strings.append(ctypes.create_unicode_buffer(item[0] if item is not None else ''))
-        option = Option(identifier)
-        option.Value.pszValue = ctypes.addressof(strings[-1])
-        entries.append(option)
-    array = (Option * len(entries))(*entries)
-    options = Options(ctypes.sizeof(Options), None, len(array), 0, array)
+    option = Option(1)  # Restore using FLAGS, including on Windows 7 and later.
+    option.Value.dwValue = flags
+    options = _options(option)
     api = _api()
     if not api.InternetSetOptionW(None, 75, ctypes.byref(options), ctypes.sizeof(options)):
         raise OSError('WinINet connection flags could not be changed')

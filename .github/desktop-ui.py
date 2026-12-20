@@ -193,7 +193,15 @@ def main():
             expect(page.locator("#start-button")).to_be_enabled()
             expect(page.locator("#protection-drawer")).not_to_have_attribute("open","")
             expect(page.locator("#discovery-drawer")).not_to_have_attribute("open","")
-            page.click("#start-button")
+            def change_core(action):
+                with page.expect_response(lambda r: r.url.endswith("/api/" + action), timeout=55000) as reply:
+                    page.click("#" + action + "-button")
+                if not reply.value.ok:
+                    # The error payload is the same structured error as the
+                    # panel exposes. Never print successful state or its token.
+                    reason = reply.value.json().get("error", "")[:300]
+                    raise RuntimeError(f"Desktop {action} returned {reply.value.status}: {reason}")
+            change_core("start")
             expect(page.locator("#status-title")).to_have_text("核心正在运行",timeout=30000)
             expect(page.locator("#start-button")).to_be_hidden()
             expect(page.locator("#stop-button")).to_be_enabled()
@@ -203,7 +211,7 @@ def main():
             assert _win_read()["ProxyEnable"][0] == 1
             assert str(manager.mixed_port) in _win_read()["ProxyServer"][0]
             capture("running",1440,1024,"dark",None)
-            page.click("#stop-button")
+            change_core("stop")
             expect(page.locator("#status-title")).to_have_text("配置已就绪",timeout=30000)
             assert _win_read() == before_proxy
             expect(page.locator("#stop-button")).to_be_hidden()

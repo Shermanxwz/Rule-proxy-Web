@@ -52,25 +52,6 @@ class FlagsTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 wininet.set_flags(value)
 
-    def test_connection_transaction_clears_only_requested_fields_with_live_buffers(self):
-        seen = []
-        def setter(handle, identifier, pointer, length):
-            if identifier == 75:
-                options = ctypes.cast(pointer, ctypes.POINTER(wininet.Options)).contents
-                fields = {}
-                for i in range(options.dwOptionCount):
-                    item = options.pOptions[i]
-                    fields[item.dwOption] = (item.Value.dwValue if item.dwOption == 1
-                                             else ctypes.wstring_at(item.Value.pszValue))
-                seen.append(fields)
-            return 1
-        with patch.object(wininet, '_api', return_value=Mock(InternetSetOptionW=setter)):
-            wininet.set_flags(9, {'ProxyServer': None, 'ProxyOverride': None, 'AutoDetect': [1, 4]})
-            wininet.set_flags(5, {'ProxyServer': ['old.example:8080', 1],
-                                  'AutoConfigURL': ['https://example.test/配置', 1]})
-        self.assertEqual(seen, [{1: 9, 2: '', 3: ''},
-                                {1: 5, 2: 'old.example:8080', 4: 'https://example.test/配置'}])
-
     def test_failed_setting_never_continues_as_success(self):
         api = Mock(InternetSetOptionW=Mock(return_value=0))
         with patch.object(wininet, '_api', return_value=api), self.assertRaises(OSError):

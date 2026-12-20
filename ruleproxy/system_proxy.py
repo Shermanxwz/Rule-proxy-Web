@@ -199,7 +199,7 @@ def _enable_locked(directory, port, watchdog_session):
     try:
         if kind == 'wininet':
             from .windows_wininet import set_flags
-            set_flags(data['connection_flags']['target'], data['target'])
+            set_flags(data['connection_flags']['target'])
         write(data['target'])
         if kind == 'wininet':
             if query_flags() != data['connection_flags']['target']:
@@ -274,13 +274,15 @@ def _journal(raw, kind, ours):
 def _finish_win_restore(previous, changed, flags, read, target):
     """Refresh connection mode before verifying the final registry values."""
     from .windows_wininet import query_flags, set_flags
-    set_flags(flags, changed)
+    set_flags(flags)
     if query_flags() != flags:
         raise SystemProxyError('Windows 代理连接标志恢复未能确认，恢复记录已保留。')
     observed = read()
     # Fresh profiles can acquire disabled/empty defaults during refresh.
     # Restore the original key presence without a second refresh cycle.
-    # Undo only equivalent defaults or literal markers from our transaction.
+    # WinINet may also replay the exact panel endpoint/bypass from its
+    # connection cache. Remove only values from the interrupted transaction,
+    # leaving any third-party or manually changed fields intact.
     defaults = {'ProxyServer': ['', 1], 'ProxyOverride': ['', 1], 'AutoConfigURL': ['', 1]}
     if not flags & 2:
         defaults['ProxyEnable'] = [0, 4]
