@@ -12,6 +12,7 @@ from zipfile import ZipFile
 from acceptance import Handler, ThreadingHTTPServer, traffic
 import secure_dns
 import app_nodes
+from resident import root_program
 
 BASE = "/data/local/tmp/rp-accept"
 FILES = Path("app/build/ci-inputs")
@@ -173,6 +174,11 @@ def check_engine(mode, fixture=None, crash=False, resolver=None):
     (TEMP / "config.yaml").write_text(json.dumps(cfg))
     adb("push", TEMP / "config.yaml", BASE + "/source/config.yaml")
     adb("push", TEMP / "daemon.json", BASE + "/source/daemon.json")
+    spec = (FILES/(fixture+".dns")).read_text() if mode=="TUN" else "off\n"
+    if mode=="TUN" and fixture.startswith("NODES-"):
+        spec = re.sub(r"\b(10324|10328)\b", lambda m: str(assigned[int(m[1])]), spec)
+    (TEMP / "tun-dns").write_text(spec)
+    adb("push", TEMP / "tun-dns", BASE + "/source/tun-dns")
     private_dns = shell("settings get global private_dns_mode")
     before = snapshot()
     command = f"sh {BASE}/root-session.sh {BASE}/active {BASE}/libs {BASE}/source {mode} 8879 28879"
@@ -192,7 +198,7 @@ def check_engine(mode, fixture=None, crash=False, resolver=None):
         deadline = time.monotonic()+40
         while "RP_READY" not in status and time.monotonic()<deadline and process.poll() is None:
             time.sleep(.25)
-        assert "RP_READY" in status,(mode,status[:8])
+        assert "RP_READY" in status,(mode,status[:14])
         snap = json.loads(shell(BASE+"/active/asteriskd status"))["result"]["snapshot"]
         assert snap["phase"]=="running" and snap["mode"]==mode.lower()
         assert snap["network"]["ipv4Ready"] and snap["network"]["ipv6Ready"]
@@ -206,6 +212,14 @@ def check_engine(mode, fixture=None, crash=False, resolver=None):
             assert before["iptables -t mangle -S"] != during["iptables -t mangle -S"]
         else:
             assert shell("test -e /sys/class/net/rp0 && echo present") == "present"
+            gates = [row for row in during["iptables -t nat -S"] if "RP_TDNS_" in row]
+            for proto in ("udp","tcp"):
+                assert sum("--dport 53" in row and "-p "+proto in row for row in gates)==1,gates
+                redirects = [row for row in gates if "-p "+proto in row and "REDIRECT" in row]
+                seen = {int(re.search(r"--uid-owner (\d+)", row)[1]) for row in redirects}
+                assert seen == set(cfg["tun"]["include-uid"]), (seen,gates)
+            assert any("--gid-owner 3005" in row and "RETURN" in row for row in gates)
+            assert any("-o lo" in row and "RETURN" in row for row in gates)
         if fixture.startswith("NODES-"):
             try:
                 app_nodes.check_app(shell, mode, "org.ruleproxy.netcheck", "B")
@@ -220,7 +234,7 @@ def check_engine(mode, fixture=None, crash=False, resolver=None):
                     print("Lookup", host, shell(f"ip route get {host} uid 1051 | head -1"))
                 print("DNS path", shell("dumpsys connectivity | grep -F 'DnsAddresses' | cut -c1-340 | head -4"))
                 print("Local resolver", shell("am instrument -w -e op webdns org.ruleproxy.netcheck/.Check")[:400])
-                print("Selected DNS", shell("ip route show table 28879 | head -15; iptables -t nat -S | grep mihomo || true"))
+                print("Selected DNS", shell("ip route show table 28879 | head -15; iptables -t nat -S | grep -E 'mihomo|RP_TDNS' || true"))
                 print("Selection", shell(f"ip -4 route get 198.18.10.17 uid {assigned[10324]}"), cfg["rules"], cfg["sub-rules"], flush=True)
                 # The AVD has both synthetic and real UIDs. Record each policy
                 # verdict on failure instead of inferring the cause from nc.
@@ -271,7 +285,7 @@ def check_engine(mode, fixture=None, crash=False, resolver=None):
     assert "RP_EXIT" in status and (process.returncode!=0 if crash else process.returncode==0),status[:8]
     assert shell("settings get global private_dns_mode") == private_dns, "Private DNS changed after stop"
     assert not shell("pidof asteriskd mihomo || true")
-    assert not shell(f"ls {BASE}/active/*.yaml {BASE}/active/daemon.json /sys/class/net/rp0 2>/dev/null || true")
+    assert not shell(f"ls {BASE}/active/*.yaml {BASE}/active/daemon.json {BASE}/active/tun-dns {BASE}/active/private_dns.orig.ipt* /sys/class/net/rp0 2>/dev/null || true")
     after = snapshot()
     for key, rules in before.items():
         assert rules==after[key],(key,set(after[key])^set(rules))
@@ -288,12 +302,12 @@ def main():
     shell(f"mkdir -p {BASE}/libs {BASE}/source")
     with ZipFile("app/build/outputs/apk/release/app-release-unsigned.apk") as apk:
         for script in ("root-session.sh","resident.sh"):
-            source = apk.read("assets/"+script)
+            source = root_program(apk,script)
             assert b"ndc resolver clearnetdns" not in source and b"service call dnsresolver 11 " in source
         for name, dest in [("assets/root-session.sh",""),("lib/x86_64/libasteriskd.so","libs/"),
                            ("lib/x86_64/libmihomo.so","libs/")]:
             path = TEMP / Path(name).name
-            path.write_bytes(apk.read(name))
+            path.write_bytes(root_program(apk,path.name) if name.startswith("assets/") else apk.read(name))
             adb("push", path, f"{BASE}/{dest}{path.name}")
     for name in ("geoip.dat","geosite.dat","country.mmdb","GeoLite2-ASN.mmdb"):
         adb("push", Path("app/build/generated/runtime/assets")/name, BASE+"/source/"+name)

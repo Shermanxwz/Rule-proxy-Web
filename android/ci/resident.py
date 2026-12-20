@@ -20,6 +20,12 @@ SCRIPT=BASE+"/source/manager.sh"
 FILES=Path("app/build/ci-inputs")
 
 
+def root_program(apk, script):
+    source = apk.read("assets/" + script)
+    assert source.count(b"# ROOT_DNS_HELPERS") == 1
+    return source.replace(b"# ROOT_DNS_HELPERS", apk.read("assets/root-dns.sh"))
+
+
 def test_resident(adb,shell,snapshot,traffic):
     assert os.environ.get("GITHUB_ACTIONS")=="true" and shell("getprop ro.kernel.qemu")=="1"
     assert shell("id -u")=="0" and shell("getprop sys.boot_completed")=="1"
@@ -28,7 +34,7 @@ def test_resident(adb,shell,snapshot,traffic):
     assert 10000<=uid<100000
     shell(f"mkdir -p {DE} && chown {uid}:{uid} {DE}")
     with ZipFile("app/build/outputs/apk/release/app-release-unsigned.apk") as apk:
-        script=apk.read("assets/resident.sh").replace(b"__PACKAGE__",PKG.encode())
+        script=root_program(apk,"resident.sh").replace(b"__PACKAGE__",PKG.encode())
     template=script
     script=template.replace(b"__VERSION_CODE__",b"101")
     digest=hashlib.sha256(script).hexdigest()
@@ -62,6 +68,7 @@ def test_resident(adb,shell,snapshot,traffic):
         daemon=json.dumps(json.loads((FILES/f"{mode}.root.json").read_text()))
         put("config.yaml",json.dumps(config))
         put("mode",mode)
+        put("tun-dns",(FILES/f"{mode}.dns").read_text())
         put("daemon.json",daemon.replace(BASE+"/active",HOME+"/"+gen))
         call("publish",gen,BASE+"/source",BASE+"/libs",boot,digest if valid else "0"*64,BASE+"/source",
              expected="RP_PUBLISHED" if valid else "RP_FILES")
@@ -187,6 +194,7 @@ def test_resident(adb,shell,snapshot,traffic):
             shell("ip rule del priority 8884 lookup 28887")
         call("start",expected="RP_RUNNING")
         up("TUN")
+        assert "RP_TDNS_" in shell("iptables -t nat -S OUTPUT")
         shell(f"rm -f {PERMIT}")
         end=time.monotonic()+25
         while time.monotonic()<end:

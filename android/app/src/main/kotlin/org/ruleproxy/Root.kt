@@ -98,6 +98,11 @@ internal fun rootFailure(stage: String, log: String = ""): UserError = when {
     else -> UserError("未找到可用的 su，请检查 Root 环境或使用 VPN Service", "No usable su. Check root setup or choose VPN Service.",stage)
 }
 
+internal fun android.content.Context.rootProgram(file: String): String {
+    fun asset(name: String)=assets.open(name).bufferedReader().use { it.readText() }
+    return asset(file).replace("# ROOT_DNS_HELPERS",asset("root-dns.sh"))
+}
+
 // No second su request on rejection, shutdown or failure. Only a fixed start/flush/stop
 // handshake crosses stdin. Database fields and YAML never enter shell commands.
 internal class RootSession(private val app: RootService) {
@@ -128,9 +133,10 @@ internal class RootSession(private val app: RootService) {
     suspend fun start(policy: Policy, ports: Ports, dns: Map<*,*>) {
         val home = Store.home
         File(home,"daemon.json").persist(daemonConfig(dir,policy,ports,dns).toString().toByteArray())
+        File(home,"tun-dns").persist(policy.tunDnsSpec(ports,dns).toByteArray())
         val args = listOf(dir, app.applicationInfo.nativeLibraryDir, home.path)
         require(args.all { it.startsWith("/") && '\'' !in it && '\n' !in it })
-        val script = app.assets.open("root-session.sh").bufferedReader().use { it.readText() }
+        val script = app.rootProgram("root-session.sh")
         val su = suExecutable { File(it).canExecute() }
         val p = try {
             ProcessBuilder(su, "-c", "set -- " + args.joinToString(" ") { "'$it'" } +

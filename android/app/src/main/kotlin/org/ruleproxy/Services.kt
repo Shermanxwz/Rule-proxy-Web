@@ -462,6 +462,7 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
                             File(Store.home,"config.yaml").delete()
                             File(Store.home,"bridge.yaml").delete()
                             File(Store.home,"daemon.json").delete()
+                            File(Store.home,"tun-dns").delete()
                         }
                     }
                     resetStats()

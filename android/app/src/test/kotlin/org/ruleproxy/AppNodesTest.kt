@@ -142,6 +142,7 @@ class AppNodesTest {
                         browsers=mapOf(10324 to mapOf(WebSite("webapp.example.net",443) to "C"))))
                     File(dir,"$name.json").writeText(JSONObject(withWeb).toString().yamlText())
                     File(dir,"$name.root.json").writeText(root.toString())
+                    File(dir,"$name.dns").writeText(policy.tunDnsSpec(p,withWeb["dns"] as Map<*,*>))
                 }
             }
         }

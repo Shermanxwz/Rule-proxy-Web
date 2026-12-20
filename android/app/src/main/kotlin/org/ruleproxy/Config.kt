@@ -25,6 +25,18 @@ internal data class Policy(
     val browsers: Map<Int,Map<WebSite,String?>> = emptyMap()
 )
 
+// A router's DNS address is often inside a bypassed LAN. Keep the DNS scope
+// and the TUN scope identical, even after a package gets a different UID.
+private fun Policy.tunUids() = (uids + listOf(0,AID_DNS,AID_DNS_TETHER)).toSortedSet().apply {
+    remove(self)
+}.toList()
+
+internal fun Policy.tunDnsSpec(p: Ports, dns: Map<*,*>): String {
+    if (mode!=Mode.TUN || dns["enable"]==false) return "off\n"
+    val scope = if (apps==null) "except $self" else "only ${tunUids().joinToString(" ")}"
+    return "${p.transparent} ${if (ipv6) 6 else 4} $scope\n"
+}
+
 // Resolve the exact selection once, including packages restored from another
 // device. Only current PackageManager answers are eligible. A removed package,
 // a cross-user UID or an alias of RuleProxy must never widen the whitelist.
@@ -190,6 +202,15 @@ internal fun Profile.runtime(p: Ports, policy: Policy): Fields {
     val tun = policy.mode == Mode.TUN
     if (policy.mode == Mode.TPROXY) listeners.add(mapOf("name" to "RPTransparent","type" to "tproxy",
         "port" to p.transparent,"listen" to if (policy.ipv6) "::" else "0.0.0.0","udp" to true))
+    val dns = compileDns(source["dns"] as? Map<*, *>, policy)
+    // Use DNS-only sockets on loopback. Normal LAN traffic still bypasses rp0.
+    if (tun && dns["enable"]!=false) {
+        for (family in if (policy.ipv6) listOf(4,6) else listOf(4)) {
+            listeners.add(mapOf("name" to "RPLocalDns$family", "type" to "tunnel",
+                "listen" to if (family==4) "127.0.0.1" else "::1", "port" to p.transparent,
+                "network" to listOf("tcp","udp"), "target" to "127.0.0.1:53", "proxy" to DNS))
+        }
+    }
     // Only the primary tun listener is closed by Mihomo's shutdown path.
     val tunnel = if (tun) buildMap<String,Any> {
         put("enable",true)
@@ -210,12 +231,9 @@ internal fun Profile.runtime(p: Ports, policy: Policy): Fields {
         if (policy.apps == null) {
             put("exclude-uid",listOf(policy.self))
         } else {
-            val selected = (policy.uids + listOf(0,AID_DNS,AID_DNS_TETHER)).toSortedSet()
-            selected.remove(policy.self)
-            put("include-uid",selected.toList())
+            put("include-uid",policy.tunUids())
         }
     } else null
-    val dns = compileDns(source["dns"] as? Map<*, *>, policy)
     val rules = (source["rules"] as? List<*>)?.map { it as String }.orEmpty()
     // Imported DNS adapters are resolvers, not selectable proxy nodes.
     val dnsAliases=proxies.filter { it["type"]=="dns" }.map { it.name }.toSet()
