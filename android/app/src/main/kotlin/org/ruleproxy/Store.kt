@@ -142,6 +142,7 @@ internal object Store {
             (options.intersect(Resident.routeOptions)!=prefs.getStringSet("options",emptySet())!!.intersect(Resident.routeOptions)))
         prefs.edit().putInt("mode",mode.ordinal).putBoolean("all",all).putStringSet("apps",apps)
             .putStringSet("options",options).putInt("theme",theme).putBoolean("english",english).apply()
+        if (bootEnabled(mode,options)) app.rememberStartupBoot()
         app.updateBootReceiver()
         EngineLink.preferences()
         if (refresh) Resident.changed()

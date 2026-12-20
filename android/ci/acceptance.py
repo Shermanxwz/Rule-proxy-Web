@@ -808,9 +808,20 @@ def test_reorder():
     tap("保存顺序")
     card_order("A","B")
     assert os.environ.get("GITHUB_ACTIONS")=="true" and PKG.endswith(".debug")
+    # API 35 can replay BOOT_COMPLETED when a force-stopped app is opened.
+    # Startup is enabled, but the manual stop must survive a same-boot reopen.
+    boot = adb("shell","settings","get","global","boot_count")
+    def check_startup():
+        prefs = ET.fromstring(adb("shell",f"run-as {PKG} cat shared_prefs/private.xml"))
+        assert any(x.get("name")=="startup-boot-count" and x.get("value")==boot for x in prefs)
+        assert "vpn-boot" in [x.text for x in prefs.findall(".//set[@name='options']/string")]
+        assert not marker() and not child_core()
+    check_startup()
     adb("shell","am","force-stop",PKG)
     adb("shell","am","start","-W","-n",PKG+"/org.ruleproxy.MainActivity")
     find("A")
+    find("已停止")
+    check_startup()
     tap("代理")
     card_order("A","B")
     print("PASS card drag, cancel, save and cold restart with selection preserved")
@@ -1152,7 +1163,12 @@ def accept(m):
     assert yaml.safe_load(m.source)["dns"]["nameserver"]==["https://1.1.1.1/dns-query"]
     tap("‹  返回")
     tap("设置")
+    assert not marker() and not child_core(), "VPN restarted after force-stop without reboot"
+    find("1 项")
+    assert "停止代理后可更改引擎和接管范围。" not in snap["ui"]
+    print("PASS manual stop with auto-connect enabled survives same-boot relaunch")
     tap("全部应用 · 全局")
+    find("所有应用按配置规则分流，直连规则仍有效。")
     tap("首页")
     find("全局 · 全部应用")
     tap("启动")

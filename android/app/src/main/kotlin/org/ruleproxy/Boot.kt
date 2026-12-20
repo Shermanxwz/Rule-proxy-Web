@@ -15,6 +15,7 @@ import android.content.pm.PackageManager
 import android.net.VpnService
 import android.os.Bundle
 import android.os.UserManager
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import java.io.File
@@ -60,6 +61,20 @@ internal fun Context.updateBootReceiver() {
     }
 }
 
+// Android 15 also sends BOOT_COMPLETED when a force-stopped package is opened.
+// Record the current boot at opt-in and consume each subsequent boot once.
+// Never touch credential-protected preferences until the user is unlocked.
+private const val SEEN_BOOT = "startup-boot-count"
+internal fun Context.rememberStartupBoot(): Boolean {
+    val count = runCatching {
+        Settings.Global.getInt(contentResolver, Settings.Global.BOOT_COUNT, -1)
+    }.getOrDefault(-1)
+    if (count < 0) return true // Keep startup working on ROMs without a boot counter.
+    if (Store.prefs.getInt(SEEN_BOOT, -1) == count) return false
+    Store.prefs.edit().putInt(SEEN_BOOT, count).apply()
+    return true
+}
+
 internal fun Context.prepared() = runCatching { VpnService.prepare(this) == null }.getOrDefault(false)
 
 private fun ready() = Store.idle && !Store.working && Store.profile != null &&
@@ -93,6 +108,13 @@ class Boot : BroadcastReceiver() {
                 Store.init(app)
                 val interrupted = app.sessionMarker().isFile
                 withContext(Dispatchers.Main.immediate) {
+                    // Seed existing opt-ins on their first upgrade. A package replacement
+                    // still uses the independent "previously live VPN" test below.
+                    if (update && !Store.prefs.contains(SEEN_BOOT)) app.rememberStartupBoot()
+                    if (!update && !app.rememberStartupBoot()) {
+                        if (BuildConfig.DEBUG) android.util.Log.i("RuleProxy","Ignored same-boot replay")
+                        return@withContext
+                    }
                     if (!mayResume(Store.mode,Store.options,ready(),update,interrupted)) return@withContext
                     if (Store.mode == Mode.VPN) {
                         if (!app.prepared()) {
