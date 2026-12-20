@@ -106,7 +106,7 @@ class Peer(BaseHTTPRequestHandler):
 def peer():
     cert, key = TEMP / "resolver.crt", TEMP / "resolver.key"
     subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
-                    "-subj", "/CN=resolver.test", "-addext", f"subjectAltName=IP:{ADDRESS}",
+                    "-subj", "/CN=resolver.test", "-addext", f"subjectAltName=IP:{ADDRESS},DNS:edge.example.test",
                     "-keyout", key, "-out", cert], check=True, stderr=subprocess.DEVNULL)
     with ThreadingHTTPServer(("127.0.0.1", PORT), Peer) as server:
         server.local_tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -140,6 +140,26 @@ def configure(shell, config, daemon):
     for node in config["proxies"]:
         if node["name"] in ("A", "B"):
             node.update(type="http", server="10.0.2.2", port=PORT)
+    if any(node["name"] == "Edge" for node in config["proxies"]):
+        # A real VLESS/Vision TLS hop inside the emulator. Both sides use
+        # disposable test credentials. The second hop is the loopback HTTP
+        # fixture. No Internet proxy server, subscription or account is used.
+        node = next(p for p in config["proxies"] if p["name"] == "Edge")
+        assert node["server"] == node["servername"] == "edge.example.test"
+        assert node["flow"] == "xtls-rprx-vision" and node["tls"]
+        node["server"] = "127.0.0.1"
+        config["proxies"].append(dict(name="Harness", type="http", server="10.0.2.2", port=PORT))
+        config["listeners"].append({
+            "name": "VisionFixture", "type": "vless", "listen": "127.0.0.1", "port": node["port"],
+            "users": [{"username": "fixture", "uuid": node["uuid"], "flow": node["flow"]}],
+            "certificate": (TEMP/"resolver.crt").read_text(), "private-key": (TEMP/"resolver.key").read_text(),
+            "proxy": "Harness"
+        })
+        # Preserve the emulator's control plane, independent of injected outages.
+        assert config["rules"][-2] == "MATCH,RuleProxySelected"
+        config["rules"][-2:-2] = [
+            f"DOMAIN-SUFFIX,{zone[2:]},DIRECT" for zone in config["dns"]["nameserver-policy"]
+        ]
     policy = daemon["network"]["appPolicy"]
     if policy["mode"] == "whitelist":
         uid = int(shell(f"stat -c %u /data/user/0/{PKG}"))
@@ -187,7 +207,7 @@ def run(adb, check_engine):
     adb("install", "--no-incremental", "-r", TEMP / "netcheck/netcheck.apk")
     try:
         with peer() as server:
-            for scope in ("SELECTED", "ALL", "SELECTED"):
+            for scope in ("SELECTED", "ALL", "SELECTED", "VISION"):
                 check_engine("TPROXY", "RESOLVER-" + scope, resolver=server)
     finally:
         adb("uninstall", PKG)

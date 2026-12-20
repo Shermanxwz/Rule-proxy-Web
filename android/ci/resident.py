@@ -132,6 +132,12 @@ def test_resident(adb,shell,snapshot,traffic):
         shell(f"echo {state['supervisorPid']} >{HOME}/{first}/dns-ready")
         call("status",expected="RP_RUNNING")
         print("PASS independent ready signal awaits current supervisor DNS setup")
+        permit_before=shell(f"stat -c %i {PERMIT}; cat {PERMIT}")
+        shell(f": >>{PERMIT}")
+        time.sleep(.4)
+        assert shell(f"stat -c %i {PERMIT}; cat {PERMIT}")==permit_before
+        assert up("TPROXY")["supervisorPid"]==state["supervisorPid"]
+        print("PASS resident resolver refresh keeps authorization and the running supervisor")
         # A new controller sees the previous live slot even after a new one
         # has been staged. Reading the status must never disrupt the session.
         script=template.replace(b"__VERSION_CODE__",b"102")

@@ -85,6 +85,46 @@ class EngineRecoveryTest {
         assertEquals(4,link.generation)
     }
 
+    @Test fun selectiveRefreshOnlyRetiresInternalResolverConnections() {
+        val id="11111111-2222-3333-4444-555555555555"
+        val socket="11111111-2222-3333-4444-666666666666"
+        fun row(type: String, group: String, key: String) = org.json.JSONObject()
+            .put("id",key).put("metadata",org.json.JSONObject()
+                .put("type",type).put("specialProxy",group).put("destinationPort","443"))
+        val rows=org.json.JSONArray().put(row("Inner",SELECT,id)).put(row("Inner",SELECT,id))
+            .put(row("TProxy",SELECT,socket)).put(row("Inner",PROBE,socket))
+            .put(row("Inner","DIRECT",socket)).put(row("Inner",SELECT,"../"))
+            .put(org.json.JSONObject()).put("unknown")
+        assertEquals(setOf(id),selectedResolverIds(org.json.JSONObject().put("connections",rows)))
+        assertEquals(emptySet<String>(),selectedResolverIds(org.json.JSONObject()))
+    }
+
+    @Test fun oneHandleCanChangeItsResolversWithoutAFullHandover() {
+        val link=UplinkState<Int>()
+        val wifi=ResolverPath("wlan0",setOf("192.0.2.11/24","2001:db8::1/64"),
+            setOf("192.0.2.1"),listOf("192.0.2.53","192.0.2.54"))
+        assertFalse(link.changedPath(1,wifi))
+        assertTrue(link.available(1))
+        assertFalse(link.changedPath(1,wifi))
+        assertFalse(link.changedPath(1,wifi.copy(addresses=wifi.addresses.reversed().toSet())))
+        val newDns=wifi.copy(resolvers=wifi.resolvers.reversed())
+        assertTrue(link.changedPath(1,newDns))
+        assertFalse(link.changedPath(1,newDns))
+        assertTrue(link.changedPath(1,newDns.copy(addresses=setOf("192.0.2.12/24"))))
+        assertTrue(link.changedPath(1,newDns.copy(gateways=setOf("192.0.2.254"))))
+        assertTrue(link.changedPath(1,newDns.copy(device="rmnet0")))
+        assertEquals(1,link.generation)
+        assertTrue(link.available(2))
+        assertFalse(link.changedPath(1,wifi))
+        assertFalse(link.changedPath(2,wifi))
+        assertFalse(link.changedPath(1,newDns))
+        assertFalse(link.changedPath(2,wifi))
+        assertTrue(link.lost(2))
+        assertFalse(link.changedPath(2,newDns))
+        assertTrue(link.available(2))
+        assertFalse(link.changedPath(2,newDns))
+    }
+
     @Test fun repeatedCrashesBackOffAndAStableMinuteResets() {
         val recovery=Recovery()
         val waits=List(10) {

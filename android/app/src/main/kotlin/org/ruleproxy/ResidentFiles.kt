@@ -2,6 +2,8 @@
 package org.ruleproxy
 
 import android.os.Process
+import android.system.Os
+import android.system.OsConstants
 import java.io.File
 import java.security.MessageDigest
 import java.util.UUID
@@ -54,6 +56,14 @@ internal object ResidentFiles {
     fun authorize() {
         if (!permit.exists()) permit.persist("enabled".toByteArray())
     }
+    // Reuse the live supervisor's existing observer. No O_CREAT, truncation,
+    // token bytes or new su request, including if Stop races this notification.
+    fun signalDnsRefresh() {
+        runCatching {
+            val flags=OsConstants.O_WRONLY or OsConstants.O_NOFOLLOW or OsConstants.O_CLOEXEC or OsConstants.O_NONBLOCK
+            Os.close(Os.open(permit.path,flags,0))
+        }
+    }
     fun revoke() {
         if (permit.exists() && !permit.delete()) throw rootFailure("RP_FILES")
         invalidate()
@@ -102,7 +112,7 @@ internal object ResidentFiles {
             val apps=buildString {
                 appendLine("${app.packageName} $uid")
                 for (pkg in policy.apps.orEmpty().sorted()) {
-                    val selected=app.packageManager.getApplicationInfo(pkg,0).uid
+                    val selected=policy.packageUids.getValue(pkg)
                     require(selected in policy.uids && selected!=uid)
                     appendLine("$pkg $selected")
                 }

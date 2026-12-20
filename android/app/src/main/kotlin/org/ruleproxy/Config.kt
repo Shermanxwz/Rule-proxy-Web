@@ -19,8 +19,23 @@ internal enum class Mode(val title: String) {
 internal data class Policy(
     val mode: Mode, val ipv6: Boolean, val prefer6: Boolean,
     val apps: Set<String>?, val uids: List<Int>, val self: Int, val sharing: List<String>,
-    val strictPrivateDns: Boolean = false
+    val strictPrivateDns: Boolean = false,
+    val packageUids: Map<String,Int> = emptyMap()
 )
+
+// Resolve the exact selection once, including packages restored from another
+// device. Only current PackageManager answers are eligible. A removed package,
+// a cross-user UID or an alias of RuleProxy must never widen the whitelist.
+internal fun resolveSelection(
+    apps: Set<String>, owner: String, self: Int,
+    uid: (String)->Int?, info: (String)->Int?
+): Map<String,Int> = buildMap {
+    for (pkg in apps) {
+        if (pkg==owner || pkg.isBlank()) continue
+        val current=uid(pkg) ?: info(pkg) ?: continue
+        if (current>=0 && current!=self && current/100000==self/100000) put(pkg,current)
+    }
+}
 
 internal class Ports {
     private val taken = mutableSetOf<Int>()
@@ -192,6 +207,8 @@ internal fun Profile.runtime(p: Ports, policy: Policy): Fields {
     } else null
     val dns = compileDns(source["dns"] as? Map<*, *>, policy)
     val rules = (source["rules"] as? List<*>)?.map { it as String }.orEmpty()
+    // Imported DNS adapters are resolvers, not selectable proxy nodes.
+    val dnsAliases=proxies.filter { it["type"]=="dns" }.map { it.name }.toSet()
     val routing = buildList {
         if (!tun && dns["enable"] != false) {
             val inbound = if (policy.mode == Mode.VPN) "IN-TYPE,SOCKS5" else "IN-NAME,RPTransparent"
@@ -208,7 +225,11 @@ internal fun Profile.runtime(p: Ports, policy: Policy): Fields {
             var target = fields.lastIndex
             while (target>0 && fields[target] in listOf("no-resolve","src")) target--
             require(target>0)
-            if (fields[target] !in listOf("DIRECT","REJECT","REJECT-DROP","PASS")) fields[target] = SELECT
+            fields[target] = when (val action = fields[target]) {
+                "DIRECT","REJECT","REJECT-DROP","PASS" -> action
+                in dnsAliases -> if (dns["enable"]!=false) DNS else action
+                else -> SELECT
+            }
             add(fields.joinToString(","))
         }
         if (rules.none { it.startsWith("MATCH,",true) }) add("MATCH,$SELECT")

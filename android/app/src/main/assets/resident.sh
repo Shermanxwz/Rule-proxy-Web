@@ -156,7 +156,7 @@ watch_session() {
     # removal also deletes this flag. No periodic package or filesystem scan.
     [ -f "$permit" ] || exit 0
     command -v inotifyd >/dev/null || reject RP_FILES
-    inotifyd "$base/manager.sh" "$permit:DM" </dev/null 9>&- &
+    inotifyd "$base/manager.sh" "$permit:DMw" </dev/null 9>&- &
     observer=$!
     cleanup_watch() {
         if [ "$(readlink "/proc/$observer/exe" 2>/dev/null)" = "$(readlink -f /system/bin/inotifyd)" ]; then
@@ -308,6 +308,14 @@ if [ ! -d "$base" ]; then
 fi
 [ "$(stat -c %u "$base")" = 0 ] && [ "$(cat "$base/owner")" = "$owner" ] || fail RP_FILES
 case "$action" in
+    w)
+        # Closing the existing permit writable is a notification only. No
+        # data or arguments from the app are interpreted, and a withdrawn
+        # grant cannot start a session or cause any other root action.
+        [ "${2:-}" = "$permit" ] && [ -f "$permit" ] && [ ! -L "$permit" ] &&
+            [ ! -e "$base/stopped" ] && ready_for_apps &&
+            [ "$(cat "$d/mode")" = TPROXY ] && flush_dns
+        exit 0 ;;
     *D*|*M*|x)
         # inotifyd receives the event and path. Only a withdrawal of this
         # exact permission can request a graceful stop, never a start.

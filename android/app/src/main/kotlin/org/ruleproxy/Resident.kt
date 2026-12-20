@@ -27,6 +27,9 @@ internal object Resident {
     private val lock=Mutex()
     private val version=AtomicLong()
     private var observer: Job?=null
+    // Keep the last visible link across dashboard detach/attach on the same
+    // session. No background service or additional polling in independent mode.
+    private var links=UplinkState<Network>()
     private var pending: Job?=null
     var publishing by mutableStateOf(false)
         private set
@@ -219,6 +222,7 @@ internal object Resident {
 
     private fun clear() {
         oldRuntime=false
+        links=UplinkState()
         Store.clear()
         Store.core=null
         Store.recovering=false
@@ -291,7 +295,7 @@ internal object Resident {
         var time=0L
         var nextSave=0L
         val connectivity=Store.app.getSystemService(ConnectivityManager::class.java)
-        var lastNetwork: Network?=connectivity.activeNetwork
+        val observed=links
         var stream: okhttp3.Call?=null
         var failed=0
         fun save() {
@@ -304,10 +308,18 @@ internal object Resident {
                 if (visible && stream==null) stream=core.watchMemory()
                 if (!visible) { stream?.cancel(); stream=null }
                 val activeNetwork=connectivity.activeNetwork
-                if (activeNetwork!=null && lastNetwork!=null && activeNetwork!=lastNetwork) {
-                    runCatching { core.resetUplink() }
+                val properties=connectivity.getLinkProperties(activeNetwork)
+                if (activeNetwork!=null) {
+                    val handover=observed.available(activeNetwork) && observed.generation>1
+                    val transparent=Store.mode==Mode.TPROXY
+                    val changed=transparent && properties!=null &&
+                        observed.changedPath(activeNetwork,properties.resolverPath())
+                    if (handover || changed) {
+                        if (handover) core.resetUplink() else core.refreshResolver()
+                        currentCoroutineContext().ensureActive()
+                        if (transparent && Store.core===core && !Store.stopping) ResidentFiles.signalDnsRefresh()
+                    }
                 }
-                if (activeNetwork!=null) lastNetwork=activeNetwork
                 val data=runCatching { core.info("connections") }.getOrNull()
                 if (data==null) {
                     if (++failed>=2) return
@@ -324,7 +336,7 @@ internal object Resident {
                 val rx=if (down>=lastDown) down-lastDown else down
                 val tx=if (up>=lastUp) up-lastUp else up
                 total+=rx+tx
-                val addresses=connectivity.getLinkProperties(activeNetwork)?.linkAddresses.orEmpty()
+                val addresses=properties?.linkAddresses.orEmpty()
                     .map { it.address }.filterNot { it.isLinkLocalAddress }
                 val stats=Stats(if (time==0L) 0 else rx*1000/elapsed,if (time==0L) 0 else tx*1000/elapsed,
                     data.optJSONArray("connections")?.length() ?: 0,total,core.memoryBytes,

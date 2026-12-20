@@ -153,12 +153,22 @@ internal object Store {
     }
 
     fun policy(): Policy {
-        val selected = if (all) null else apps.filter { pkg ->
-            pkg != app.packageName && runCatching { app.packageManager.getApplicationInfo(pkg,0) }.isSuccess
-        }.toSet()
+        val pm=app.packageManager
+        val self=Process.myUid()
+        val bindings=if (all) emptyMap() else resolveSelection(apps,app.packageName,self,
+            uid={ pkg -> runCatching { pm.getPackageUid(pkg,0) }.getOrNull() },
+            info={ pkg ->
+                try { pm.getApplicationInfo(pkg,0).uid }
+                catch (_: android.content.pm.PackageManager.NameNotFoundException) { null }
+                catch (_: RuntimeException) {
+                    throw UserError("无法确认选中应用，请检查读取应用列表权限后重试",
+                        "Could not verify the selected applications. Check app-list permissions and try again.")
+                }
+            })
+        val selected=if (all) null else bindings.keys
         if (selected!=null && selected.isEmpty())
             throw UserError("没有可接管的应用，请重新选择或切到全部应用","Choose installed apps or switch to All apps.")
-        val uids = selected.orEmpty().map { app.packageManager.getApplicationInfo(it,0).uid }.distinct().sorted()
+        val uids=bindings.values.distinct().sorted()
         val prefixes = buildList {
             if ("wifi" in options) addAll(listOf("wlan","ap","swlan","softap"))
             if ("usb" in options) addAll(listOf("rndis","usb","ncm"))
@@ -170,7 +180,7 @@ internal object Store {
         val strictPrivateDns = runCatching {
             android.provider.Settings.Global.getString(app.contentResolver,"private_dns_mode")
         }.getOrNull().equals("hostname",ignoreCase=true)
-        return Policy(mode,"ipv6" in options,"prefer" in options,selected,uids,Process.myUid(),sharing,strictPrivateDns)
+        return Policy(mode,"ipv6" in options,"prefer" in options,selected,uids,self,sharing,strictPrivateDns,bindings)
     }
 
     private fun install(data: Profile, id: String, name: String, subscription: String="") {
@@ -235,9 +245,14 @@ internal object Store {
     fun choose(node: String) = task {
         val current = checkNotNull(profile)
         require(node in current.names && !starting)
-        core?.switch(node)
+        val live=core
+        live?.switch(node)
         install(current.copy(selected=node),active,title(active),pref("usage.$active"))
         EngineLink.preferences()
+        if (live!=null && independent && mode==Mode.TPROXY && current.active!=node) {
+            live.refreshResolver()
+            if (live===core && !stopping) ResidentFiles.signalDnsRefresh()
+        }
     }
     fun order(names: List<String>, saved: () -> Unit) = task {
         val current = checkNotNull(profile)

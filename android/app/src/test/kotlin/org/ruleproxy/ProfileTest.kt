@@ -110,6 +110,50 @@ class ProfileTest {
         }
     }
 
+    @Test fun portableVisionProfileKeepsItsDnsRuleAndSelection() {
+        val key=java.util.UUID.randomUUID()
+        val yaml="""
+            proxies:
+              - {name: Edge, type: vless, server: edge.example.test, port: 18891, uuid: "$key", tls: true, servername: edge.example.test, flow: xtls-rprx-vision, network: tcp, udp: true}
+              - {name: dns-out, type: dns}
+            proxy-groups:
+              - {name: Route, type: select, proxies: [Edge]}
+            rules:
+              - AND,((NETWORK,UDP),(DST-PORT,53)),dns-out
+              - MATCH,Route
+              - NETWORK,UDP,REJECT
+            dns:
+              enable: true
+              enhanced-mode: redir-host
+              prefer-h3: false
+              use-hosts: true
+              use-system-hosts: true
+              respect-rules: false
+              ipv6: true
+              nameserver: ['udp://127.0.0.1:38298#DIRECT']
+              fallback: ['tls://8.8.8.8#RULES']
+              fallback-filter: {geoip: true, geoip-code: CN, domain: ['+.example.com']}
+        """.trimIndent()
+        val doc=JSONObject().put("version",1).put("yaml",yaml)
+            .put("order",org.json.JSONArray().put("Edge")).put("selected","Edge")
+        val profile=Profile.decode(doc.toString())
+        val ports=Ports()
+        val runtime=profile.runtime(ports,scoped)
+        val dns=runtime.getValue("dns") as Map<*,*>
+        val rules=runtime.getValue("rules") as List<*>
+        assertEquals("Edge",profile.active)
+        assertEquals(listOf("AND,((NETWORK,UDP),(DST-PORT,53)),$DNS","MATCH,$SELECT","NETWORK,UDP,REJECT"),rules.takeLast(3))
+        assertEquals("redir-host",dns["enhanced-mode"])
+        assertEquals(2,(dns["fallback"] as List<*>).size)
+        assertEquals(listOf("tls://8.8.8.8#RULES"),(profile.source["dns"] as Map<*,*>)["fallback"])
+        System.getProperty("ruleproxy.ciInputs")?.let { output ->
+            val dir=java.io.File(output).apply { mkdirs() }
+            java.io.File(dir,"RESOLVER-VISION.json").writeText(JSONObject(runtime).toString().yamlText())
+            val root=daemonConfig("/data/local/tmp/rp-accept/active",scoped,ports,dns)
+            java.io.File(dir,"RESOLVER-VISION.root.json").writeText(root.toString())
+        }
+    }
+
     @Test fun dnsRecoveryPreservesBoundariesAndResolverOperator() {
         val dot = "tls://8.8.4.4:853#Route"
         val upgraded = listOf("tls://8.8.4.4:853#$SELECT", "https://8.8.4.4/dns-query#$SELECT")
@@ -218,6 +262,21 @@ class ProfileTest {
                 }
             }
         }
+    }
+
+    @Test fun transientPackageInfoGapsDoNotSilentlyDropASubsetOrExpandIt() {
+        val apps=setOf("self","one","two","shared","missing","alias","work","unmapped")
+        val primary=mapOf("one" to 10324, "shared" to 10324, "alias" to 10321, "work" to 110328, "unmapped" to -1)
+        val requests=mutableListOf<String>()
+        val backup=mutableListOf<String>()
+        val selected=resolveSelection(apps,"self",10321,
+            { requests.add(it); primary[it] },
+            { backup.add(it); if (it=="two") 10328 else null })
+        assertEquals(mapOf("one" to 10324,"two" to 10328,"shared" to 10324),selected)
+        assertEquals(apps.size-1,requests.size)
+        assertEquals(listOf("two","missing"),backup)
+        assertTrue(resolveSelection(setOf("missing"),"self",10321,{null},{null}).isEmpty())
+        assertEquals(mapOf("work" to 110328),resolveSelection(apps,"self",110321,{primary[it]},{null}))
     }
 
     @Test fun sparseRootUidsStaySeparateFromSelfAndUnselectedNeighbours() {

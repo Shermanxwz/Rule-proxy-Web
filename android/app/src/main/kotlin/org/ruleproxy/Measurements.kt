@@ -22,6 +22,22 @@ import kotlin.concurrent.withLock
 
 internal data class Measurement(val delay: Int?, val down: Double? = null, val up: Double? = null)
 
+// In the pinned core, the DNS dialer tags proxied lookups Inner and
+// specialProxy. Never close user sockets, the speed-test group, DIRECT,
+// or any connection solely because it uses a common port such as 443.
+private val trackerId = Regex("[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}")
+internal fun selectedResolverIds(snapshot: JSONObject): Set<String> = buildSet {
+    val connections=snapshot.optJSONArray("connections") ?: return@buildSet
+    for (i in 0 until connections.length()) {
+        val connection=connections.optJSONObject(i) ?: continue
+        val meta=connection.optJSONObject("metadata") ?: continue
+        if (meta.optString("type")=="Inner" && meta.optString("specialProxy")==SELECT) {
+            val id=connection.optString("id")
+            if (trackerId.matches(id)) add(id)
+        }
+    }
+}
+
 // The dashboard needs the controller and isolated probe, never the tunnel's SOCKS credentials.
 internal class Control(val api: Int, val token: String, val probe: Int, val password: String)
 
@@ -60,16 +76,34 @@ internal class Core(val ports: Control) {
         JSONObject(it.bounded(8 * 1024 * 1024).decodeToString())
     }
 
-    // Activity and tunnel clients use different connections. Flush the
-    // engine's resolver and sockets only on an actual uplink transition.
+    private val refresh=control.newBuilder().callTimeout(1200,TimeUnit.MILLISECONDS).build()
+    private fun send(req: Request)=runCatching {
+        refresh.newCall(req).execute().use { it.isSuccessful }
+    }.getOrDefault(false)
+
+    // Clearing the answer cache alone does not retire pooled DoT/DoH sockets
+    // on the previous node. Take a bounded snapshot, never a wildcard delete.
+    fun refreshResolver(): Boolean {
+        val until=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(1400)
+        val ids=runCatching {
+            refresh.newCall(api("connections").build()).execute().use {
+                check(it.isSuccessful)
+                selectedResolverIds(JSONObject(it.bounded(8 * 1024 * 1024).decodeToString()))
+            }
+        }.getOrDefault(emptySet())
+        for (id in ids.take(32)) {
+            if (System.nanoTime()>=until) break
+            send(api("connections/$id").delete().build())
+        }
+        return flushAnswers()
+    }
+
+    private fun flushAnswers()=send(api("cache/dns/flush").post(ByteArray(0).toRequestBody()).build())
+
+    // A complete socket reset is reserved for a real network handover.
     fun resetUplink(): Boolean {
-        val short=control.newBuilder().callTimeout(2,TimeUnit.SECONDS).build()
-        fun send(req: Request)=runCatching {
-            short.newCall(req).execute().use { it.isSuccessful }
-        }.getOrDefault(false)
         val closed=send(api("connections").delete().build())
-        val flushed=send(api("cache/dns/flush").post(ByteArray(0).toRequestBody()).build())
-        return closed && flushed
+        return flushAnswers() && closed
     }
 
     // /connections contains cached RSS. /memory samples the process and starts
