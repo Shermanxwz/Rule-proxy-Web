@@ -234,8 +234,8 @@ private fun ProxyCard(name: String, kind: String, active: Boolean, m: Measuremen
             if (m?.down!=null || m?.up!=null) {
                 HorizontalDivider(color=colors.outlineVariant.copy(alpha=.65f))
                 Row(Modifier.fillMaxWidth().padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
-                    Rate(m?.down,true,Modifier.weight(1f))
-                    Rate(m?.up,false,Modifier.weight(1f))
+                    Rate(m.down,true,Modifier.weight(1f))
+                    Rate(m.up,false,Modifier.weight(1f))
                     Text("Mbps",color=muted,fontSize=11.sp,lineHeight=16.sp)
                 }
             }

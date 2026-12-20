@@ -99,8 +99,10 @@ class SyncDiagnosticsTest {
                     assertEquals(policy.apps!=null,tun.containsKey("include-uid"))
                     if (policy.apps!=null) {
                         assertEquals(listOf(0,AID_DNS,AID_DNS_TETHER,10010),tun["include-uid"])
+                        assertFalse(tun.containsKey("exclude-uid"))
+                    } else {
+                        assertEquals(listOf(policy.self),tun["exclude-uid"])
                     }
-                    assertEquals(listOf(policy.self),tun["exclude-uid"])
                 }
             }
         }
