@@ -133,8 +133,17 @@ def test_resident(adb,shell,snapshot,traffic):
         call("status",expected="RP_RUNNING")
         print("PASS independent ready signal awaits current supervisor DNS setup")
         permit_before=shell(f"stat -c %i {PERMIT}; cat {PERMIT}")
+        # A live node switch must actually reach netd. A no-op handler
+        # would also keep the same file and supervisor alive.
+        def last_flush():
+            return shell("logcat -d -s netd:I | grep 'flushNetworkCache(' | tail -1")
+        initial_flush=last_flush()
+        assert initial_flush, "missing initial netd cache flush"
         shell(f": >>{PERMIT}")
-        time.sleep(.4)
+        until=time.monotonic()+4
+        while last_flush()==initial_flush and time.monotonic()<until:
+            time.sleep(.1)
+        assert last_flush()!=initial_flush, "resident refresh did not reach netd"
         assert shell(f"stat -c %i {PERMIT}; cat {PERMIT}")==permit_before
         assert up("TPROXY")["supervisorPid"]==state["supervisorPid"]
         print("PASS resident resolver refresh keeps authorization and the running supervisor")

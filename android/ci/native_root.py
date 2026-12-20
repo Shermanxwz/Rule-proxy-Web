@@ -42,11 +42,12 @@ def snapshot():
 
 
 def settle_network():
-    # At early boot netd may still remove the emulator's temporary eth0
-    # registration after Wi-Fi has become the default. Take no baseline
-    # until the physical route tables have settled. No rule is ignored.
-    shell("svc wifi enable")
-    deadline=time.monotonic()+200
+    # On this AVD eth0 is the metered cellular network (transport 0).
+    # If left idle it is unregistered asynchronously several minutes after
+    # wlan0 takes over. Keep one uplink for exact before/after comparisons.
+    # Restore mobile data for the subsequent handover and offline UI suite.
+    shell("svc wifi enable; svc data disable")
+    deadline=time.monotonic()+100
     previous=None
     since=time.monotonic()
     while time.monotonic()<deadline:
@@ -55,16 +56,12 @@ def settle_network():
         if current!=previous:
             since=now
             previous=current
-        # On some images the temporary default eth0 route survives the
-        # first 75 seconds, then disappears during a later assertion.
-        # Wait through initial validation before taking the full snapshot.
-        age=float(shell("cut -d' ' -f1 /proc/uptime"))
-        early_ethernet="lookup eth0" in current and age<150
-        if now-since>=20 and age>=75 and not early_ethernet:
-            print("Stable network baseline",shell("ip -o link show | cut -d: -f2").splitlines())
+        if ("lookup wlan0" in current and "lookup eth0" not in current and now-since>=12
+                and "dev wlan0" in shell("ip -4 route get 10.0.2.2 2>/dev/null || true")):
+            print("Stable single uplink for exact policy and firewall snapshots",flush=True)
             return
         time.sleep(1)
-    raise AssertionError("Android physical policy routes never settled")
+    raise AssertionError(("Android uplink not ready",previous,shell("ip -4 route get 10.0.2.2 || true")))
 
 
 def as_uid(uid, command):
@@ -217,10 +214,11 @@ def main():
             adb("push", path, f"{BASE}/{dest}{path.name}")
     for name in ("geoip.dat","geosite.dat","country.mmdb","GeoLite2-ASN.mmdb"):
         adb("push", Path("app/build/generated/runtime/assets")/name, BASE+"/source/"+name)
-    settle_network()
+    data=shell("settings get global mobile_data")
     with ThreadingHTTPServer(("127.0.0.1",18880),Handler) as server:
         threading.Thread(target=server.serve_forever,daemon=True).start()
         try:
+            settle_network()
             for mode in ("TPROXY","TUN"):
                 check_engine(mode)
             check_engine("TPROXY","FAKE")
@@ -232,6 +230,8 @@ def main():
             test_resident(adb,shell,snapshot,traffic)
         finally:
             server.shutdown()
+            if data!="0":
+                shell("svc data enable")
             adb("unroot")
             adb("wait-for-device")
     assert shell("id -u")=="2000"
