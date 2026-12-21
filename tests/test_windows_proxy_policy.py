@@ -42,8 +42,7 @@ class PolicyTests(unittest.TestCase):
         helper = r"C:\Program Files\Example\helper.exe"
         plain = r"C:\Other\Browser\Viewer.exe"
         routing = {"scopes": {helper: "directory", main: "children", plain: "exact"},
-                   "network": {"dns": {"mode": "Proxy", "serverOverride": "1.1.1.1:53"},
-                               "excludes": ["RdpSync", "rdpsync.exe"], "ipv6": "dual"}}
+                   "network": {"ipv6": "dual"}}
         result = policy.build_policy([helper, plain, main], 18080, routing=routing)
         children, exact, directory = result["proxies"]
         self.assertEqual(children["appNames"], [r"C:\Program Files\Example\app-*\Editor.exe"])
@@ -51,9 +50,7 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(exact["appNames"], [r"C:*\Other\Browser\Viewer.exe"])
         self.assertEqual(directory["appNames"], [r"C:\Program Files\Example\**"])
         self.assertFalse(directory["includeChildren"])
-        self.assertEqual(result["dns"], {"mode": "Proxy", "proxyId": children["id"],
-                                        "serverOverride": "1.1.1.1:53"})
-        self.assertIn(r"**\rdpsync.exe", result["excludes"])
+        self.assertEqual(result["dns"], {"mode": "Direct"})
         self.assertTrue(all(r["supportedAddressFamilies"] == ["IPv4", "IPv6"] for r in result["proxies"]))
         again = policy.build_policy([main, plain, helper], 18080, routing=routing)
         self.assertEqual(policy.policy_identity(again), policy.policy_identity(result))
@@ -77,44 +74,44 @@ class PolicyTests(unittest.TestCase):
             folder = drive + r":\Apps\Tool"
             image = folder + r"\Tool.exe"
             other = image + ".other.exe"
-            result = policy.build_policy([other], 10809, routing={"network": {"excludes": [image]}})
-            self.assertIn(drive + r":*\Apps\Tool\Tool.exe", result["excludes"])
+            result = policy.build_policy([other], 10809)
             self.assertEqual(result["proxies"][0]["appNames"], [drive + r":*\Apps\Tool\Tool.exe.other.exe"])
             with self.assertRaises(policy.ProxyError):
                 policy.normalize_paths(result["proxies"][0]["appNames"])
 
-    def test_exclusions_cannot_break_shell_or_override_selection(self):
-        main = r"C:\Program Files\Example\editor.exe"
-        for value in ("powershell", "CMD.EXE", r"C:\Shell\explorer.exe", "pwsh", "conhost.exe",
-                      "svchost", "windowsterminal", "editor", main, "", "*", "**\\test.exe",
-                      "foo/../bar.exe", "a.exe:stream", "bad\npath", None):
-            with self.subTest(value=value), self.assertRaises(policy.ProxyError):
-                policy.build_policy([main], 10809, routing={"network": {"excludes": [value]}})
-        self.assertEqual(policy.normalize_excludes(["RdpSync", "rdpsync.exe"]), ["rdpsync.exe"])
+    def test_retired_global_options_refused(self):
+        for network in ({"excludes": ["Helper.exe"]}, {"dns": {"mode": "Proxy"}},
+                        {"dns": {"mode": "Direct", "serverOverride": "1.1.1.1"}}):
+            with self.assertRaises(policy.ProxyError):
+                policy.normalize_network(network)
 
-    def test_dns_and_address_family_modes(self):
-        main = r"C:\Program Files\Example\editor.exe"
-        for mode, capable, expected in [("ipv4", True, ["IPv4"]), ("auto", False, ["IPv4"]),
-                                        ("auto", True, ["IPv4", "IPv6"]), ("dual", False, ["IPv4", "IPv6"])]:
-            value = policy.build_policy([main], 10809, routing={
-                "network": {"ipv6": mode}, "ipv6_available": capable})
-            self.assertEqual(value["proxies"][0]["supportedAddressFamilies"], expected)
-            self.assertEqual(value["dns"], {"mode": "Direct"})
-        for dns in ({"mode": "Direct", "serverOverride": "1.1.1.1"}, {"mode": "Proxy", "proxyId": "other"},
-                    {"mode": "unknown"}, *({"mode": "Proxy", "serverOverride": value} for value in
-                        ("example.org", "127.0.0.1", "8.8.8.8:65536", "::1", "0.0.0.0", "1.1.1.1:0",
-                         "[::1]:53", "fe80::1%2", "[2606:4700:4700::1111]:53", None))):
-            with self.subTest(dns=dns), self.assertRaises(policy.ProxyError):
-                policy.build_policy([main], 10809, routing={"network": {"dns": dns}})
-        for invalid in ("::ffff:127.0.0.1", "[::ffff:192.0.2.3]:53", "255.255.255.255"):
-            with self.subTest(server=invalid), self.assertRaises(policy.ProxyError):
-                policy.normalize_network({"ipv6": "dual", "dns": {"mode": "Proxy", "serverOverride": invalid}})
-        proxy = {"mode": "Proxy", "serverOverride": "[2606:4700:4700::1111]:53"}
-        value = policy.build_policy([main], 10809, routing={"network": {"ipv6": "dual", "dns": proxy}})
-        self.assertEqual(value["dns"]["serverOverride"], proxy["serverOverride"])
+    def test_ipv6_and_distinct_endpoints_in_every_scope(self):
+        first, second = r"C:\Programs\Alpha\a.exe", r"C:\Programs\Beta\b.exe"
+        for scope in policy.SCOPES:
+            for mode in ("auto", "dual", "ipv4"):
+                data = {"scopes": {first: scope, second: scope}, "path_ports": {second: 29000},
+                        "dual_ports": [29000], "network": {"ipv6": mode}}
+                result = policy.build_policy([first, second], 10809, routing=data)
+                one, two = result["proxies"]
+                self.assertEqual(one["socks5ProxyEndpoint"], "127.0.0.1:10809")
+                self.assertEqual(two["socks5ProxyEndpoint"], "127.0.0.1:29000")
+                self.assertNotEqual(one["id"], two["id"])
+                self.assertEqual("IPv6" in one["supportedAddressFamilies"], mode == "dual")
+                self.assertEqual("IPv6" in two["supportedAddressFamilies"], mode != "ipv4")
+                self.assertEqual(result["dns"], {"mode": "Direct"})
+                self.assertEqual(set(result["excludes"]), {"**\\" + name for name in policy.DEFAULT_EXCLUDES})
 
-    def test_v2_wire_rejects_untrusted_fields_and_legacy_apply(self):
-        value = {"schema_version": 2, "request_id": "b" * 32, "client_pid": 10, "op": "apply",
+    def test_ambiguous_and_invalid_ports_rejected(self):
+        a, b = r"C:\Programs\Demo\a.exe", r"C:\Programs\Demo\b.exe"
+        for mapping in ({a: 1}, {a: 65536}, {a: True}, {b: 3000}, {a: "1280"}, {a: 2048, a.upper(): 2048}):
+            with self.assertRaises(policy.ProxyError):
+                policy.build_policy([a], 10809, routing={"path_ports": mapping})
+        with self.assertRaises(policy.ProxyError):
+            policy.build_policy([a, b], 10809, routing={"path_ports": {a: 21000}, "scopes":
+                                                        {a: "directory", b: "directory"}})
+
+    def test_v3_wire_rejects_untrusted_fields_and_legacy_apply(self):
+        value = {"schema_version": 3, "request_id": "b" * 32, "client_pid": 10, "op": "apply",
                  "generation": 1, "mihomo_pid": 22, "paths": [r"C:\Apps\Sample\main.exe"],
                  "proxy_port": 10809, "routing": {}}
         self.assertEqual(policy.decode_request(json.dumps(value).encode()), value)

@@ -83,7 +83,7 @@ def run_listener(control, following, cases):
         const mutate = async (...args) => { mutations.push(args); return input.result; };
         const render = (value) => { renders.push(structuredClone(value)); };
         LISTENER
-        await handlers.change();
+        await handlers.change({ target: { value: input.value } });
         return { mutations, renders, state };
       }
       (async () => console.log(JSON.stringify(await Promise.all(cases.map(execute)))))();
@@ -176,9 +176,9 @@ class CompatHTTPTests(unittest.TestCase):
 class CaptureScopeUITests(unittest.TestCase):
     def test_system_proxy_has_one_explicit_mode_control_and_no_compat_checkbox(self):
         html = HTMLIndex()
-        self.assertEqual(html.ids['capture-mode']['tag'], 'select')
+        self.assertEqual(html.ids['capture-mode']['tag'], 'fieldset')
         options = [item['attrs']['value'] for item in html.records
-                   if item['tag'] == 'option' and 'capture-mode' in item['ancestors']]
+                   if item['tag'] == 'input' and 'capture-mode' in item['ancestors']]
         self.assertEqual(options, ['applications', 'global'])
         for ident in ('system-proxy-compat-row', 'system-proxy-compat-toggle', 'system-proxy-compat-detail'):
             self.assertNotIn(ident, html.ids)
@@ -201,63 +201,14 @@ class CaptureScopeUITests(unittest.TestCase):
                 self.assertEqual(output['state'], case['state'])
                 self.assertEqual(output['renders'], [case['state']] if case['result'] is None else [])
 
-    def test_collapsed_network_summary_distinguishes_requested_from_running_and_restoration(self):
-        status = [{}, {'running': True, 'dns_mode': 'Direct'}, {'running': False, 'dns_mode': 'Proxy'},
-                  {'running': True, 'dns_mode': 'Proxy', 'sample': {'active': True}},
-                  {'sample': {'state': 'restore_failed', 'active': True}}]
-        cases = [{'windows_network': {'dns': {'mode': 'Proxy'}}, 'protection': {'status': item}}
-                 for item in status]
-        program = js_function('guardSummary') + '\n' + js_function('networkSummary')
-        rendered = run_javascript(program + '\nconsole.log(JSON.stringify(' + json.dumps(cases)
-                                  + '.map(item => networkSummary(item))));')
-        for value in rendered[:3]:
-            self.assertIn('已配置全机 DNS 代理', value)
-            self.assertNotIn('已启用', value)
-        self.assertIn('全机 DNS 代理已启用', rendered[3])
-        self.assertIn('Debug 采样中', rendered[3])
-        self.assertIn('采样恢复未确认', rendered[4])
-        self.assertNotIn('Debug 采样中', rendered[4])
-
-    def test_render_changes_visibility_without_changing_scope_or_guard(self):
-        cases = [{'platform': platform, 'capture_mode': mode, 'windows_app_guard': guard,
-                  'system_proxy_compat': True, 'antigravity_ipc_compat': True,
-                  'apps': [], 'available_apps': [], 'protection': {}}
-                 for platform in ('Windows', 'Linux') for mode in ('applications', 'global')
-                 for guard in (True, False)]
-        program = 'const inputs = ' + json.dumps(cases) + ';\n' + r'''
-          let state = null;
-          const elements = new Map();
-          const element = () => ({ textContent: '', hidden: false, checked: false,
-            classList: { toggle() {} }, replaceChildren() {}, append() {}, querySelector() { return null; } });
-          const $ = (id) => { if (!elements.has(id)) elements.set(id, element()); return elements.get(id); };
-          const ui = new Proxy({}, { get: (_, key) => $(key) });
-          const document = { activeElement: null, createElement: element };
-          const isWindows = () => state?.platform === 'Windows';
-          const isGlobal = () => state?.capture_mode === 'global';
-          const AUTOSTART_TEXT = '', AUTOSTART_STALE_TEXT = '';
-          const renderNodes = () => {}, renderApps = () => {}, renderAvailableApps = () => {}, renderControls = () => {};
-          const textElement = () => element();
-          const mutate = () => { throw Error('render performed a mutation'); };
-          const fetch = () => { throw Error('render performed a request'); };
-        ''' + '\n'.join(js_function(name) for name in ('localIpcSummary', 'guardSummary', 'networkSummary', 'needsRecovery', 'render')) + r'''
-          console.log(JSON.stringify(inputs.map((input) => {
-            render(input);
-            return { state, mode: ui.captureMode.value, guard: ui.appGuard.checked,
-              guardHidden: ui.appGuardRow.hidden, ipcHidden: ui.localIpcRow.hidden,
-              advancedHidden: ui.advancedNetwork.hidden, summary: ui.localIpcSummary.textContent };
-          })));
-        '''
-        outputs = run_javascript(program)
-        for case, output in zip(cases, outputs):
-            with self.subTest(case=case):
-                self.assertEqual(output['state'], case)
-                self.assertEqual(output['mode'], case['capture_mode'])
-                self.assertIs(output['guard'], case['windows_app_guard'])
-                hidden = case['platform'] != 'Windows' or case['capture_mode'] == 'global'
-                for key in ('guardHidden', 'ipcHidden', 'advancedHidden'):
-                    self.assertIs(output[key], hidden)
-                self.assertNotIn('已自动核验', output['summary'])
-
-
-if __name__ == '__main__':
-    unittest.main()
+    def test_retired_controls_have_no_panel_or_service_bindings(self):
+        html = HTMLIndex()
+        for name in ('app-guard-row', 'local-ipc-row', 'advanced-network-settings', 'route-diagnostics',
+                     'direct-excludes', 'dns-server-override', 'dns-proxy-toggle'):
+            self.assertNotIn(name, html.ids)
+        self.assertEqual(html.ids['ipv6-policy']['tag'], 'fieldset')
+        js = (ROOT / 'web/app.js').read_text(encoding='utf-8')
+        self.assertNotIn('/api/app-guard', js)
+        self.assertNotIn('/api/windows/diagnostics', js)
+        self.assertNotIn('route-scope-select', js)
+        self.assertIn('/node', js)

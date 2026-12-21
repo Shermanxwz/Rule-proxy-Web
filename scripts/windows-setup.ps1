@@ -86,7 +86,7 @@ function Test-ExistingDeployment([string]$ExistingRoot, [string]$Stage, [string]
 import sys
 from pathlib import Path
 from ruleproxy.windows_proxy_service import load_deployment, ServiceControl
-metadata = load_deployment(Path(sys.argv[1]))
+metadata = load_deployment(Path(sys.argv[1]), for_upgrade=True)
 if metadata['owner_sid'] != sys.argv[2] or 'package-manifest.json' not in metadata['files']:
     raise ValueError('Existing deployment identity or package receipt is incomplete')
 ServiceControl().verify(metadata)
@@ -518,7 +518,7 @@ try {
     # deployment.json hashes it; the package manifest cannot hash itself.
     [IO.File]::WriteAllBytes((Join-Path $stage 'package-manifest.json'), $manifestBytes)
     $activePackageFile = $null
-    foreach ($required in @('python\python.exe','python\pythonw.exe','python\python314._pth','ruleproxy\windows_proxy_service.py','ruleproxy\windows_proxy_policy.py','ruleproxy\windows_proxy_pins.py','ruleproxy\windows_proxy_client.py','ruleproxy\windows_proxy_runtime.py','ruleproxy\windows_proxy_selection.py','ruleproxy\windows_proxy_diagnostics.py','ruleproxy\windows_proxy_sample.py','ruleproxy\windows_global_runtime.py','ruleproxy\windows_global_guard.py','ruleproxy\windows_global_dns.py','ruleproxy\windows_app_guard.py','ruleproxy\windows_app_process.py','ruleproxy\windows_antigravity.py','ruleproxy\windows_antigravity_ipc.py','ruleproxy\windows_local_ipc.py','ruleproxy\windows_ipc_lease.py','ruleproxy\windows_web_apps.py','ruleproxy\web_app_leveldb.py','ruleproxy\config.py','web\favicon.ico','web\favicon.svg','web\favicon-32.png','web\apple-touch-icon.png','bin\windows-amd64\mihomo.exe','Run-RuleProxy.py','scripts\windows-uninstall.ps1')) {
+    foreach ($required in @('python\python.exe','python\pythonw.exe','python\python314._pth','ruleproxy\windows_proxy_service.py','ruleproxy\windows_proxy_policy.py','ruleproxy\windows_proxy_pins.py','ruleproxy\windows_proxy_client.py','ruleproxy\windows_proxy_runtime.py','ruleproxy\windows_proxy_selection.py','ruleproxy\windows_proxy_diagnostics.py','ruleproxy\windows_proxy_sample.py','ruleproxy\windows_global_runtime.py','ruleproxy\windows_global_guard.py','ruleproxy\windows_global_dns.py','ruleproxy\windows_app_guard.py','ruleproxy\windows_app_process.py','ruleproxy\app_routes.py','ruleproxy\windows_gemini_native_proxy.py','ruleproxy\windows_gemini_preferences.py','ruleproxy\windows_web_apps.py','ruleproxy\web_app_leveldb.py','ruleproxy\config.py','web\favicon.ico','web\favicon.svg','web\favicon-32.png','web\apple-touch-icon.png','bin\windows-amd64\mihomo.exe','Run-RuleProxy.py','scripts\windows-uninstall.ps1')) {
         if (-not (Test-Path -LiteralPath (Join-Path $stage $required) -PathType Leaf)) { throw ('Required product file missing: ' + $required) }
     }
     $setupPhase = 'stage_protect'
@@ -660,8 +660,7 @@ if json.loads(base64.b64decode(sys.argv[1])) != ENGINE_FILES:
     if (-not $existingService) {
         New-Service -Name $serviceName -DisplayName 'RuleProxy Web Control' -BinaryPathName $serviceCommand -StartupType Automatic | Out-Null
     }
-    # The controller owns time-limited Debug sessions. SCM recovery is
-    # required if the process dies before it can restore the engine.
+    # On restart the controller verifies its saved engine identity before cleanup.
     & (Join-Path $env:SystemRoot 'System32\sc.exe') failure $serviceName reset= 86400 actions= restart/2000/restart/5000/restart/15000 | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Could not register controller recovery after a crash' }
     Start-Service -Name $serviceName

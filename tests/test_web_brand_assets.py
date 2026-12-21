@@ -222,7 +222,7 @@ class BrandAssetFormatTests(unittest.TestCase):
         self.assertIsNotNone(check, 'Windows setup must retain the required-product-file gate')
         required = set(re.findall(r"'([^']+)'", check.group(1)))
         for name in (r'web\favicon.ico', r'web\favicon.svg', r'web\favicon-32.png',
-                     r'web\apple-touch-icon.png', r'ruleproxy\windows_local_ipc.py',
+                     r'web\apple-touch-icon.png', r'ruleproxy\app_routes.py',
                      r'ruleproxy\windows_web_apps.py', r'ruleproxy\web_app_leveldb.py'):
             with self.subTest(name=name):
                 self.assertIn(name, required)

@@ -51,8 +51,7 @@ def _win_read(owner_sid=None):
     return saved
 
 
-def _win_write(values, owner_sid=None):
-    import ctypes
+def _win_store(values, owner_sid=None):
     import winreg
     with winreg.OpenKey(*_win_location(owner_sid), 0, winreg.KEY_SET_VALUE) as key:
         for name, item in values.items():
@@ -63,6 +62,11 @@ def _win_write(values, owner_sid=None):
                     pass
             else:
                 winreg.SetValueEx(key, name, 0, item[1], item[0])
+
+
+def _win_write(values, owner_sid=None):
+    import ctypes
+    _win_store(values, owner_sid)
     # An elevated uninstaller may run as a different UAC account. Never refresh
     # or restore that administrator's HKCU instead of the installation owner.
     notify = owner_sid is None
@@ -267,6 +271,43 @@ def _journal(raw, kind, ours):
         raise SystemProxyError('系统代理恢复记录损坏或不匹配；记录已保留，请检查系统代理设置。') from error
 
 
+def _finish_win_restore(previous, changed, flags, read, target):
+    """Refresh connection mode before verifying the final registry values."""
+    from .windows_wininet import query_flags, set_flags
+    set_flags(flags)
+    if query_flags() != flags:
+        raise SystemProxyError('Windows 代理连接标志恢复未能确认，恢复记录已保留。')
+    observed = read()
+    # Fresh profiles can acquire disabled/empty defaults during refresh.
+    # Restore the original key presence without a second refresh cycle.
+    # WinINet may also replay the exact panel endpoint/bypass from its
+    # connection cache. Remove only values from the interrupted transaction,
+    # leaving any third-party or manually changed fields intact.
+    defaults = {'ProxyServer': ['', 1], 'ProxyOverride': ['', 1], 'AutoConfigURL': ['', 1]}
+    if not flags & 2:
+        defaults['ProxyEnable'] = [0, 4]
+    corrections = {}
+    for key, default in defaults.items():
+        old, now = previous[key], observed[key]
+        if key in changed and ((old is None and now == default) or (old == default and now is None)):
+            corrections[key] = old
+    for key in ('ProxyServer', 'ProxyOverride', 'AutoConfigURL'):
+        if key not in changed:
+            continue
+        old, now = previous[key], observed[key]
+        if old != now and (now == target[key] or (old and now and old[0] == now[0] and now[1] == 1)):
+            corrections[key] = old
+    if previous['AutoDetect'] is not None and observed['AutoDetect'] is None:
+        corrections['AutoDetect'] = previous['AutoDetect']
+    if corrections:
+        _win_store(corrections)
+        changed.update(corrections)
+        # Re-querying WinINet after deleting a synthesized ProxyEnable can
+        # itself create the DWORD. Verify final presence directly in the hive.
+        observed = read()
+    return observed
+
+
 def _restore_values(data, target, read, write):
     previous = data['previous']
     current = read()
@@ -277,36 +318,20 @@ def _restore_values(data, target, read, write):
                      set(target))
     if any(current.get(key) not in (previous.get(key), target.get(key)) for key in endpoint_keys):
         return False
+    flags = data.get('connection_flags')
+    if flags is not None:
+        from .windows_wininet import query_flags
+        if query_flags() not in (flags['previous'], flags['target']):
+            raise SystemProxyError('系统代理连接标志已变更，未覆盖当前设置，恢复记录已保留。')
     changes = {key: value for key, value in previous.items()
                if current.get(key) == target[key] and current.get(key) != value}
     if changes or data['kind'] == 'wininet':
         write(changes)
-        observed = read()
-        if any(observed.get(key) != value for key, value in changes.items()
-               if not (data.get('connection_flags') is not None and key == 'AutoDetect'
-                       and observed.get(key) is None)):
-            raise SystemProxyError('系统代理恢复未能回读确认，恢复记录已保留。')
+        observed = _finish_win_restore(previous, changes, flags['previous'], read, target) if flags else read()
+        if any(observed.get(key) != value for key, value in changes.items()):
+            details = ' ' + _win_readback_details(previous, observed) if data['kind'] == 'wininet' else ''
+            raise SystemProxyError('系统代理恢复未能回读确认，恢复记录已保留。' + details)
     return True
-
-
-def _restore_win_flags(data, target, read, write):
-    flags = data.get('connection_flags')
-    if flags is None:
-        return _restore_values(data, target, read, write)
-    from .windows_wininet import query_flags, set_flags
-    if read().get('ProxyServer') not in (data['previous'].get('ProxyServer'), target.get('ProxyServer')):
-        return False  # A separately chosen endpoint takes priority over all our settings.
-    current = query_flags()
-    if current not in (flags['previous'], flags['target']):
-        # This may be an external mode change or an interrupted notification
-        # from our own restore. Neither may be overwritten or called restored.
-        raise SystemProxyError('系统代理连接标志已变更；未覆盖当前设置，恢复记录已保留。')
-    if _restore_values(data, target, read, write):
-        set_flags(flags['previous'])
-        if query_flags() != flags['previous']:
-            raise SystemProxyError('Windows 代理连接标志恢复未能确认，恢复记录已保留。')
-        return True
-    return False
 
 
 def restore(directory: Path, *, expected_session=None) -> bool:
@@ -330,7 +355,7 @@ def _restore_locked(directory, *, expected_session=None):
     data, target = _journal(raw, kind, ours)
     if expected_session is not None and data.get('watchdog_session') != expected_session:
         return False
-    _restore_win_flags(data, target, read, write)
+    _restore_values(data, target, read, write)
     backup.unlink(missing_ok=True)
     return True
 
@@ -416,6 +441,6 @@ def restore_windows_owner(owner_sid: str) -> bool:
         from .windows_proxy_client import current_user_sid
         if current_user_sid() != owner_sid:
             raise SystemProxyError('请使用原安装账户恢复系统代理连接标志；恢复记录和工具已保留。')
-    _restore_win_flags(data, target, lambda: _win_read(owner_sid),
+    _restore_values(data, target, lambda: _win_read(owner_sid),
                        lambda values: _win_write(values, owner_sid))
     return True

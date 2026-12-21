@@ -62,7 +62,10 @@ def http_attempt(spec, token):
             connection.settimeout(6)
             connection.connect((spec["target"], 80))
             path = "/ruleproxy-compare/" + spec["nonce"] + "/" + token
-            request = ("GET " + path + " HTTP/1.1\r\nHost: example.com\r\n"
+            host = "example.com"
+            if spec.get("literal_host"):
+                host = "[" + spec["target"] + "]" if family == socket.AF_INET6 else spec["target"]
+            request = ("GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\n"
                        "Connection: close\r\nCache-Control: no-cache\r\n\r\n").encode("ascii")
             connection.sendall(request)
             result = b""

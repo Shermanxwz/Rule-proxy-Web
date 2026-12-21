@@ -740,7 +740,7 @@ def ordinary_suite(spec_path, result_path):
               count=2, udp_port=39017, try_ipv6_first=False, exit_launcher=False):
         ident = secrets.token_hex(8)
         actor_spec = {"nonce": spec["nonce"], "token": ident, "role": name, "count": count,
-            "try_ipv6_first": try_ipv6_first, "wait_for_launcher_exit": exit_launcher,
+            "try_ipv6_first": try_ipv6_first, "wait_for_launcher_exit": exit_launcher, "literal_host": True,
             "target": target or ("2001:db8:211::2" if family == "ipv6" else "1.1.1.1"),
             "protocol": protocol, "family": family, "connected_udp": connected, "decline": decline,
             "udp_ports": [udp_port] if protocol == "udp" else []}
@@ -885,6 +885,48 @@ print(os.getpid(), child.pid)
             result["gui_verified"] = True
         finally:
             process.close()
+    def visible_web_cards(mode):
+        # Same image and source profile, simultaneous windows. Only the
+        # launcher may supply network/profile flags for a Web App record.
+        browser = result["browser"]["executable"]
+        cards, processes = [], []
+        try:
+            for index, node in enumerate(("B", "A")):
+                marker = secrets.token_hex(8)
+                label = "web_" + mode + "_" + node
+                card = {"label": label, "path": browser, "adapter": "chromium",
+                        "use_original_data": index == 1,
+                        "web_app": {"browser": "edge", "profile_directory": "Default", "app_id": "",
+                                    "start_url": f"http://{BROWSER_TARGET}/ruleproxy-compare/{spec['nonce']}/{marker}",
+                                    "launch_mode": "isolated_url"}}
+                state = api("/api/apps", card)
+                app = next(row for row in state["apps"] if row["label"] == label)
+                endpoint = "/api/apps/" + app["id"]
+                cards.append((endpoint, label, node, marker))
+                if index:
+                    state = api(endpoint + "/node", {"node": node})
+                    app = next(row for row in state["apps"] if row["label"] == label)
+                    check(label + "_private", app["use_original_data"] and app["private_for_node"]
+                          and app["effective_node"] == node and state["selected_node"] == "B")
+            # Set up both cards before launch so no reload can interrupt a request.
+            for endpoint, label, node, marker in cards:
+                launch = api(endpoint + "/launch", {})
+                process = observe_process(launch["pid"])
+                processes.append(process)
+                check(label + "_ordinary", process.is_elevated is False and
+                      session_id(process.pid) == spec["interactive_session_id"] and
+                      os.path.normcase(process.image_path) == os.path.normcase(browser))
+                wait_for(lambda: visible_window(process.pid), timeout=40)
+                check(label + "_received", action("wait_visible_receiver", token=marker, node=node)["ok"])
+                result["phases"].append({"label": label, "token": marker, "expected_node": node,
+                                        "actor": {"pid": process.pid, "rows": [{"token": marker}]}})
+            check("web_pair_" + mode, len({p.pid for p in processes if p.poll() is None}) == 2)
+        finally:
+            for process in processes:
+                process.close()
+            for endpoint, *_ in reversed(cards):
+                api(endpoint, method="DELETE")
+
     def start_cmd_phase():
         nonlocal token
         command = [str(INSTALLED / "Start-Windows.cmd"), "--no-browser", "--state-dir",
@@ -997,8 +1039,7 @@ print(os.getpid(), child.pid)
         api("/api/start", {})
         holder = launch_holder(selected_id)
         check("capture_core_before_crash", action("capture_core")["ok"])
-        sample = api("/api/windows/diagnostics", {"action": "start", "confirmed": True})
-        check("panel_crash_during_debug", sample["sample"]["active"])
+        check("panel_precrash_running", api("/api/windows/diagnostics", {"action": "inspect"})["running"])
         panel.kill()
         panel.wait(timeout=10)
         check("panel_crash_closes_owned_job", wait_for(lambda: not alive(holder["pid"]) and not alive(holder["child_pid"])))
@@ -1017,9 +1058,8 @@ print(os.getpid(), child.pid)
               state["apps"][0].get("related_paths") == selected["related_paths"])
         api("/api/start", {})
         phase("restart_saved_node", node="B")
-        sample = api("/api/windows/diagnostics", {"action": "start", "confirmed": True})
-        check("controller_crash_during_debug", sample["sample"]["active"])
-        check("scm_recovers_controller", action("interrupt_sample_controller")["ok"])
+        check("controller_precrash_running", api("/api/windows/diagnostics", {"action": "inspect"})["running"])
+        check("scm_recovers_controller", action("interrupt_active_controller")["ok"])
         check("controller_crash_restores_info", wait_for(clean_info))
         wait_for(lambda: not api()["running"])
         api("/api/stop", {})
@@ -1028,7 +1068,41 @@ print(os.getpid(), child.pid)
         browser_phase()
         if spec.get("visible_gui_required"):
             visible_browser_phase()
+            visible_web_cards("applications")
         api("/api/stop", {})
+        from ruleproxy import system_proxy
+        from ruleproxy.windows_wininet import query_flags
+        # A first WinINet API call can initialize an empty user profile.
+        # Inspect the untouched registry first. The transaction records the
+        # flag value before applying manual mode, without an extra probe.
+        before = system_proxy._win_read()
+        result["wininet_initially_absent"] = [k for k, v in before.items() if v is None]
+        api("/api/mode", {"capture_mode": "global"})
+        pin = "/api/apps/" + selected_id + "/node"
+        api(pin, {"node": "A"})
+        state = api("/api/start", {})
+        journal = LAB / "actors/user-state" / system_proxy.BACKUP
+        snapshot = json.loads(journal.read_bytes())
+        result["wininet_snapshot_delta"] = system_proxy._win_readback_details(before, snapshot["previous"])
+        check("wininet_original_stored", snapshot["previous"] == before)
+        before_flags = snapshot["connection_flags"]["previous"]
+        check("wininet_and_pin", state["selected_node"] == "B" and state["system_proxy_managed"]
+              and system_proxy._win_is_ours(spec["proxy_port"]))
+        phase("global_pin_a", "selected", "A")
+        phase("global_helper_a", "helper", "A")
+        phase("global_other_raw_unchanged", "outside", None)
+        if spec.get("visible_gui_required"):
+            visible_web_cards("global")
+        api(pin, {"node": None})
+        phase("global_unpinned_raw_direct", "selected", None)
+        check("wininet_still_active", system_proxy._win_is_ours(spec["proxy_port"]))
+        api("/api/stop", {})
+        after = system_proxy._win_read()
+        result["wininet_difference"] = system_proxy._win_readback_details(before, after)
+        restored_flags = query_flags()
+        result["wininet_query_changes"] = system_proxy._win_readback_details(after, system_proxy._win_read())
+        check("wininet_restored", before == after and before_flags == restored_flags and not journal.exists())
+        api("/api/mode", {"capture_mode": "applications"})
         api("/api/quit", {})
         panel.wait(timeout=10)
         start_cmd_phase()
@@ -1038,6 +1112,14 @@ print(os.getpid(), child.pid)
         result["status"] = "passed"
     except Exception as exc:
         result.update(status="failed", error=str(exc), traceback=traceback.format_exc()[-12000:])
+        try:
+            with (LAB / "actors/panel-stdio.log").open("rb") as stream:
+                stream.seek(max(0, stream.seek(0, 2) - 8192))
+                frames = re.findall(rb"(?m)^PanelFailure [A-Za-z_]+(?: [A-Za-z0-9_<>]+:[0-9]+)+\r?$",
+                                    stream.read())
+                result["panel_failures"] = [line.decode("ascii").rstrip() for line in frames[-3:]]
+        except OSError:
+            pass
     finally:
         if panel is not None and panel.poll() is None:
             try:
@@ -1173,7 +1255,8 @@ def controller(package_dir, output):
         compared = ["manager.py", "server.py", "launcher.py", "windows_proxy_service.py", "windows_proxy_policy.py",
                     "windows_proxy_client.py", "windows_proxy_runtime.py", "windows_proxy_pins.py",
                     "windows_proxy_selection.py", "windows_proxy_diagnostics.py", "windows_proxy_sample.py",
-                    "windows_app_process.py", "windows_core_process.py", "windows_appcontainer.py"]
+                    "windows_app_process.py", "windows_core_process.py", "windows_appcontainer.py",
+                    "app_routes.py", "config.py", "windows_app_guard.py", "windows_gemini.py"]
         report["source_matches_bundle"] = {name: digest(source_root / "ruleproxy" / name) == digest(bundle / "ruleproxy" / name)
                                              for name in compared}
         if not all(report["source_matches_bundle"].values()):
@@ -1273,15 +1356,16 @@ def controller(package_dir, output):
                     operation = request["op"]
                     action_evidence = None
                     actions = {"stop_broker": "Stop-Service RuleProxyControl; 'ok'",
-                        "interrupt_sample_controller": r"""
+                        "interrupt_active_controller": r"""
                             $svc = Get-CimInstance Win32_Service -Filter "Name='RuleProxyControl'"
                             $expected = Join-Path $env:ProgramFiles 'RuleProxy-Web\python\python.exe'
                             $cfg = Join-Path $env:ProgramFiles 'ProxiFyre\app-config.json'
                             $capture = Join-Path $env:ProgramFiles 'ProxiFyre\proxifyre_log.pcap'
                             if (!$svc.ProcessId -or $svc.State -ne 'Running' -or
                                 (Get-Process -Id $svc.ProcessId).Path -ne $expected -or
-                                (Get-Content -Raw $cfg | ConvertFrom-Json).logLevel -ne 'Debug' -or
-                                !(Test-Path $capture)) { throw 'No verified disposable sampling service' }
+                                (Get-Content -Raw $cfg | ConvertFrom-Json).logLevel -ne 'Info' -or
+                                (Get-Service ProxiFyreService).Status -ne 'Running' -or
+                                (Test-Path $capture)) { throw 'No verified ordinary service' }
                             Stop-Process -Id $svc.ProcessId -Force
                             for ($n=0; $n -lt 60; $n++) {
                                 Start-Sleep -Milliseconds 250
@@ -1291,7 +1375,7 @@ def controller(package_dir, output):
                                     (Get-Content -Raw $cfg | ConvertFrom-Json).logLevel -eq 'Info' -and
                                     !(Test-Path $capture)) { 'ok'; exit 0 }
                             }
-                            throw 'SCM did not restore an interrupted sample'
+                            throw 'SCM did not recover the controller'
                         """,
                         "start_broker": "Start-Service RuleProxyControl; (Get-Service RuleProxyControl).WaitForStatus('Running',[TimeSpan]::FromSeconds(30)); 'ok'",
                         "wait_engine_stopped": "(Get-Service ProxiFyreService).WaitForStatus('Stopped',[TimeSpan]::FromSeconds(20)); 'ok'",
@@ -1303,8 +1387,11 @@ def controller(package_dir, output):
                         if not isinstance(marker, str) or len(marker) != 16 or any(
                                 char not in "0123456789abcdef" for char in marker):
                             raise RuntimeError("Invalid visible-browser actor marker")
+                        destination = request.get("node", "B")
+                        if destination not in ("A", "B"):
+                            raise RuntimeError("Invalid fixture node")
                         phase = {"label": "real_edge_visible", "token": marker,
-                                 "expected_node": "B", "actor": {"rows": [{}]}}
+                                 "expected_node": destination, "actor": {"rows": [{}]}}
                         evidence = wait_for(lambda: next((row for row in receiver_evidence(
                             [phase], fixture.snapshot()) if row["passed"]), None), timeout=20)
                         observation = {"returncode": 0, "stdout": json.dumps(evidence), "stderr": ""}
@@ -1465,7 +1552,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--package-dir", type=Path)
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--upgrade-only", action="store_true")
+    parser.add_argument("--upgrade-only", nargs="?", const="0.5.6", choices=("0.5.6", "0.5.7"))
     parser.add_argument("--ordinary-suite", type=Path)
     parser.add_argument("--result", type=Path)
     parser.add_argument("--hold", type=Path)
@@ -1479,7 +1566,7 @@ def main():
         parser.error("package-dir and output are required")
     if args.upgrade_only:
         upgrade = module(Path(__file__).with_name("windows_proxifyre_upgrade.py"), "upgrade")
-        return upgrade.run(sys.modules[__name__], args.package_dir, args.output)
+        return upgrade.run(sys.modules[__name__], args.package_dir, args.output, args.upgrade_only)
     return controller(args.package_dir, args.output)
 
 

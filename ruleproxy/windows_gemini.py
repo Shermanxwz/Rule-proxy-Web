@@ -52,43 +52,8 @@ def is_gemini(path: str | Path) -> bool:
              str(parent.parent).casefold() == str(root).casefold()))
 
 
-def routing_paths(path: str | Path) -> list[str]:
-    """Resolve all installed version images before applying path-based routing.
-
-    Do not follow a version directory or executable outside the Gemini root.
-    Fail closed if a complete installed version cannot be identified.
-    """
-    root = _root()
-    if root is None or not is_gemini(path):
-        return []
-    paths = []
-    for name in _BINARIES:
-        candidate = root / name
-        if candidate.is_file() and is_gemini(candidate):
-            paths.append(str(candidate.resolve()))
-    versions = []
-    for directory in root.iterdir():
-        if not _VERSION.fullmatch(directory.name) or not directory.is_dir():
-            continue
-        if directory.resolve().parent != root:
-            raise ValueError("Gemini 版本目录指向安装目录外，无法安全配置代理。")
-        main = directory / "Gemini.exe"
-        if not main.is_file() or not is_gemini(main):
-            continue
-        versions.append(directory)
-        for name in _BINARIES:
-            candidate = directory / name
-            if candidate.is_file():
-                if not is_gemini(candidate):
-                    raise ValueError("Gemini 程序指向安装目录外，无法安全配置代理。")
-                paths.append(str(candidate.resolve()))
-    if not versions:
-        raise ValueError("无法找到 Gemini 的版本程序，无法安全配置代理。")
-    return list(dict.fromkeys(paths))
-
-
 def launch_path(path: str | Path) -> str:
-    """Select the newest matching image without invoking guarded profile checks."""
+    """Select the newest matching image under the verified application root."""
     from .windows_proxy_selection import versioned_image
     root = _root()
     selected = Path(path)

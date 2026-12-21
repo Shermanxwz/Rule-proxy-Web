@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 from ruleproxy import launcher
 from ruleproxy.manager import Manager
-from ruleproxy.windows_gemini import is_gemini, routing_paths
+from ruleproxy.windows_gemini import is_gemini
 
 
 class GeminiCompatibilityTests(unittest.TestCase):
@@ -50,35 +50,19 @@ class GeminiCompatibilityTests(unittest.TestCase):
         self.assertEqual(command, [str(self.main.resolve())])
         self.assertEqual(env['HTTPS_PROXY'], 'http://127.0.0.1:10809')
 
-    def test_guard_policy_includes_stable_and_versioned_images(self):
-        manager = Manager(self.base / 'state', 18879)
-        self.addCleanup(manager.close)
-        manager.settings['windows_app_guard'] = True
-        manager.settings['apps'] = [{'id': 'gemini', 'label': 'Gemini',
-                                    'path': str(self.entry), 'adapter': 'chromium',
-                                    'enabled': True, 'args': []}]
-        self.assertEqual(set(manager._selected_windows_paths()),
-                         {str(p.resolve()) for p in (self.entry, self.helper, self.main, self.version_helper)})
-        newer = self.root / 'app-1.18.0' / 'Gemini.exe'
-        newer.parent.mkdir()
-        newer.touch()
-        self.assertIn(str(newer.resolve()), manager._selected_windows_paths())
-
     def test_generic_mode_uses_one_anchor_and_no_legacy_list(self):
         manager = Manager(self.base / 'generic', 18879)
         self.addCleanup(manager.close)
         manager.settings['apps'] = [{'id': 'gemini', 'label': 'Gemini', 'path': str(self.entry),
                                      'adapter': 'environment', 'enabled': True, 'args': []}]
-        with patch('ruleproxy.windows_gemini.routing_paths', side_effect=AssertionError('old list')):
-            self.assertEqual(manager._selected_windows_paths(), [str(self.entry)])
+        self.assertEqual(manager._selected_windows_paths(), [str(self.entry)])
 
     def test_generic_launcher_ignores_the_guard_list_and_accepts_an_unversioned_update(self):
         app = {'id': 'gemini', 'label': 'Gemini', 'path': str(self.entry), 'adapter': 'environment'}
         def prepare():
             return launcher.prepare_app(app, 10809, self.base / 'profiles',
                                         transparent=True, native_proxy=True)[0][0]
-        with patch.object(launcher.sys, 'platform', 'win32'), \
-                patch('ruleproxy.windows_gemini.routing_paths', side_effect=AssertionError('old list')):
+        with patch.object(launcher.sys, 'platform', 'win32'):
             self.assertEqual(prepare(), str(self.main.resolve()))
             for scope in ('exact', 'children'):
                 app['windows_scope'] = scope
@@ -92,12 +76,6 @@ class GeminiCompatibilityTests(unittest.TestCase):
         other.parent.mkdir()
         other.touch()
         self.assertFalse(is_gemini(other))
-        self.assertEqual(routing_paths(other), [])
-
-    def test_missing_version_never_silently_selects_only_launcher(self):
-        self.main.unlink()
-        with self.assertRaisesRegex(ValueError, '无法找到 Gemini'):
-            routing_paths(self.entry)
 
     def test_launch_tracks_newest_numeric_version(self):
         newer = self.root / 'app-1.18.0' / 'Gemini.exe'

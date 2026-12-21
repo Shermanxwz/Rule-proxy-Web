@@ -1,53 +1,75 @@
-"""Repeat lifecycle contracts on the normally imported Manager, with native boundaries mocked."""
-from contextlib import ExitStack
+"""An interrupted routing change must leave one coherent set of listeners and paths."""
 from pathlib import Path
 import tempfile
-from types import SimpleNamespace
+import unittest
 from unittest.mock import Mock, patch
 
-from ruleproxy import manager as manager_module
-import test_manager_failure_retention as contracts
+from ruleproxy.manager import Manager
 
 
-class ImportedManagerFailureRetentionTests(contracts.ManagerFailureRetentionTests):
+class RoutingRollbackTests(unittest.TestCase):
     def setUp(self):
-        imports = ExitStack()
-        self.addCleanup(imports.close)
-        imports.enter_context(patch.object(contracts, 'Manager', manager_module.Manager))
-        imports.enter_context(patch.object(manager_module.sys, 'platform', 'win32'))
-        imports.enter_context(patch.object(manager_module, 'stop_process'))
-        imports.enter_context(patch.object(manager_module, 'close_resource'))
-        imports.enter_context(patch.object(manager_module.traceback, 'print_exc'))
-        super().setUp()
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.m = m = Manager(Path(root.name), 18879)
+        self.addCleanup(m.close)
+        m.import_yaml("""proxies:
+  - {name: A, type: http, server: a.example.org, port: 443}
+  - {name: B, type: http, server: b.example.org, port: 443}
+""")
+        self.card = dict(id="demo", enabled=True, label="Demo", path="C:/Programs/Demo/app.exe", adapter="environment", args=[])
+        m.settings["apps"] = [self.card]
+        m._windows_backend = Mock()
+        m._windows_backend.snapshot.return_value = {"state": "running"}
+        m._controller = Mock()
+        m.core = Mock(pid=105, poll=Mock(return_value=None))
+        self.addCleanup(setattr, m, "core", None)
+        for patcher in (patch("ruleproxy.manager.sys.platform", "win32"),
+                        patch("ruleproxy.manager.check_listeners"),
+                        patch("ruleproxy.windows_proxy_selection.ipv6_available", return_value=False),
+                        patch.object(m, "_bind_store_app")):
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
-    # Replace the inherited structural-only check with executed startup failure.
-    test_startup_exception_retention_call_structural_only = None
+    def test_failed_start_attempts_backend_cleanup_and_stops_failed_core(self):
+        m = self.m
+        core = m.core
+        m.core = None
+        m._windows_backend.apply.side_effect = OSError("driver")
+        with patch.object(m, "core_path", return_value=Path("unused")), \
+                patch.object(m, "_recover_global"), patch.object(m, "protection", return_value={"supported": True}), \
+                patch("ruleproxy.manager.subprocess.run", return_value=Mock(returncode=0)), \
+                patch("ruleproxy.manager.subprocess.Popen", return_value=core), \
+                patch("ruleproxy.windows_core_process.CoreJob"), patch("ruleproxy.manager.stop_process") as stop, \
+                patch("ruleproxy.system_proxy.restore"):
+            with self.assertRaisesRegex(OSError, "driver"):
+                m.start()
+            stop.assert_called_once_with(core)
+        m._windows_backend.stop.assert_called_once_with()
+        self.assertIsNone(m.core)
 
-    def test_startup_policy_failure_executes_retained_stop(self):
-        self.manager.quitting = False
-        self.manager.closed = Mock()
-        self.manager.closed.is_set.return_value = False
-        self.manager.core = None
-        self.manager.compiled = SimpleNamespace(text='fixture config')
-        self.manager.source = 'fixture source'
-        self.manager.mixed_port, self.manager.controller_port = 18809, 19097
-        self.manager._recover_global = Mock()
-        self.manager.protection = Mock(return_value={'supported': True})
-        self.manager._compile = Mock(return_value=self.manager.compiled)
-        self.manager.core_path = Mock(return_value=Path('fixture-core.exe'))
-        self.manager._controller = Mock(return_value={'version': 'fixture'})
-        self.manager._sync_windows_policy = Mock(side_effect=ValueError('injected startup policy failure'))
-        with tempfile.TemporaryDirectory() as directory, \
-                patch.object(manager_module.socket, 'socket'), \
-                patch.object(manager_module, 'write_private'), \
-                patch.object(manager_module.subprocess, 'run', return_value=SimpleNamespace(returncode=0)), \
-                patch.object(manager_module.subprocess, 'Popen', return_value=contracts.Core()), \
-                patch('ruleproxy.windows_core_process.CoreJob'):
-            self.manager.directory = Path(directory)
-            with self.assertRaisesRegex(ValueError, 'injected startup policy failure'):
-                self.manager.start()
-        self.assert_retained()
-        self.assertIsNone(self.manager.core)
-        self.assertIsNone(self.manager.core_log)
-        self.manager._sync_windows_policy.assert_called_once()
-        self.restore.assert_called_once()
+    def test_deployment_and_save_failures_roll_back_routes_and_settings(self):
+        m = self.m
+        previous = m.compiled
+        with patch.object(m, "_save", side_effect=OSError("storage")):
+            with self.assertRaisesRegex(OSError, "storage"):
+                m.set_app_node("demo", "B")
+        self.assertEqual(m._node_ports, {})
+        self.assertIs(m.compiled, previous)
+        self.assertNotIn("proxy_node", m.app("demo"))
+        payloads = [c.args[2]["payload"] for c in m._controller.call_args_list if c.args[1] == "/configs"]
+        self.assertEqual(len(payloads), 2)
+        self.assertIn("sub-rules:", payloads[0])
+        self.assertEqual(payloads[-1], previous.text)
+        last = m._windows_backend.apply.call_args.kwargs.get("routing", {})
+        self.assertNotIn("path_ports", last)
+
+    def test_controller_fault_retries_original_or_stops_core(self):
+        m = self.m
+        m._controller.side_effect = OSError("controller")
+        with patch.object(m, "stop") as stop:
+            with self.assertRaisesRegex(OSError, "controller"):
+                m.set_app_node("demo", "B")
+            stop.assert_called_once()
+        self.assertNotIn("proxy_node", m.app("demo"))
+        self.assertEqual(m._node_ports, {})

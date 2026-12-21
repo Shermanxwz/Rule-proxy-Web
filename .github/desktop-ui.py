@@ -187,92 +187,101 @@ def main():
         if os.name == "nt":
             from ruleproxy.system_proxy import _win_read
             before_proxy = _win_read()
-            page.select_option("#capture-mode","global")
+            page.check('#capture-mode input[value="global"]')
             expect(page.locator("#capture-mode-detail")).to_contain_text("遵循系统代理")
             expect(page.locator("#stop-button")).to_be_hidden()
             expect(page.locator("#start-button")).to_be_enabled()
             expect(page.locator("#protection-drawer")).not_to_have_attribute("open","")
             expect(page.locator("#discovery-drawer")).not_to_have_attribute("open","")
-            page.click("#start-button")
+            def change_core(action):
+                with page.expect_response(lambda r: r.url.endswith("/api/" + action), timeout=55000) as reply:
+                    page.click("#" + action + "-button")
+                if not reply.value.ok:
+                    # The error payload is the same structured error as the
+                    # panel exposes. Never print successful state or its token.
+                    reason = reply.value.json().get("error", "")[:300]
+                    raise RuntimeError(f"Desktop {action} returned {reply.value.status}: {reason}")
+            change_core("start")
             expect(page.locator("#status-title")).to_have_text("核心正在运行",timeout=30000)
             expect(page.locator("#start-button")).to_be_hidden()
             expect(page.locator("#stop-button")).to_be_enabled()
-            expect(page.locator("#capture-mode")).to_be_disabled()
+            expect(page.locator('#capture-mode input[value="applications"]')).to_be_disabled()
             expect(page.locator("#dav-pull")).to_be_disabled()
             expect(page.locator("#dav-merge")).to_be_disabled()
             assert _win_read()["ProxyEnable"][0] == 1
             assert str(manager.mixed_port) in _win_read()["ProxyServer"][0]
             capture("running",1440,1024,"dark",None)
-            page.click("#stop-button")
+            change_core("stop")
             expect(page.locator("#status-title")).to_have_text("配置已就绪",timeout=30000)
             assert _win_read() == before_proxy
             expect(page.locator("#stop-button")).to_be_hidden()
             expect(page.locator("#start-button")).to_be_enabled()
-            page.select_option("#capture-mode","applications")
+            page.check('#capture-mode input[value="applications"]')
             expect(page.locator("#capture-mode-detail")).to_contain_text("辅助路径")
             print("PASS Edge global start / lock / stop / exact WinINet restoration")
         sync("forget","已清除本机同步设置")
         expect(page.locator("#dav-account")).to_be_visible()
+        expect(page.locator("#capture-mode input")).to_have_count(2)
+        expect(page.locator("#app-guard-toggle, #advanced-network-settings, #local-ipc-row")).to_have_count(0)
         if os.name == "nt":
-            expect(page.locator("#capture-mode option")).to_have_count(2)
-            advanced = page.locator("#advanced-network-settings")
-            expect(advanced).not_to_have_attribute("open", "")
-            advanced.locator(":scope > summary").click()
-            expect(page.locator("#dns-proxy-toggle")).not_to_be_checked()
-            expect(page.locator("#dns-server-override")).to_be_disabled()
-            expect(page.locator("#app-guard-toggle")).not_to_be_checked()
-            expect(page.locator("#ipv6-policy")).to_have_value("auto")
-            page.fill("#direct-excludes", "powershell.exe")
-            page.click("#save-windows-network")
-            expect(page.locator("#network-feedback")).to_contain_text("未保存")
-            assert not manager.settings.get("windows_network")
-            page.fill("#direct-excludes", "RdpSync")
-            page.locator("label", has=page.locator("#dns-proxy-toggle")).click()
-            page.fill("#dns-server-override", "1.1.1.1:53")
-            page.select_option("#ipv6-policy", "ipv4")
-            page.click("#save-windows-network")
-            expect(page.locator("#network-feedback")).to_contain_text("已保存")
-            # Keep the synthetic app outside the protected product tree.
-            with tempfile.TemporaryDirectory(dir=ROOT.parent) as app_home:
-                image = Path(app_home) / "Editor.exe"
-                image.write_bytes(b"selection only")
-                manager.add_app({"label": "Editor", "path": str(image), "adapter": "environment"})
-                page.reload()
-                expect(advanced).not_to_have_attribute("open", "")
-                advanced.locator(":scope > summary").click()
-                expect(page.locator("#advanced-network-summary")).to_contain_text("已配置全机 DNS 代理")
-                expect(page.locator("#direct-excludes")).to_have_value("RdpSync.exe")
-                expect(page.locator("#dns-server-override")).to_have_value("1.1.1.1:53")
-                expect(page.locator("#ipv6-policy")).to_have_value("ipv4")
+            expect(page.locator('#ipv6-policy input[value="auto"]')).to_be_checked()
+            for choice in ("dual", "ipv4", "auto"):
+                with page.expect_response(lambda r: r.url.endswith("/windows/network")) as reply:
+                    page.check(f'#ipv6-policy input[value="{choice}"]')
+                assert reply.value.ok and manager.settings["windows_network"]["ipv6"] == choice
+            page.locator(".background-panel").screenshot(path="desktop-network.png", animations="disabled")
+        else:
+            expect(page.locator("#ipv6-row")).to_be_hidden()
+        # No real user program is run. Persist card choices through the live panel API.
+        with tempfile.TemporaryDirectory(dir=ROOT.parent) as app_home:
+            image = Path(app_home) / ("Editor.exe" if os.name == "nt" else "editor")
+            image.write_bytes(b"selection only")
+            image.chmod(0o755)
+            manager.add_app({"label": "Editor", "path": str(image), "adapter": "environment"})
+            page.reload()
+            expect(page.locator(".app-node")).to_contain_text("跟随主节点")
+            if os.name == "nt":
                 scope = page.locator(".route-scope")
-                expect(scope).not_to_have_attribute("open", "")
-                for choice in ("directory", "children", "exact"):
-                    if not scope.evaluate("el => el.open"):
-                        scope.locator("summary").click()
+                expect(scope.locator("input")).to_have_count(4)
+                for choice in ("directory", "children", "exact", "auto"):
                     with page.expect_response(lambda response: response.url.endswith("/scope")) as reply:
-                        scope.locator("select").select_option(choice)
-                    assert reply.value.ok and manager.settings["apps"][0]["windows_scope"] == choice
-                    expect(scope.locator("select")).to_have_value(choice)
-                if not scope.evaluate("el => el.open"):
-                    scope.locator("summary").click()
-                scope.locator(".route-reset").click()
-                expect(scope.locator("summary")).to_contain_text("智能推荐")
-                assert "windows_scope" not in manager.settings["apps"][0]
-                for width in (390, 1024):
-                    page.set_viewport_size({"width": width, "height": 900})
-                    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-                    page.set_viewport_size({"width": width, "height": 1240})
-                    advanced.evaluate("el => el.scrollIntoView({block: 'center', behavior: 'instant'})")
-                    advanced.screenshot(path=f"desktop-network-{width}.png", animations="disabled")
-                manager.change_app(manager.settings["apps"][0]["id"], delete=True)
-            print("PASS Edge Windows scopes, invalid shell rollback, DNS/IPv6/exclusions persistence, layout")
+                        scope.locator(f'input[value="{choice}"]').check()
+                    assert reply.value.ok and manager.settings["apps"][0].get("windows_scope", "auto") == choice
+                    expect(scope.locator(f'input[value="{choice}"]')).to_be_checked()
+            for mode in ("applications", "global"):
+                page.check(f'#capture-mode input[value="{mode}"]')
+                expect(page.locator('#capture-mode input:checked')).to_have_value(mode)
+                expect(page.locator(".app-node")).to_be_enabled()
+                page.locator(".app-node").click()
+                expect(page.locator(".picker-option")).to_have_count(3)
+                page.locator(".node-picker").screenshot(path=f"desktop-node-picker-{mode}.png",animations="disabled")
+                page.locator(".picker-name", has_text="A").first.click()
+                expect(page.locator(".app-node")).to_contain_text("固定节点")
+                assert manager.settings["apps"][0]["proxy_node"] == "A"
+                assert manager.compiled.selected_node == "B"
+                page.reload()
+                expect(page.locator(".node-choice")).to_have_text("A")
+                page.locator(".app-node").click()
+                page.locator(".picker-option").first.click()
+                expect(page.locator(".app-node")).to_contain_text("跟随主节点")
+                assert "proxy_node" not in manager.settings["apps"][0]
+            page.check('#capture-mode input[value="applications"]')
+            expect(page.locator(".app-node")).to_be_enabled()
+            manager.change_app(manager.settings["apps"][0]["id"], delete=True)
+            print("PASS",channel,"all capture modes, per-card node, persisted pins and scopes")
         # Visual fixture only. Do not install or launch a real browser profile here.
         def with_apps(route):
             original=route.fetch()
             data=original.json()
+            data["nodes"]=[dict(name=city,type="socks5") for city in (
+                "东京 · 01", "新加坡 · 02", "洛杉矶 · 03", "伦敦 · 04", "法兰克福 · 05", "首尔 · 06",
+                "香港 · 07", "悉尼 · 08", "Singapore · "+"Long name · "*9)]
+            data["selected_node"]="东京 · 01"
             data["apps"]=[dict(
                 id="view-"+str(index), label=label, path=r"C:\Browser\browser.exe" if os.name=="nt" else "/opt/browser/browser",
-                adapter="chrome", enabled=True, active=False, cleanup_pending=False, profile_preparing=False,
+                adapter="chromium", enabled=True, active=False, cleanup_pending=False, profile_preparing=False,
+                recommended_scope="exact", effective_scope="children", windows_scope="children",
+                proxy_node="新加坡 · 02" if index else None,
                 use_original_data=index==0, web_app=dict(browser="chrome",profile_directory="Profile 1",
                     app_id=char*32,start_url="https://example.org/app"))
                 for index,(label,char) in enumerate((("文档空间 · 同步与协作","a"),("工作日历","b")))]
@@ -295,7 +304,33 @@ def main():
             page.locator("#apps-list").screenshot(path=f"desktop-apps-{width}.png",animations="disabled")
             summary.press("Space")
             expect(note).to_be_hidden()
-        print("PASS",channel,"app profile disclosure keyboard and layout 390 / 1024")
+        page.evaluate("document.activeElement.blur()")
+        for width, scheme in ((1440, "light"), (960, "dark"), (390, "light"), (320, "dark")):
+            page.emulate_media(color_scheme=scheme)
+            page.set_viewport_size({"width":width,"height":950})
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            assert page.locator(".app-row").evaluate_all("cards => cards.every(el=>el.scrollWidth <= el.clientWidth + 1)")
+            assert page.locator(".route-scope span").evaluate_all("options => options.every(el=>el.scrollWidth <= el.clientWidth + 1)")
+            page.locator("#apps").screenshot(path=f"desktop-cards-{width}.png",animations="disabled")
+        page.locator(".app-node").last.click()
+        search=page.locator("#node-picker-query")
+        expect(search).to_be_focused()
+        expect(page.locator('.picker-option[aria-pressed="true"]')).to_contain_text("新加坡")
+        search.fill("SINGAPORE")
+        expect(page.locator(".picker-option")).to_have_count(2)
+        assert page.locator("#node-picker").evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+        search.fill("no match for this")
+        expect(page.locator(".picker-option")).to_have_count(1)
+        expect(page.locator(".picker-empty")).to_be_visible()
+        search.fill("")
+        page.set_viewport_size({"width":1440,"height":960})
+        page.emulate_media(color_scheme="light")
+        assert page.locator(".picker-detail").evaluate_all("items => items.every(el => el.scrollWidth <= el.clientWidth + 1)")
+        page.locator(".node-picker").screenshot(path="desktop-node-search.png", animations="disabled")
+        page.keyboard.press("Escape")
+        expect(page.locator("#node-picker")).not_to_be_visible()
+        expect(page.locator(".app-node").last).to_be_focused()
+        print("PASS",channel,"node search, narrow layouts and keyboard focus return")
         assert not errors,errors
         print("PASS",channel,"reorder, reload, all sort modes, HTTPS save / push / merge / pull / forget", events)
 

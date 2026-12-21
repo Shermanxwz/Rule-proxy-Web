@@ -105,7 +105,7 @@ class SystemProxyRecoveryTests(unittest.TestCase):
             observed = actual_read(*args)
             reads.append(True)
             if len(reads) == 2:
-                observed.update(ProxyServer=['credential-user:private-password@remote.invalid', 1],
+                observed.update(ProxyServer=['credential-user:private-password@example.test', 1],
                                 AutoConfigURL=['https://private-pac.invalid/private-token', 1],
                                 AutoDetect=['private-string', 1])
             return observed
@@ -115,7 +115,7 @@ class SystemProxyRecoveryTests(unittest.TestCase):
         for detail in ('ProxyServer(present:1->present:1)', 'AutoConfigURL(absent->present:1)',
                        'AutoDetect(present:4->present:1)'):
             self.assertIn(detail, message)
-        for secret in ('credential-user', 'private-password', 'remote.invalid', 'private-pac', 'private-token',
+        for secret in ('credential-user', 'private-password', 'example.test', 'private-pac', 'private-token',
                        'private-string', '127.0.0.1', '18809', 'old.example'):
             self.assertNotIn(secret, message)
         self.assertLess(len(message), 300)
@@ -172,6 +172,57 @@ class SystemProxyRecoveryTests(unittest.TestCase):
         self.assertEqual(self.flags, 9)
         self.assertEqual({key: value for key, value in proxy._win_read().items() if key != 'AutoDetect'},
                          {key: value for key, value in self.previous.items() if key != 'AutoDetect'})
+
+    def test_fresh_profile_restores_absent_values_after_final_wininet_refresh(self):
+        values = self.registry.values[(Registry.HKEY_CURRENT_USER, proxy._WIN_KEY)]
+        values.clear()
+        before = proxy._win_read()
+        proxy.enable(self.directory, 18809)
+        def refresh(flags):
+            self.flags = flags
+            values.update(ProxyEnable=[0, 4], ProxyServer=['', 1], ProxyOverride=['', 1])
+        with patch.object(windows_wininet, 'set_flags', side_effect=refresh):
+            self.assertTrue(proxy.restore(self.directory))
+        self.assertEqual(self.flags, 9)
+        self.assertEqual(proxy._win_read(), before)
+        self.assertFalse((self.directory / proxy.BACKUP).exists())
+
+    def test_refresh_that_replays_our_own_strings_leaves_no_proxy_residue(self):
+        values = self.registry.values[(Registry.HKEY_CURRENT_USER, proxy._WIN_KEY)]
+        values.clear()
+        before = proxy._win_read()
+        proxy.enable(self.directory, 18809)
+        ours = proxy._win_ours(18809)
+        def replay(flags):
+            self.flags = flags
+            for key in ('ProxyServer', 'ProxyOverride'):
+                values[key] = ours[key]
+        with patch.object(windows_wininet, 'set_flags', side_effect=replay):
+            self.assertTrue(proxy.restore(self.directory))
+        self.assertEqual(proxy._win_read(), before)
+        self.assertFalse((self.directory / proxy.BACKUP).exists())
+
+    def test_clearing_our_endpoint_does_not_reset_a_new_bypass_list(self):
+        values = self.registry.values[(Registry.HKEY_CURRENT_USER, proxy._WIN_KEY)]
+        proxy.enable(self.directory, 18809)
+        values['ProxyOverride'] = ['new-bypass', 1]
+        self.assertTrue(proxy.restore(self.directory))
+        self.assertEqual(proxy._win_read()['ProxyOverride'], ['new-bypass', 1])
+
+    def test_unexpected_refresh_value_cannot_be_normalized_or_disclosed(self):
+        values = self.registry.values[(Registry.HKEY_CURRENT_USER, proxy._WIN_KEY)]
+        values.clear()
+        proxy.enable(self.directory, 18809)
+        def refresh(flags):
+            self.flags = flags
+            values.update(ProxyEnable=[1, 4], ProxyServer=['private.example:8080', 1])
+        with patch.object(windows_wininet, 'set_flags', side_effect=refresh), \
+                self.assertRaises(proxy.SystemProxyError) as caught:
+            proxy.restore(self.directory)
+        self.assertIn('ProxyEnable', str(caught.exception))
+        self.assertNotIn('private.example', str(caught.exception))
+        self.assertTrue((self.directory / proxy.BACKUP).exists())
+        self.assertEqual(proxy._win_read()['ProxyServer'], ['private.example:8080', 1])
 
     def test_missing_autodetect_never_passes_without_exact_manual_flags(self):
         original_write = proxy._win_write

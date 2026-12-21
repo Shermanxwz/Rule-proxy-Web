@@ -217,7 +217,7 @@ def release_notes(zip_name: str, digest: str, **_legacy) -> str:
             'Import your own YAML through the Web panel. No user configuration or node credential is included.\n'
             'Backend: ProxiFyre 2.11.0 + Mihomo 1.19.35, no TUN. Dependencies are included for offline setup. '
             'Path rules affect other matching instances. Direct DNS bypasses both TCP and UDP port 53. '
-            'Optional DNS Proxy covers the entire machine without a direct fallback while the engine runs. '
+            'Cards can follow the main selector or use an independent node in either capture mode. '
             'IPv6 fragments can go direct, and engine failure can restore direct access. '
             'See the included README.md for routing and fault boundaries. '
             'This package does not promise Linux-equivalent isolation or publish a public binary release.\n')

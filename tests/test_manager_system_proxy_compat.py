@@ -24,7 +24,7 @@ def fixture(actual_import=False):
     wanted = {'capture_mode', 'uses_system_proxy', '_bind_store_app',
               '_restore_settings', '_save', 'state', 'node_order', 'start', 'stop', '_watch',
               '_sync_windows_policy', 'launch', '_proxy_watchdog_healthy', '_require_proxy_ready',
-              '_start_antigravity_recovery', '_antigravity_recovery_check'}
+              '_plan_ports'}
     cls.body = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in wanted]
     ns = dict(__name__='ruleproxy.compat_test', __package__='ruleproxy',
               sys=SimpleNamespace(platform='win32'), os=SimpleNamespace(name='nt'),
@@ -33,7 +33,7 @@ def fixture(actual_import=False):
               MAX_SETTINGS_BYTES=100000, MAX_APPS=128,
               CAPTURE_MODES=('applications', 'global'), __version__='test',
               read_saved_text=Mock(return_value=None), write_private=Mock(),
-              stop_process=Mock(), close_resource=Mock(),
+              stop_process=Mock(), close_resource=Mock(), check_listeners=Mock(), launch_record=lambda app: app,
               traceback=SimpleNamespace(print_exc=Mock()), prepare_app=Mock(), Path=Path)
     exec(compile(ast.Module(body=[cls], type_ignores=[]), str(SOURCE), 'exec'), ns)
     if actual_import:
@@ -69,16 +69,16 @@ def fixture(actual_import=False):
     m.core = m.core_log = m._core_job = m._proxy_watchdog = None
     m._proxy_watchdog_armed = False
     m.active = {}
-    m._antigravity_recovery = {}
+    m._node_ports = {}
     m._profile_preparing = set()
     m._global_fault = m._restore_pending = False
     m._restore_retry_at = 0
     m._windows_paths = []
-    m._windows_ipc_groups = []
+    m._windows_path_groups = []
     m._windows_family_paths = {}
     m._windows_backend = Mock()
     m._windows_backend.snapshot.return_value = {'state': 'running'}
-    m.settings = dict(capture_mode='applications', windows_app_guard=True,
+    m.settings = dict(capture_mode='applications',
                       apps=[], core_path='', runtime_path='')
     m.error = ''
     m._save = Mock()
@@ -122,9 +122,7 @@ class CompatTests(unittest.TestCase):
             'ruleproxy.system_proxy_watchdog': SimpleNamespace(start=self.watch),
             'ruleproxy.windows_core_process': SimpleNamespace(CoreJob=Mock()),
             'ruleproxy.windows_app_process': SimpleNamespace(launch=self.launcher),
-            'ruleproxy.windows_gemini_native_proxy': SimpleNamespace(prepare=Mock(return_value=None),
-                                                                   recover_pending=Mock()),
-            'ruleproxy.windows_antigravity': SimpleNamespace(is_antigravity=Mock(return_value=False)),
+            'ruleproxy.windows_gemini_native_proxy': SimpleNamespace(recover_pending=Mock()),
         }))
         self.process = Mock(pid=123, poll=Mock(return_value=None))
         self.ns['subprocess'].run.return_value.returncode = 0
@@ -186,7 +184,7 @@ class CompatTests(unittest.TestCase):
         self.ns['read_saved_text'].return_value = original
         self.m._restore_settings()
         self.assertEqual(path.read_text(encoding='utf-8'), original)
-        self.assertFalse(self.m.settings['windows_app_guard'])
+        self.assertNotIn('windows_app_guard', self.m.settings)
         self.ns['write_private'].side_effect = lambda destination, text: destination.write_text(text, encoding='utf-8')
         type(self.m)._save(self.m)
         backups = list(self.m.directory.glob('settings.recovery-*.json'))
@@ -194,7 +192,7 @@ class CompatTests(unittest.TestCase):
         self.assertEqual(backups[0].read_text(encoding='utf-8'), original)
         saved = json.loads(path.read_text(encoding='utf-8'))
         self.assertEqual(saved['capture_mode'], 'applications')
-        self.assertFalse(saved['windows_app_guard'])
+        self.assertNotIn('windows_app_guard', saved)
         self.assertNotIn('system_proxy_compat', saved)
         self.assertNotIn('antigravity_ipc_compat', saved)
         self.assertFalse(self.m._settings_need_backup)
@@ -247,23 +245,23 @@ class CompatTests(unittest.TestCase):
         self.m._windows_backend.apply.assert_not_called()
         self.m._windows_backend.app_guard_apply.assert_not_called()
 
-    def test_start_failures_restore_and_retain_guard(self):
-        for failing in ('guard', 'watchdog', 'enable', 'arm'):
+    def test_start_failures_restore_desktop(self):
+        for failing in ('routing', 'watchdog', 'enable', 'arm'):
             with self.subTest(failing=failing):
-                targets = {'guard': self.m._windows_backend.app_guard_apply,
+                targets = {'routing': self.m._windows_backend.apply,
                            'watchdog': self.watch, 'enable': self.proxy.enable,
                            'arm': self.watchdog.arm}
                 for target in targets.values():
                     target.reset_mock(side_effect=True)
                 targets[failing].side_effect = OSError(failing)
-                self.m.settings['capture_mode'] = 'applications' if failing == 'guard' else 'global'
+                self.m.settings['capture_mode'] = 'applications' if failing == 'routing' else 'global'
                 self.m._windows_backend.stop.reset_mock()
                 with self.assertRaises(OSError):
                     self.m.start()
                 self.proxy.restore.assert_called()
-                self.m._windows_backend.stop.assert_called_once_with(retain_app_guard=True)
+                self.m._windows_backend.stop.assert_called_once_with()
                 self.assertIsNone(self.m.core)
-                self.assertTrue(self.m.settings['windows_app_guard'])
+                self.assertNotIn('windows_app_guard', self.m.settings)
 
     def test_failed_restore_keeps_live_core_and_watchdog_for_retry(self):
         self.m.settings['capture_mode'] = 'global'
@@ -277,7 +275,7 @@ class CompatTests(unittest.TestCase):
         self.assertFalse(self.m.state()['system_proxy_managed'])
         self.ns['stop_process'].assert_not_called()
         self.proxy.restore.side_effect = None
-        self.m.stop(retain_app_guard=True)
+        self.m.stop()
         self.assertFalse(self.m._restore_pending)
         self.assertIsNone(self.m.core)
         self.assertIsNone(self.m._proxy_watchdog)
@@ -321,7 +319,7 @@ class CompatTests(unittest.TestCase):
                 self.m._watch()
                 self.assertIsNone(self.m.core)
                 self.assertFalse(self.m._proxy_watchdog_armed)
-                self.m._windows_backend.stop.assert_called_with(retain_app_guard=True)
+                self.m._windows_backend.stop.assert_called_with()
                 self.m.closed = threading.Event()
         self.assertEqual(self.proxy.restore.call_count, 4)
 
@@ -343,11 +341,11 @@ class CompatTests(unittest.TestCase):
             with self.assertRaises(ValueError) as raised:
                 action()
             self.assertEqual(str(raised.exception), original)
-        self.m._windows_backend.stop.assert_called_with(retain_app_guard=True)
+        self.m._windows_backend.stop.assert_called_with()
         self.watchdog.close.assert_not_called()
         self.ns['stop_process'].assert_not_called()
         self.proxy.restore.side_effect = None
-        self.m.stop(retain_app_guard=True)
+        self.m.stop()
         self.assertFalse(self.m._restore_pending)
         self.assertFalse(self.m._global_fault)
         self.assertIsNone(self.m._proxy_watchdog)
@@ -372,8 +370,8 @@ class CompatTests(unittest.TestCase):
         self.watchdog.close.side_effect = lambda: order.append('watchdog')
         self.m._windows_backend.stop.side_effect = lambda **kw: order.append(('backend', kw))
         self.ns['stop_process'].side_effect = lambda *a: order.append('core')
-        self.m.stop(retain_app_guard=True)
-        self.assertEqual(order, ['restore', 'watchdog', ('backend', {'retain_app_guard': True}), 'core'])
+        self.m.stop()
+        self.assertEqual(order, ['restore', 'watchdog', ('backend', {}), 'core'])
 
     def test_global_launch_passes_system_proxy_without_application_rules(self):
         self.m.settings['capture_mode'] = 'global'
@@ -396,7 +394,7 @@ class CompatTests(unittest.TestCase):
         self.m.closed = Mock(wait=Mock(side_effect=[False, True]))
         self.m._watch()
         self.proxy.restore.assert_called_once()
-        self.m._windows_backend.stop.assert_called_once_with(retain_app_guard=True)
+        self.m._windows_backend.stop.assert_called_once_with()
 
     def test_global_watch_does_not_probe_an_unused_application_backend(self):
         self.m.settings['capture_mode'] = 'global'
@@ -418,16 +416,16 @@ class CompatTests(unittest.TestCase):
         self.m.closed = Mock(wait=Mock(side_effect=[False, True]))
         self.m._watch()
         self.proxy.restore.assert_called_once()
-        self.m._windows_backend.stop.assert_called_once_with(retain_app_guard=True)
+        self.m._windows_backend.stop.assert_called_once_with()
         self.assertFalse(self.m._restore_pending)
 
     def test_global_mode_does_not_enable_disabled_guard(self):
-        self.m.settings.update(capture_mode='global', windows_app_guard=False)
+        self.m.settings.update(capture_mode='global')
         self.m.start()
         self.m._windows_backend.apply.assert_not_called()
         self.m._windows_backend.app_guard_apply.assert_not_called()
         self.m._windows_backend.local_ipc.assert_not_called()
-        self.assertFalse(self.m.settings['windows_app_guard'])
+        self.assertNotIn('windows_app_guard', self.m.settings)
 
     def test_constructor_defaults_have_no_deprecated_preferences(self):
         tree = ast.parse(SOURCE.read_text(encoding='utf-8'))
@@ -439,7 +437,7 @@ class CompatTests(unittest.TestCase):
         self.assertEqual(len(assignments), 1)
         defaults = ast.literal_eval(assignments[0].value)
         self.assertEqual(defaults['capture_mode'], 'applications')
-        self.assertFalse(defaults['windows_app_guard'])
+        self.assertNotIn('windows_app_guard', defaults)
         self.assertNotIn('system_proxy_compat', defaults)
         self.assertNotIn('antigravity_ipc_compat', defaults)
 
@@ -450,7 +448,7 @@ class CompatTests(unittest.TestCase):
         self.m.closed = Mock(wait=Mock(side_effect=[False, True]))
         self.m._watch()
         self.proxy.restore.assert_called_once()
-        self.m._windows_backend.stop.assert_called_once_with(retain_app_guard=True)
+        self.m._windows_backend.stop.assert_called_once_with()
 
 
 class ImportedManagerCompatTests(CompatTests):

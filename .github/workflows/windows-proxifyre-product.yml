@@ -90,7 +90,10 @@ jobs:
             args: ''
           - case: upgrade v0.5.6 and repair
             artifact: windows-proxifyre-upgrade-evidence
-            args: '--upgrade-only'
+            args: '--upgrade-only 0.5.6'
+          - case: upgrade v0.5.7 without driver repair
+            artifact: windows-proxifyre-upgrade-057-evidence
+            args: '--upgrade-only 0.5.7'
     if: github.event_name != 'workflow_dispatch' || inputs.applications_product
     needs: package
     runs-on: windows-2025

@@ -81,7 +81,8 @@ class SavedStateTests(unittest.TestCase):
                self.record(id="second", path=first["path"]), first]
         self.save({"apps": [first, *bad], "core_path": [], "runtime_path": 1, "selected_node": {}})
         manager = self.open_panel()
-        expected = {**first, "active": False, "cleanup_pending": False, "profile_preparing": False}
+        expected = {**first, "active": False, "cleanup_pending": False, "profile_preparing": False,
+                    "effective_node": "", "node_missing": False, "private_for_node": False}
         if sys.platform == "win32":
             expected.update(routed=False, recommended_scope="exact", effective_scope="exact")
         self.assertEqual(manager.state()["apps"], [expected])

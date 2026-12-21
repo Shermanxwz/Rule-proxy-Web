@@ -48,9 +48,9 @@ class WindowsOnlinePackageTests(unittest.TestCase):
             self.assertTrue({'ruleproxy/windows_app_family.py', 'ruleproxy/global_runtime.py',
                              'ruleproxy/windows_global_runtime.py', 'ruleproxy/windows_global_guard.py',
                              'ruleproxy/windows_global_dns.py', 'ruleproxy/windows_app_guard.py',
-                             'ruleproxy/windows_antigravity.py', 'ruleproxy/windows_gemini.py',
-                              'ruleproxy/windows_antigravity_ipc.py', 'ruleproxy/windows_ipc_lease.py',
-                              'ruleproxy/windows_local_ipc.py', 'ruleproxy/windows_web_apps.py',
+                             'ruleproxy/app_routes.py', 'ruleproxy/windows_gemini.py',
+                             'ruleproxy/windows_gemini_native_proxy.py', 'ruleproxy/windows_gemini_preferences.py',
+                             'ruleproxy/windows_web_apps.py',
                               'ruleproxy/web_app_leveldb.py',
                               'ruleproxy/launcher.py', 'ruleproxy/manager.py',
                              'ruleproxy/windows_proxy_runtime.py', 'ruleproxy/windows_proxy_policy.py',
@@ -92,9 +92,11 @@ class WindowsOnlinePackageTests(unittest.TestCase):
             instructions = (target / 'INSTALL-WINDOWS.txt').read_bytes()
             self.assertEqual(hashlib.sha256(instructions).hexdigest(), metadata['generated_files']['INSTALL-WINDOWS.txt'])
             text = instructions.decode('utf-8')
-            for marker in ('首次安装需要联网', '无需预装全局 Python', 'UAC', '3010', '重启', '自行导入 YAML', 'ProxiFyre 2.11.0', '默认直连 TCP/UDP 53',
-                           '临时记录报文', '同一提交和 ZIP SHA-256'):
+            for marker in ('首次安装需要联网', '无需预装全局 Python', 'UAC', '3010', '重启', '自行导入 YAML', 'ProxiFyre 2.11.0', 'DNS 直连 TCP/UDP 53',
+                           '固定节点时使用独立资料', '同一提交和 ZIP SHA-256'):
                 self.assertIn(marker, text)
+            self.assertNotIn("临时记录报文", text)
+            self.assertNotIn("开启全机 DNS", text)
 
     def test_instructions_describe_opt_in_windows_pwa_original_profile_without_migration(self):
         text = builder.install_instructions()
