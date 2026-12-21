@@ -47,10 +47,30 @@ internal fun PackageManager.webApp(pkg: String): WebApp? {
     }.getOrNull()
 }
 
+internal data class AppBindings(
+    val packages: Map<String,Int>, val browsers: Map<Int,Map<WebSite,String?>>
+)
+
+// A null scope already captures every app. Resolve only pinned packages and
+// their browser hosts there, never the saved allow-list or the full device.
+// In selected mode a host must have been explicitly allowed by the user.
+internal fun resolveAppBindings(
+    scope: Set<String>?, saved: Map<String,String>, web: (String)->WebApp?,
+    installed: (Set<String>)->Map<String,Int>
+): AppBindings {
+    val pins=if (scope==null) saved else saved.filterKeys { it in scope }
+    val base=installed(scope ?: pins.keys)
+    if (pins.isEmpty()) return AppBindings(base,emptyMap())
+    val sites=base.keys.filter(::isWebApk).associateWith(web)
+    val hosts=sites.values.mapNotNull { it?.browser }.toSet() - base.keys
+    val packages=if (scope==null && hosts.isNotEmpty()) base+installed(hosts) else base
+    return AppBindings(packages,browserRoutes(packages,pins,global=scope==null,resolve=sites::get))
+}
+
 // A WebAPK launches a host browser. Match its selected browser UID AND
 // its exact hostname and port. Never silently add another UID to the app list.
 internal fun browserRoutes(
-    selected: Map<String,Int>, saved: Map<String,String>, resolve: (String)->WebApp?
+    selected: Map<String,Int>, saved: Map<String,String>, global: Boolean=false, resolve: (String)->WebApp?
 ): Map<Int,Map<WebSite,String?>> {
     if (saved.isEmpty()) return emptyMap()
     val routes=mutableMapOf<Int,MutableMap<WebSite,String?>>()
@@ -58,6 +78,9 @@ internal fun browserRoutes(
         val app=resolve(pkg)
         val uid=app?.let { selected[it.browser] }
         if (app==null || uid==null) {
+            if (pkg in saved && global) throw UserError(
+                "无法识别网页应用的宿主浏览器，请检查浏览器或将该应用改为默认",
+                "Cannot verify the web app's browser. Check the browser or reset the app to Default.")
             if (pkg in saved) throw UserError(
                 "请同时选中网页应用的浏览器，或将该应用改为默认",
                 "Select the browser hosting the web app or reset the app to Default.")

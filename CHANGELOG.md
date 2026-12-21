@@ -1,11 +1,14 @@
 # 更新记录
 
-## 未发布 · Unreleased
+## 0.5.9
+
+- Android 在「全部应用 · 全局」中增加「应用节点」。TPROXY ROOT、TUN ROOT 和 Android 10 及以上的 VPN Service 均可指定应用节点。全局模式自动识别已指定网页应用的宿主浏览器，切换范围保留原有名单。
 
 - Windows 与 Linux 启动台支持单独为应用和 Web 应用指定代理节点。默认跟随主节点，按应用和全局系统代理两种模式都生效。固定节点的 Chromium 卡片使用独立资料，保留原资料和原有选择。
 - Windows 卡片上直接选择智能、仅主程序、安装目录或全部子进程。同一程序共享路径范围，Web 应用可各自选择节点。透明转发在常用 Web 端口尝试恢复请求域名，减轻错误解析导致的连接失败。
 - Windows 移除实验性出站守卫及应用版本校验、手动直连排除、全机 DNS 代理和深度采样。保留旧规则清理、Gemini 未完成回执恢复、代理组件防环及三档 IPv6 策略。DNS 直连。Windows 转发停止时应用可能直连。Linux 继续使用隔离网络。
-- Windows and Linux cards can follow the main selector or pin a node in either mode. Pinned Chromium cards use separate profiles. Windows adds inline scope controls and hostname recovery for transparent web traffic. The experimental application guard, manual exclusions, machine-wide DNS proxy and deep sampling are retired. Upgrade with Setup-Windows.cmd to update the controller and clean up legacy rules. Android and the WebDAV format are unchanged.
+- Windows and Linux cards can follow the main selector or pin a node in either mode. Pinned Chromium cards use separate profiles. Windows adds inline scope controls and hostname recovery for transparent web traffic. The experimental application guard, manual exclusions, machine-wide DNS proxy and deep sampling are retired. Upgrade with Setup-Windows.cmd to update the controller and clean up legacy rules. The WebDAV format is unchanged.
+- Android now supports per-app nodes in All apps across TPROXY ROOT, TUN ROOT and VPN Service on Android 10+. All apps detects a pinned WebAPK’s browser automatically and preserves the selected-app list.
 
 ## 0.5.8
 
@@ -29,7 +32,8 @@
 - 支持单个 EXE、递归安装目录、ETW 子进程继承和直连排除。默认模式按安装位置和启动链识别 Gemini、Antigravity 等程序，继续恢复旧版偏好。高级设置提供默认关闭的全机 DNS 代理、IPv6 自动或手动策略，以及默认关闭的实验性 WFP 守卫。Direct 下 TCP/53 与 UDP/53 均直连。
 - 修复仅修改接管范围、排除项、DNS、地址族或日志级别时规则未重载的问题。常规联网诊断无需重启。需确认的深度采样限时运行，结束或取消后恢复 Info 并清理临时文件。
 - Windows per-app routing moves to ProxiFyre 2.11.0. Run the new setup to upgrade both services in place. Choose an EXE, installation tree or ETW descendants and add direct exclusions. Smart recommendations follow version changes without a fixed Gemini archive hash or Antigravity helper pair.
-- Changes to any compiled policy field now reload the engine. Advanced settings add optional system-wide DNS, IPv6 controls and evidence-based route diagnostics. Direct DNS bypasses the proxy for both TCP and UDP port 53. Deep sampling requires confirmation, restarts ProxiFyre briefly and restores Info automatically. The WFP guard remains experimental and off by default. Android and the WebDAV format are unchanged.
+- Changes to any compiled policy field now reload the engine. Advanced settings add optional system-wide DNS, IPv6 controls and evidence-based route diagnostics. Direct DNS bypasses the proxy for both TCP and UDP port 53. Deep sampling requires confirmation, restarts ProxiFyre briefly and restores Info automatically. The WFP guard remains experimental and off by default. The WebDAV format is unchanged.
+- Android now supports per-app nodes in All apps across TPROXY ROOT, TUN ROOT and VPN Service on Android 10+. All apps detects a pinned WebAPK’s browser automatically and preserves the selected-app list.
 
 ## 0.5.6
 

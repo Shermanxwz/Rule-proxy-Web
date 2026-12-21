@@ -79,11 +79,46 @@ class AppNodesTest {
         }
     }
 
+    @Test fun globalLooksUpOnlyOverridesAndTheirCurrentBrowserWithoutWideningSelection() {
+        val web="org.chromium.webapk.one"
+        val owner=WebApp("one",WebSite("app.example.net",443),"Browser")
+        val installed=appIds+(web to 10331)
+        val lookups=mutableListOf<Set<String>>()
+        fun resolve(scope: Set<String>?, overrides: Map<String,String>, available: Map<String,Int> = installed) =
+            resolveAppBindings(scope,overrides,{ pkg -> assertEquals(web,pkg); owner }) { keys ->
+                lookups.add(keys)
+                available.filterKeys { it in keys }
+            }
+
+        val webOnly=mapOf(web to "C")
+        val global=resolve(null,webOnly)
+        assertEquals(listOf(setOf(web),setOf("one")),lookups)
+        assertEquals(setOf(web,"one"),global.packages.keys)
+        assertEquals(mapOf(10324 to mapOf(owner.site to "C")),global.browsers)
+        assertEquals(mapOf(10331 to "C"),nodeAssignments(webOnly,global.packages,sample.names))
+        val split=resolve(null,webOnly+("one" to "B"),installed+("one" to 13000))
+        assertEquals(mapOf(13000 to mapOf(owner.site to "C")),split.browsers)
+        assertEquals(13000,split.packages["one"])
+        assertThrows(UserError::class.java) { resolve(null,webOnly,installed-"one") }
+        assertThrows(UserError::class.java) { resolve(setOf(web),webOnly) }
+        assertTrue(resolve(null,webOnly,installed-web).packages.isEmpty())
+        assertTrue(resolve(null,emptyMap()).packages.isEmpty())
+
+        // A pin written in All apps must not add its owner to Selected apps,
+        // nor must a removed node on a dormant app break the selected list.
+        val saved=webOnly+("two" to "gone")
+        val selected=resolve(setOf("shell"),saved)
+        assertEquals(mapOf("shell" to 2000),selected.packages)
+        assertTrue(selected.browsers.isEmpty())
+        assertTrue(nodeAssignments(saved,selected.packages,sample.names).isEmpty())
+        assertThrows(UserError::class.java) { nodeAssignments(saved,resolve(null,saved).packages,sample.names) }
+    }
+
     @Test fun defaultGlobalAndProbeKeepTheirExistingRoutes() {
         val profile=sample.copy(selected="C")
         for (mode in Mode.entries) {
             val policy=Policy(mode,true,false,appIds.keys,appIds.values.toList(),10321,emptyList(),packageUids=appIds)
-            for (p in listOf(policy,policy.copy(apps=null,nodes=mapOf(10324 to "B")))) {
+            for (p in listOf(policy,policy.copy(apps=null,uids=emptyList(),packageUids=emptyMap()))) {
                 val runtime=profile.runtime(Ports(),p)
                 assertFalse("sub-rules" in runtime || "find-process-mode" in runtime)
                 assertEquals("MATCH,$SELECT",(runtime["rules"] as List<*>).last())
@@ -110,10 +145,11 @@ class AppNodesTest {
     }
 
     @Test fun routeEveryProxyActionWithOneListenerPerDistinctVpnNode() {
-        for (mode in Mode.entries) {
+        for (mode in Mode.entries) for (global in listOf(false,true)) {
             val p=Ports()
-            val policy=Policy(mode,true,false,appIds.keys,appIds.values.toList(),10321,emptyList(),
-                packageUids=appIds,nodes=nodeAssignments(pins,appIds,sample.names))
+            val bound=if (global) appIds-"shell" else appIds
+            val policy=Policy(mode,true,false,if (global) null else bound.keys,bound.values.toList(),10321,emptyList(),
+                packageUids=bound,nodes=nodeAssignments(pins,bound,sample.names))
             val runtime=sample.runtime(p,policy)
             val rules=runtime["rules"] as List<*>
             assertTrue("DOMAIN,private.example.net,DIRECT" in rules)
@@ -134,9 +170,15 @@ class AppNodesTest {
                 }
             } else {
                 assertTrue("UID,10324,RuleProxyApp1" in sub)
+                if (global && mode==Mode.TUN) {
+                    val tun=runtime["tun"] as Map<*,*>
+                    assertFalse("include-uid" in tun)
+                    assertEquals(listOf(policy.self),tun["exclude-uid"])
+                    assertTrue(policy.tunDnsSpec(p,runtime["dns"] as Map<*,*>).endsWith("except 10321\n"))
+                }
                 System.getProperty("ruleproxy.ciInputs")?.let { output ->
                     val root=daemonConfig("/data/local/tmp/rp-accept/active",policy,p,runtime["dns"] as Map<*,*>)
-                    val name="NODES-${mode.name}"
+                    val name=if (global) "NODES-GLOBAL-${mode.name}" else "NODES-${mode.name}"
                     val dir=File(output).apply { mkdirs() }
                     val withWeb=sample.runtime(p,policy.copy(
                         browsers=mapOf(10324 to mapOf(WebSite("webapp.example.net",443) to "C"))))

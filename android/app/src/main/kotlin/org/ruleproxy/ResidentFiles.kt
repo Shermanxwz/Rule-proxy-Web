@@ -111,7 +111,8 @@ internal object ResidentFiles {
             val uid=Process.myUid()
             val apps=buildString {
                 appendLine("${app.packageName} $uid")
-                for (pkg in policy.apps.orEmpty().sorted()) {
+                // Also guard global pins and the WebAPK host against UID reuse on boot.
+                for (pkg in policy.packageUids.keys.sorted()) {
                     val selected=policy.packageUids.getValue(pkg)
                     require(selected in policy.uids && selected!=uid)
                     appendLine("$pkg $selected")

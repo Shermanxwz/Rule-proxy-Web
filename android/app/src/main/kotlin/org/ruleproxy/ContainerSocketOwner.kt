@@ -31,7 +31,7 @@ internal object ContainerSocketOwner {
 
     fun lookup(
         protocol: Int, local: InetSocketAddress, remote: InetSocketAddress,
-        selected: Set<Int>,
+        accepts: (Int)->Boolean,
         open: (String)->BufferedReader = { File("/proc/net/$it").bufferedReader(Charsets.US_ASCII) }
     ): Int {
         val udp=protocol==17
@@ -64,7 +64,7 @@ internal object ContainerSocketOwner {
                         if (cols[2]!=to && !(udp && cols[2]==wildcard)) continue
                         if (!udp && cols[3] !in activeTcp) continue
                         val uid=cols[7].toIntOrNull() ?: return -1
-                        if (uid<=0 || uid !in selected || (owner>=0 && owner!=uid)) return -1
+                        if (uid<=0 || !accepts(uid) || (owner>=0 && owner!=uid)) return -1
                         owner=uid
                     }
                 }

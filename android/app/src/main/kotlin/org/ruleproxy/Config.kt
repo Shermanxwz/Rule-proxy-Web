@@ -25,6 +25,13 @@ internal data class Policy(
     val browsers: Map<Int,Map<WebSite,String?>> = emptyMap()
 )
 
+// ReDroid fallback only. Android's VPN has already selected the traffic.
+// Accept an unpinned UID in global mode, never RuleProxy or another user.
+internal fun Policy.socketOwners(): (Int)->Boolean {
+    val allowed=if (apps==null) null else uids.toSet()
+    return { uid -> uid>0 && uid!=self && uid/100000==self/100000 && (allowed==null || uid in allowed) }
+}
+
 // A router's DNS address is often inside a bypassed LAN. Keep the DNS scope
 // and the TUN scope identical, even after a package gets a different UID.
 private fun Policy.tunUids() = (uids + listOf(0,AID_DNS,AID_DNS_TETHER)).toSortedSet().apply {

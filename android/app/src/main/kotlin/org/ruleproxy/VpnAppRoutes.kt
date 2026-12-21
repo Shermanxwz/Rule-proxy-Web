@@ -23,7 +23,8 @@ internal class VpnAppRoutes(
         for ((uid,node) in policy.nodes) if (uid !in policy.browsers) put(uid,ports.appPort(node))
         for (uid in policy.browsers.keys) put(uid,ports.browserPort(uid))
     }
-    private val selected=policy.uids.toSet()
+    // In All apps the UID table contains routing overrides, not a whitelist.
+    private val accepts=policy.socketOwners()
     private val normal=ports.mixed
     private val pair=ParcelFileDescriptor.createSocketPair()
     val fd get()=pair[0].fd
@@ -49,7 +50,7 @@ internal class VpnAppRoutes(
                     val remote=endpoint(16,target)
                     val reported=manager.getConnectionOwnerUid(protocol,local,remote)
                     val uid=if (reported<0 && Build.HARDWARE=="redroid") {
-                        ContainerSocketOwner.lookup(protocol,local,remote,selected)
+                        ContainerSocketOwner.lookup(protocol,local,remote,accepts)
                     } else reported
                     // An unidentified socket cannot safely use another app's node.
                     val port=if (uid<0) 0 else routes[uid] ?: normal

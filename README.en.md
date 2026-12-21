@@ -4,21 +4,21 @@
 
 Manage Mihomo from a local dashboard on Windows or Linux. Import your own YAML configuration and choose which apps use the proxy, or switch the current user’s system proxy. Both modes work without TUN. Bring your own nodes or subscription.
 
-**Desktop preview** builds from this branch let you pin a node to each app card. Of the v0.5.8 downloads below, only Android includes per-app node selection.
+**Per-app nodes** work on Windows, Linux and Android. Pinned apps keep their own node when you change the main one.
 
-**[v0.5.8 release notes](https://github.com/Shermanxwz/Rule-proxy-Web/releases/tag/v0.5.8)** · [Latest release](https://github.com/Shermanxwz/Rule-proxy-Web/releases/latest)
+**[v0.5.9 release notes](https://github.com/Shermanxwz/Rule-proxy-Web/releases/tag/v0.5.9)** · [Latest release](https://github.com/Shermanxwz/Rule-proxy-Web/releases/latest)
 
 | Platform | Download | First run |
 | --- | --- | --- |
-| Windows x64 | [Online installer](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.8/RuleProxy-Web-0.5.8-windows-x64-online-setup.zip) · [SHA-256](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.8/SHA256SUMS.txt) | Verify and extract the ZIP. Run `Setup-Windows.cmd`, then `Start-Windows.cmd`. Setup downloads dependencies on first use. |
-| Linux x86-64 desktop | [Source ZIP for this release](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.8/RuleProxy-Web-0.5.8-linux-x64.zip) | Extract the archive. From the project directory, run `sh setup-linux.sh` and then `sh start-linux.sh` as your desktop user. |
-| Android 8+ · arm64-v8a / x86_64 | [Signed APK](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.8/RuleProxy-0.5.8-android.apk) · [SHA-256](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.8/RuleProxy-0.5.8-android.apk.sha256) | Install, import YAML or an HTTPS subscription, then select apps. Choose VPN Service on non-root devices. |
+| Windows x64 | [Online installer](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.9/RuleProxy-Web-0.5.9-windows-x64-online-setup.zip) · [SHA-256](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.9/SHA256SUMS.txt) | Verify and extract the ZIP. Run `Setup-Windows.cmd`, then `Start-Windows.cmd`. Setup downloads dependencies on first use. |
+| Linux x86-64 desktop | [Source ZIP for this release](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.9/RuleProxy-Web-0.5.9-linux-x64.zip) | Extract the archive. From the project directory, run `sh setup-linux.sh` and then `sh start-linux.sh` as your desktop user. |
+| Android 8+ · arm64-v8a / x86_64 | [Signed APK](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.9/RuleProxy-0.5.9-android.apk) · [SHA-256](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.9/RuleProxy-0.5.9-android.apk.sha256) | Install, import YAML or an HTTPS subscription, then select apps. Choose VPN Service on non-root devices. |
 
 ## Android and private sync
 
 - **Android** defaults to TPROXY ROOT and Selected apps. Under Settings → App scope, All apps applies profile rules to all apps and keeps direct and reject actions. Switch back to reuse your selection. TUN ROOT and VPN Service support both scopes. Tethering requires root.
-- **Per-app nodes**. Stop the proxy, open Settings → App scope → Choose apps and tap Default next to a selected app. Pick a node or choose Follow default to reset it. Available in TPROXY ROOT, TUN ROOT and VPN Service on Android 10+. Pins are stored locally per profile. Other selected apps follow the default. Direct, reject and DNS rules keep their original effect. [How it works](android/README.md#per-app-nodes).
-- **Installed web apps**. For a Chromium WebAPK, select its host browser too. Connections matching the site’s hostname and port in that browser share the web app’s node, including ordinary tabs. Other hosts and ports follow the browser’s settings.
+- **Per-app nodes**. Stop the proxy and open Settings → App scope. Use Choose apps in Selected apps or App nodes in All apps. Tap Default beside the app to pick a node or choose Follow default to reset it. Both scopes share pins. All apps leaves the selection intact. Switching back bypasses apps outside that list. Both Root engines support pins, as does VPN Service on Android 10+. Pins are stored locally per profile. Other selected apps follow the default. Direct, reject and DNS rules keep their original effect. [How it works](android/README.md#per-app-nodes).
+- **Installed web apps**. For a Chromium WebAPK in Selected apps, select its host browser too. All apps detects the browser automatically. Connections matching the site’s hostname and port in that browser share the web app’s node, including ordinary tabs. Other hosts and ports follow the browser’s settings.
 - **App scope** follows UIDs in root mode. Selected apps use real DNS answers. Android can still share a system resolver and cache. If sign-in or sync is handled by another app, check which app actually makes the request. RuleProxy does not silently add companion apps.
 - **Root connectivity** uses `asteriskd 2.5.3` to follow the default uplink while Android validates a network. With IPv6 enabled on a supported IPv4-only link, TPROXY can add temporary IPv6 routes for the included UIDs. See [Root network behavior](android/README.md#tproxy-root-and-per-app-dns).
 - **TUN ROOT on local networks** handles plain DNS queries within the app scope when the router supplies a private resolver address. Other LAN traffic stays local.

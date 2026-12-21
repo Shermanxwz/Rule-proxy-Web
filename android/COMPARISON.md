@@ -1,10 +1,10 @@
-# RuleProxy Android 0.5.8 与 AsteriskMETA 1.3.5
+# RuleProxy Android 0.5.9 与 AsteriskMETA 1.3.5
 
 本文对照 [AsteriskMETA v1.3.5 的源代码](https://github.com/Asterisk4Magisk/AsteriskMETA/tree/158b2e22ea4fb60cd4f0f6b0ccc4ce21e4ba597b)。如果使用内联 YAML、单一当前节点和应用白名单，三种接管方式都可用。如果配置依赖外部 provider、多策略组分别选路或定时订阅更新，迁移后会失去相应能力。
 
 ## 三个容易混淆的设置
 
-| 设置 | AsteriskMETA 1.3.5 | RuleProxy 0.5.8 |
+| 设置 | AsteriskMETA 1.3.5 | RuleProxy 0.5.9 |
 | --- | --- | --- |
 | 代理引擎 | [默认 VPN Service](https://github.com/Asterisk4Magisk/AsteriskMETA/blob/v1.3.5/app/src/main/kotlin/app/AppState.kt)，另有多种 Root 模式 | [默认 TPROXY ROOT](app/src/main/kotlin/org/ruleproxy/Store.kt)，也可选 TUN ROOT 或 VPN Service。无 Root 时选择 VPN Service 即可 |
 | 接管范围 | 默认全局，也有白名单、黑名单 | [设置 → 接管范围](app/src/main/kotlin/org/ruleproxy/Screens.kt)默认选中应用。切到「全部应用 · 全局」会保留原名单。空名单会提示选择应用，避免意外接管所有应用 |
@@ -16,7 +16,7 @@
 
 ## 后台运行与恢复
 
-| 场景 | AsteriskMETA 1.3.5 | RuleProxy 0.5.8 |
+| 场景 | AsteriskMETA 1.3.5 | RuleProxy 0.5.9 |
 | --- | --- | --- |
 | 划掉最近任务 | [独立 :service 进程](https://github.com/Asterisk4Magisk/AsteriskMETA/blob/v1.3.5/app/src/main/AndroidManifest.xml)，连接后依靠系统 VPN 绑定 | VPN 使用 `:vpn` 进程、前台服务与系统 VPN 绑定。两种 Root 引擎默认使用 `:root` 进程。独立守护模式由 Root 管理器运行，应用仅作控制台。界面只在可见时接收状态，关闭界面不会发出停止命令 |
 | 系统回收进程 | [服务返回 START_NOT_STICKY](https://github.com/Asterisk4Magisk/AsteriskMETA/blob/v1.3.5/app/src/main/kotlin/engine/vpn/AsteriskVpnService.kt)，响应系统始终开启请求 | [三种引擎请求 START_STICKY](app/src/main/kotlin/org/ruleproxy/Services.kt)，只恢复尚未停止且仍获授权的会话。系统决定重建时机。受控 Root 仅在第一次接管成功后允许系统重建，仍需 su 授权 |
@@ -31,7 +31,7 @@ RuleProxy 使用 [asteriskd v2.5.3](https://github.com/Asterisk4Magisk/asteriskd
 
 Root 管理器拒绝查询时，独立守护显示「状态待确认」并暂停下次自动启动。仍可从首页请求停止。恢复授权后点「检查状态」，需要继续自启时重新同步配置，需要卸载时关闭独立守护并清理副本。
 
-选择多个节点的配置后，停止代理并进入「设置 → 接管范围 → 选择应用」。点已选应用旁的「默认」可单独指定节点。两个 Root 模式使用 UID 分流，VPN Service 在 Android 10 及以上使用系统连接归属接口。共享同一 UID 的应用共用出口。指定节点仅改变原本跟随默认节点的代理连接，保留直连、拒绝和 DNS 规则。切换全局会暂停指定，切回来后恢复。
+选择多个节点的配置后，停止代理并进入「设置 → 接管范围 → 选择应用」。点已选应用旁的「默认」可单独指定节点。两个 Root 模式使用 UID 分流，VPN Service 在 Android 10 及以上使用系统连接归属接口。共享同一 UID 的应用共用出口。指定节点仅改变原本跟随默认节点的代理连接，保留直连、拒绝和 DNS 规则。全局模式下打开「应用节点」可直接指定节点。两种范围共享设置，切回选中模式后，名单外的应用仍直连。
 
 进入「设置 → 后台运行」可请求忽略电池优化、打开 Android VPN 设置和应用信息。使用[始终开启 VPN](https://developer.android.com/develop/connectivity/vpn#always-on) 时，首页提供「管理 VPN」。若同时启用阻止无 VPN 连接，分应用模式下未选中的应用可能断网。系统强行停止、VPN 权限被撤销或厂商禁用自启动，都可能中断恢复。没有后台弹窗、强制解锁、定时唤醒或自动操作系统授权。
 

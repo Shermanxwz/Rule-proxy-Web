@@ -4,21 +4,21 @@
 
 在 Windows 或 Linux 桌面上，用本地网页管理 Mihomo。导入自己的 YAML 配置后，可以只让选中的应用使用代理，也可以切换当前用户的系统代理。两种模式都无需 TUN。安装包不提供节点或订阅。
 
-**桌面开发版** 支持为每张应用卡片指定节点。下方 v0.5.8 下载包中，只有 Android 版支持按应用指定节点。
+**按应用指定节点**　Windows、Linux 和 Android 都能为单个应用固定节点。切换主节点时，固定的应用继续使用自己的节点。
 
-**[v0.5.8 发布说明](https://github.com/Shermanxwz/Rule-proxy-Web/releases/tag/v0.5.8)** · [最新版本](https://github.com/Shermanxwz/Rule-proxy-Web/releases/latest)
+**[v0.5.9 发布说明](https://github.com/Shermanxwz/Rule-proxy-Web/releases/tag/v0.5.9)** · [最新版本](https://github.com/Shermanxwz/Rule-proxy-Web/releases/latest)
 
 | 平台 | 下载 | 第一次启动 |
 | --- | --- | --- |
-| Windows x64 | [联网安装包](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.8/RuleProxy-Web-0.5.8-windows-x64-online-setup.zip) · [SHA-256](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.8/SHA256SUMS.txt) | 校验并完整解压，运行 `Setup-Windows.cmd`，再运行 `Start-Windows.cmd`。首次安装需要联网下载依赖。 |
-| Linux x86-64 桌面 | [本版源码 ZIP](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.8/RuleProxy-Web-0.5.8-linux-x64.zip) | 解压后在项目目录用当前桌面用户运行 `sh setup-linux.sh` 和 `sh start-linux.sh`。 |
-| Android 8+ · arm64-v8a / x86_64 | [正式签名 APK](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.8/RuleProxy-0.5.8-android.apk) · [SHA-256](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.8/RuleProxy-0.5.8-android.apk.sha256) | 安装后导入 YAML 或 HTTPS 订阅，选择应用。无 Root 设备请选择 VPN Service。 |
+| Windows x64 | [联网安装包](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.9/RuleProxy-Web-0.5.9-windows-x64-online-setup.zip) · [SHA-256](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.9/SHA256SUMS.txt) | 校验并完整解压，运行 `Setup-Windows.cmd`，再运行 `Start-Windows.cmd`。首次安装需要联网下载依赖。 |
+| Linux x86-64 桌面 | [本版源码 ZIP](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.9/RuleProxy-Web-0.5.9-linux-x64.zip) | 解压后在项目目录用当前桌面用户运行 `sh setup-linux.sh` 和 `sh start-linux.sh`。 |
+| Android 8+ · arm64-v8a / x86_64 | [正式签名 APK](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.9/RuleProxy-0.5.9-android.apk) · [SHA-256](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.9/RuleProxy-0.5.9-android.apk.sha256) | 安装后导入 YAML 或 HTTPS 订阅，选择应用。无 Root 设备请选择 VPN Service。 |
 
 ## Android 与私有同步
 
 - **Android** 默认使用 TPROXY ROOT 和「选中应用」。在「设置 → 接管范围」切换到「全部应用 · 全局」后，所有应用按配置分流，保留直连和拒绝规则。切回原模式保留已选名单。TUN ROOT 和 VPN Service 也支持两种范围。热点共享需要 Root。
-- **为应用指定节点**　停止代理，进入「设置 → 接管范围 → 选择应用」，点已选应用旁的「默认」即可指定节点。点「跟随默认」撤销。TPROXY ROOT、TUN ROOT 和 Android 10 及以上的 VPN Service 均支持。指定结果按配置保存在本机。未指定的应用继续跟随默认节点，原有直连、拒绝和 DNS 规则保留。
-- **网页应用**　使用 Chrome 等浏览器安装的 WebAPK 由浏览器联网。可同时选中两者，为网页应用单独指定节点。同一浏览器中，匹配该域名和端口的连接共用此节点，包括普通标签页。其他域名或端口沿用浏览器设置。
+- **为应用指定节点**　停止代理，进入「设置 → 接管范围」。在「选中应用」下打开「选择应用」，在「全部应用 · 全局」下打开「应用节点」。点应用旁的「默认」选择节点，点「跟随默认」撤销。两个模式共用节点选择。全局下指定节点不会改变已选名单，切回后名单外的应用仍直连。TPROXY ROOT、TUN ROOT 和 Android 10 及以上的 VPN Service 均支持。指定结果按配置保存在本机。未指定的应用继续跟随默认节点，原有直连、拒绝和 DNS 规则保留。
+- **网页应用**　使用 Chrome 等浏览器安装的 WebAPK 由浏览器联网。「选中应用」需要同时选中网页应用和宿主浏览器。「全部应用 · 全局」自动识别宿主，直接给网页应用选节点即可。同一浏览器中，匹配该域名和端口的连接共用此节点，包括普通标签页。其他域名或端口沿用浏览器设置。
 - **应用范围**　Root 分应用模式使用真实地址解析，按 UID 限定流量。Android 仍可能共享系统解析器和缓存。登录或同步由其他应用代办时，请检查实际发起请求的应用是否在名单中。RuleProxy 不会自动扩大你的名单。
 - **Root 联网恢复**　`asteriskd 2.5.3` 在 Android 验证新网络时跟随明确的默认出口。开启 IPv6 后，TPROXY 在兼容的纯 IPv4 网络上可为接管范围内的 UID 补充临时 IPv6 路由。详见 [Root 网络行为](android/README.md#tproxy-root-and-per-app-dns)。
 - **TUN ROOT 局域网 DNS**　路由器提供内网 DNS 地址时，按接管范围处理普通 DNS 查询。其他局域网访问仍然直连。

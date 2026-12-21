@@ -17,7 +17,7 @@ concurrency:
 jobs:
   android:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 70
     defaults:
       run:
         working-directory: android
@@ -56,6 +56,7 @@ jobs:
             ${{ runner.temp }}/netcheck/device/host.apk
             ${{ runner.temp }}/netcheck/device/web.apk
             ${{ runner.temp }}/netcheck/device/chrome.apk
+            ${{ runner.temp }}/netcheck/device/second.apk
             ${{ runner.temp }}/netcheck/device/SHA256SUMS
           if-no-files-found: error
       - name: Verify bundled runtime and GEO digests
@@ -120,10 +121,10 @@ jobs:
             android/RuleProxy-*.apk.sha256
           if-no-files-found: error
       - name: Android 13 VPN app routing and browser separation
-        timeout-minutes: 16
+        timeout-minutes: 20
         run: bash ci/emulator.sh 33
       - name: Android 35 service.d, TPROXY, TUN, VPN network and process recovery, tile, reboot, update and WebDAV
-        timeout-minutes: 34
+        timeout-minutes: 40
         run: bash ci/emulator.sh
       - uses: actions/upload-artifact@v7
         if: always()

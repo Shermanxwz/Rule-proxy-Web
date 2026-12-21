@@ -37,7 +37,7 @@ internal class AppRoutes(profile: Profile, policy: Policy, ports: Ports) {
     val groups=mutableListOf<Fields>()
     val listeners=mutableListOf<Fields>()
     val path=mutableListOf<String>()
-    val enabled=policy.apps!=null && policy.nodes.isNotEmpty()
+    val enabled=policy.nodes.isNotEmpty()
     val target=if (enabled) BY_APP else SELECT
     val adapter: Fields=mapOf("name" to BY_APP,"type" to "rematch","target-sub-rule" to BY_APP)
 

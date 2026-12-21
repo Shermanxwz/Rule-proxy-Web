@@ -103,7 +103,8 @@ internal fun AppNodePicker(
     label: String, pkg: String, icon: ImageBitmap?, members: Set<String>, profile: Profile, supported: Boolean, web: WebApp?,
     dismiss: ()->Unit
 ) {
-    val current=Store.appNodes[pkg]
+    val current=Store.appNodes[pkg] ?: members.firstNotNullOfOrNull { Store.appNodes[it] }
+    val hostNode=if (Store.all && web!=null) Store.appNodes[web.browser] else null
     val sheet=rememberModalBottomSheetState(skipPartiallyExpanded=true)
     fun select(name: String?) {
         Store.assignNode(members,name)
@@ -125,7 +126,7 @@ internal fun AppNodePicker(
                 if (web!=null) Text(text("在 ${web.label} 打开 ${web.site.label} 时，普通标签页也会使用此节点。",
                     "Tabs in ${web.label} also use this node for ${web.site.label}."),
                     Modifier.padding(horizontal=24.dp,vertical=4.dp),color=muted,fontSize=13.sp,lineHeight=19.sp)
-                else if (members.size>1) Text(text("共享同一 UID 的已选应用会一起更改。","Selected apps sharing this UID use the same node."),
+                else if (members.size>1) Text(text("共享同一 UID 的应用会一起更改。","Apps sharing this UID use the same node."),
                     Modifier.padding(horizontal=24.dp,vertical=4.dp),color=muted,fontSize=13.sp)
                 if (!supported || current!=null && current !in profile.names) Text(
                     if (isWebApk(pkg) && web==null) text("未识别到宿主浏览器，请恢复默认。","Unknown browser. Restore the default.")
@@ -136,7 +137,8 @@ internal fun AppNodePicker(
                 HorizontalDivider(color=MaterialTheme.colorScheme.outlineVariant)
             }
             item {
-                NodeOption(text("跟随默认","Follow default"),profile.active,current==null) { select(null) }
+                NodeOption(if (hostNode==null) text("跟随默认","Follow default") else text("跟随浏览器","Follow browser"),
+                    hostNode ?: profile.active,current==null) { select(null) }
                 HorizontalDivider(Modifier.padding(horizontal=24.dp),color=MaterialTheme.colorScheme.outlineVariant)
             }
             if (supported) items(profile.sorted,key={ it }) { name ->

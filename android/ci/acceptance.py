@@ -1028,7 +1028,8 @@ def accept(m):
     screenshot("02-selected")
     tap("全部应用 · 全局")
     find("所有应用按配置规则分流，直连规则仍有效。")
-    assert "搜索名称或包名" not in snap["ui"]
+    find("已指定 0 项")
+    find("其余跟随默认")
     screenshot("02-all")
     tap("选中应用")
     find("已选 1 项")

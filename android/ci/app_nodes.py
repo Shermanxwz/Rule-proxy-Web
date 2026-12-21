@@ -127,7 +127,7 @@ def peers():
         yield
 
 
-def bind_apps(shell, mode, cfg, daemon):
+def bind_apps(shell, mode, cfg, daemon, *, global_scope=False):
     packages = {10324: "org.ruleproxy.netcheck", 10328: "org.ruleproxy.second"}
     uids = {stub: int(shell("stat -c %u /data/user/0/" + name)) for stub, name in packages.items()}
     assert len(set(uids.values())) == 2 and all(10000 <= uid < 20000 for uid in uids.values())
@@ -135,9 +135,15 @@ def bind_apps(shell, mode, cfg, daemon):
         policy, field = cfg["tun"], "include-uid"
     else:
         policy, field = daemon["network"]["appPolicy"], "uids"
-    policy[field] = sorted(uids.get(uid, uid) for uid in policy[field])
-    assert len(set(policy[field])) == len(policy[field])
-    assert set(uids.values()).issubset(policy[field])
+    if global_scope:
+        if mode == "TUN":
+            assert field not in policy and policy["exclude-uid"] == [10321]
+        else:
+            assert policy["mode"] == "global" and not policy[field] and policy["bypassUids"] == [10321]
+    else:
+        policy[field] = sorted(uids.get(uid, uid) for uid in policy[field])
+        assert len(set(policy[field])) == len(policy[field])
+        assert set(uids.values()).issubset(policy[field])
     path = cfg["sub-rules"]["RuleProxyApp"]
     for i, rule in enumerate(path):
         path[i] = re.sub(r"UID,(\d+)", lambda m: "UID," + str(uids[int(m[1])]), rule)

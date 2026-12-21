@@ -9,9 +9,10 @@ import time
 
 from acceptance import (PKG, adb, child_core, enter, find, import_fixture, marker,
                         screenshot, snap, tap, vpn_consent, vpn_interface)
-from app_nodes import PORTS, WEB, Resolver, check_exit, check_web, dns_input, peers
+from app_nodes import PORTS, WEB, Resolver, check_app, check_exit, check_web, dns_input, peers
 
 PROBE = "org.ruleproxy.netcheck"
+SECOND = "org.ruleproxy.second"
 NODES = ("Hong Kong · 01", "Singapore · 02", "Tokyo · 03")
 CHOOSE = "为 RuleProxy NetCheck 选择节点"
 
@@ -59,6 +60,77 @@ def compact_picker():
         else:
             adb("shell", "settings put system font_scale", scale)
         time.sleep(1)
+
+
+def global_nodes():
+    # The selected-app run ended on C with all pins cleared. Pick an app
+    # never on the allow-list and a WebAPK without pinning its browser.
+    tap("设置")
+    tap("全部应用 · 全局")
+    tap("应用节点")
+    find("已指定 0 项")
+    enter(0, SECOND)
+    tap("RuleProxy Route Check")
+    tap(NODES[0])
+    find("已指定 1 项")
+    tap("清空")
+    enter(0, WEB)
+    tap("为 Web Notes 选择节点")
+    find("跟随默认")
+    tap(NODES[1])
+    find("已指定 2 项")
+    tap("清空")
+    tap("选中应用")
+    find("已选 3 项")
+    assert NODES[0] not in snap["ui"]
+    tap("全部应用 · 全局")
+    find("已指定 2 项")
+    find(NODES[0])
+    find(NODES[1])
+    screenshot("14-global-nodes")
+
+    adb("shell", "am", "force-stop", PKG)
+    adb("shell", "am", "start", "-W", "-n", PKG + "/org.ruleproxy.MainActivity")
+    find(NODES[2])
+    tap("启动")
+    find("停止")
+    core, tun = child_core(), vpn_interface()
+    assert core and marker()
+
+    def shell(cmd):
+        return adb("shell", cmd)
+
+    check_app(shell, "VPN global", SECOND, "A")
+    check_exit(shell, "VPN global unpinned", "C")
+    check_web(shell, "VPN global automatic host", b"B", b"C")
+    adb("shell", "am", "start", "-W", "-n", PKG + "/org.ruleproxy.MainActivity")
+    tap("代理")
+    tap(NODES[1])
+    tap("首页")
+    find(NODES[1])
+    check_app(shell, "VPN global switched", SECOND, "A")
+    check_exit(shell, "VPN global new default", "B")
+    assert core == child_core() and tun == vpn_interface()
+    tap("停止")
+    find("启动")
+    tap("设置")
+    tap("应用节点")
+    find("已指定 2 项")
+    tap("为 Web Notes 选择节点")
+    tap("跟随默认")
+    find("已指定 1 项")
+    tap("选中应用")
+    find("已选 3 项")
+    tap("‹  返回")
+    tap("首页")
+    tap("启动")
+    find("停止")
+    config = json.loads(adb("exec-out", "run-as", PKG, "cat", "files/core/config.yaml"))
+    assert "sub-rules" not in config, "dormant global pin leaked into selected scope"
+    probe("B")
+    tap("停止")
+    find("启动")
+    print("PASS VPN global app and WebAPK pins, cold start, default change and selected list preserved")
 
 
 def assign():
@@ -179,15 +251,18 @@ def main():
     assert adb("shell", "id", "-u") == "2000"
     adb("install", "--no-incremental", "-r", Path(os.environ["RUNNER_TEMP"]) / "netcheck/netcheck.apk")
     adb("install", "--no-incremental", "-r", Path(os.environ["RUNNER_TEMP"]) / "netcheck/web.apk")
+    adb("install", "--no-incremental", "-r", Path(os.environ["RUNNER_TEMP"]) / "netcheck/second.apk")
     try:
         with peers():
             assign()
+            global_nodes()
     except BaseException:
         screenshot("14-nodes-failure")
         print("Fixture UI", snap.get("ui"))
         subprocess.run(["adb", "shell", "run-as", PKG, "tail", "-n", "12", "files/error.log"], timeout=5)
         raise
     finally:
+        adb("uninstall", SECOND)
         adb("uninstall", WEB)
         adb("uninstall", PROBE)
         # The original acceptance suite requires a fresh VPN consent prompt.

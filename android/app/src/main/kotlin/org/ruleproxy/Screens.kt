@@ -424,7 +424,9 @@ internal fun Settings(navigate:(Int)->Unit) {
             Spacer(Modifier.height(2.dp))
             Section(text("接管范围","App scope"))
             ScopeChoice()
-            if (!Store.all) Line(text("选择应用","Choose apps"),if(Store.apps.isEmpty()) text("尚未选择","None selected")
+            if (Store.all) Line(text("应用节点","App nodes"),if (Store.appNodes.isEmpty()) text("跟随默认","Follow default")
+                else assignedCount()) { navigate(4) }
+            else Line(text("选择应用","Choose apps"),if(Store.apps.isEmpty()) text("尚未选择","None selected")
                 else "${Store.apps.size} "+text("项","selected")) { navigate(4) }
         }
         Panel {
@@ -458,22 +460,20 @@ internal fun Settings(navigate:(Int)->Unit) {
     }
 }
 
+private fun assignedCount()=text("已指定 ${Store.appNodes.size} 项","${Store.appNodes.size} assigned")
+
 private data class AppItem(val info: ApplicationInfo,val label: String,val web: WebApp?)
 
 @Composable
 internal fun Apps() {
     ScopeChoice(standalone=true)
-    if (Store.all) {
-        Text(text("已保留 ${Store.apps.size} 个应用的选择和节点设置。","Selections and nodes for ${Store.apps.size} apps are saved."),
-            color=muted,fontSize=13.sp,lineHeight=19.sp)
-        return
-    }
+    val all=Store.all
     val focus=LocalFocusManager.current
     val profile=Store.profile
     val editable=Store.idle && !Store.working
     val supported=Store.mode!=Mode.VPN || Build.VERSION.SDK_INT>=29
-    var link by remember(Store.active) { mutableStateOf<AppItem?>(null) }
-    var picking by rememberSaveable(Store.active) { mutableStateOf<String?>(null) }
+    var link by remember(Store.active,all) { mutableStateOf<AppItem?>(null) }
+    var picking by rememberSaveable(Store.active,all) { mutableStateOf<String?>(null) }
     val app=Store.app
     var search by remember { mutableStateOf("") }
     var items by remember { mutableStateOf(listOf<AppItem>()) }
@@ -491,7 +491,7 @@ internal fun Apps() {
             runCatching { pm.queryIntentActivities(launcher,0) }.getOrDefault(emptyList())
                 .mapNotNull { it.activityInfo?.applicationInfo }
                 .forEach { merged.putIfAbsent(it.packageName,it) }
-            merged.values.filter { it.packageName!=app.packageName && it.enabled }
+            merged.values.filter { it.packageName!=app.packageName && it.uid!=app.applicationInfo.uid && it.enabled }
                 .map { info ->
                     val label=runCatching { info.loadLabel(pm).toString() }.getOrDefault(info.packageName)
                     AppItem(info,label.ifBlank { info.packageName },pm.webApp(info.packageName))
@@ -502,8 +502,10 @@ internal fun Apps() {
     Spacer(Modifier.height(10.dp))
     ScopeSearch(search) { search=it }
     Row(Modifier.fillMaxWidth().padding(vertical=12.dp,horizontal=6.dp),horizontalArrangement=Arrangement.SpaceBetween) {
-        Text(text("已选 ${Store.apps.size} 项","${Store.apps.size} selected"),color=accent,fontWeight=FontWeight.Medium,fontSize=13.sp,lineHeight=18.sp)
-        Text(text("未选应用直连","Other apps bypass"),color=muted,fontSize=13.sp,lineHeight=18.sp)
+        Text(if (all) assignedCount() else text("已选 ${Store.apps.size} 项","${Store.apps.size} selected"),
+            color=accent,fontWeight=FontWeight.Medium,fontSize=13.sp,lineHeight=18.sp)
+        Text(if (all) text("其余跟随默认","Others follow default") else text("未选应用直连","Other apps bypass"),
+            color=muted,fontSize=13.sp,lineHeight=18.sp)
     }
     if (loading) {
         Spacer(Modifier.height(10.dp))
@@ -527,22 +529,31 @@ internal fun Apps() {
             }
         }
     }
-    val selectedApps=Store.apps
+    // All apps has no checkboxes. Do not write the installed list back
+    // into the selection or its separate WebDAV backup.
+    val selectedApps=if (all) remember(items) { items.mapTo(mutableSetOf()) { it.info.packageName } } else Store.apps
     val byUid=remember(items,selectedApps) {
         items.filter { it.info.packageName in selectedApps }.groupBy({ it.info.uid },{ it.info.packageName })
     }
+    val bySite=remember(items,selectedApps) {
+        items.filter { it.web!=null && it.info.packageName in selectedApps }.groupBy({ it.web },{ it.info.packageName })
+    }
+    fun related(item: AppItem): Set<String> = buildSet {
+        addAll(byUid[item.info.uid].orEmpty())
+        if (item.web!=null) addAll(bySite[item.web].orEmpty())
+    }
     // Group selections on entry and on each new search. Re-sorting while
     // tapping moves the keyed row and can jump an entire screen away.
-    val visible=remember(items,search) {
+    val visible=remember(items,search,all) {
         val term=search.trim()
         items.filter { it.label.contains(term,true) || it.info.packageName.contains(term,true) || it.web?.site?.label?.contains(term,true)==true }
-            .sortedByDescending { it.info.packageName in selectedApps }
+            .sortedByDescending { if (all) it.info.packageName in Store.appNodes else it.info.packageName in selectedApps }
     }
     val scroll=rememberLazyListState()
-    LaunchedEffect(search) { scroll.scrollToItem(0) }
+    LaunchedEffect(search,all) { scroll.scrollToItem(0) }
     if (visible.isEmpty() && items.isNotEmpty())
         Text(text("没有匹配的应用","No matching apps"),color=muted,fontSize=14.sp)
-    if (editable) link?.let { item ->
+    if (editable && !all) link?.let { item ->
         val web=checkNotNull(item.web)
         AlertDialog(containerColor=MaterialTheme.colorScheme.surface,onDismissRequest={ link=null },
             title={ Text(text("同时选中 ${web.label}？","Also select ${web.label}?")) },
@@ -561,9 +572,7 @@ internal fun Apps() {
     if (picking!=null && profile!=null && editable) {
         items.firstOrNull { it.info.packageName==picking && it.info.packageName in selectedApps }?.let { item ->
             val pkg=item.info.packageName
-            val members=byUid[item.info.uid].orEmpty().toMutableSet()
-            if (item.web!=null) items.filter { it.info.packageName in selectedApps &&
-                it.web==item.web }.mapTo(members) { it.info.packageName }
+            val members=related(item)
             AppNodePicker(item.label,pkg,icons[pkg],members,profile,
                 supported && (!isWebApk(pkg) || item.web!=null),item.web) {
                 picking=null
@@ -578,9 +587,9 @@ internal fun Apps() {
             val pkg=item.info.packageName
             val selected=pkg in selectedApps
             val uid=item.info.uid
-            val assigned=Store.appNodes[pkg]
+            val assigned=Store.appNodes[pkg] ?: related(item).firstNotNullOfOrNull { Store.appNodes[it] }
             val web=item.web
-            val needsBrowser=web!=null && web.browser !in selectedApps
+            val needsBrowser=!all && web!=null && web.browser !in selectedApps
             val canPin=selected && profile!=null && uid>0 && uid!=AID_DNS && uid!=AID_DNS_TETHER &&
                 (assigned!=null || supported && profile.names.size>1 && (!isWebApk(pkg) || web!=null))
             val below=compact && assigned!=null && canPin
@@ -605,19 +614,19 @@ internal fun Apps() {
                     if (loaded!=null) { icons[pkg]=loaded; value=loaded }
                 }
             }
-            Row(Modifier.fillMaxWidth().toggleable(selected,editable,role=Role.Checkbox) {
+            val action=if (all) Modifier.clickable(enabled=editable && canPin,role=Role.Button,onClick=open)
+            else Modifier.toggleable(selected,editable,role=Role.Checkbox) {
                 if (it && needsBrowser) {
                     focus.clearFocus()
                     link=item
                     return@toggleable
                 }
-                val inherited=byUid[uid]?.firstNotNullOfOrNull { name -> Store.appNodes[name] } ?:
-                    web?.let { dest -> items.firstNotNullOfOrNull { other ->
-                        if (other.web==dest) Store.appNodes[other.info.packageName] else null
-                    } }
+                val inherited=related(item).firstNotNullOfOrNull { name -> Store.appNodes[name] }
                 Store.apps=if (it) Store.apps+pkg else Store.apps-pkg
                 if (it && inherited!=null) Store.assignNode(setOf(pkg),inherited) else Store.savePrefs()
-            }.padding(start=12.dp).heightIn(min=68.dp),verticalAlignment=Alignment.CenterVertically) {
+            }
+            Row(Modifier.fillMaxWidth().then(action).padding(start=12.dp,end=if (all) 12.dp else 0.dp)
+                .heightIn(min=68.dp),verticalAlignment=Alignment.CenterVertically) {
                 val size=if (compact) 32.dp else 36.dp
                 if (icon!=null) Image(icon!!,null,Modifier.size(size)) else Spacer(Modifier.size(size))
                 Column(Modifier.weight(1f).padding(start=10.dp,end=6.dp,top=10.dp,bottom=10.dp)) {
@@ -634,7 +643,7 @@ internal fun Apps() {
                         NodeChip(item.label,assigned,assigned!=null && assigned !in profile.names,editable,open)
                     }
                 }
-                Box(Modifier.size(48.dp),contentAlignment=Alignment.Center) {
+                if (!all) Box(Modifier.size(48.dp),contentAlignment=Alignment.Center) {
                     Checkbox(selected,null,enabled=editable,
                         colors=CheckboxDefaults.colors(uncheckedColor=MaterialTheme.colorScheme.outline))
                 }

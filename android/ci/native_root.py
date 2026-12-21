@@ -167,7 +167,8 @@ def check_engine(mode, fixture=None, crash=False, resolver=None):
         cfg["dns"]["use-hosts"] = True
     daemon = json.loads((FILES / (fixture + ".root.json")).read_text())
     if fixture.startswith("NODES-"):
-        assigned = app_nodes.bind_apps(shell, mode, cfg, daemon)
+        global_scope = fixture.startswith("NODES-GLOBAL-")
+        assigned = app_nodes.bind_apps(shell, mode, cfg, daemon, global_scope=global_scope)
     if resolver is not None:
         secure_dns.configure(shell, cfg, daemon)
     (TEMP / "daemon.json").write_text(json.dumps(daemon))
@@ -246,6 +247,7 @@ def check_engine(mode, fixture=None, crash=False, resolver=None):
                 app_nodes.check_app(shell, mode, "org.ruleproxy.netcheck", "B")
                 if mode=="TUN":
                     app_nodes.check_lan_dns(shell, as_uid, 2000, 10321)
+                print("PASS", fixture, "app pins, independent browser origin and unpinned default", flush=True)
             except AssertionError:
                 trace=shell(f"tail -140 {BASE}/active/error.log")
                 print("\n".join(line for line in trace.splitlines() if re.search("DNS|webapp|browser[.]example|error|[.]17:443",line,re.I))[-2500:])
@@ -342,6 +344,7 @@ def main():
                 with app_nodes.peers():
                     for mode in ("TPROXY","TUN"):
                         check_engine(mode, "NODES-" + mode)
+                        check_engine(mode, "NODES-GLOBAL-" + mode)
             finally:
                 adb("uninstall",app_nodes.WEB)
                 adb("uninstall","org.ruleproxy.second")

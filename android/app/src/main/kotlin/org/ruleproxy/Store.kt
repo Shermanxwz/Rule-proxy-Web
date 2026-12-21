@@ -90,14 +90,14 @@ internal object Store {
     }
 
     fun assignNode(members: Set<String>, node: String?) {
-        if (!idle || all || working || active.isEmpty() || members.isEmpty()) return
+        if (!idle || working || active.isEmpty() || members.isEmpty()) return
         if (node!=null && node !in profile?.names.orEmpty()) return
         val next=appNodes.toMutableMap()
         for (pkg in members) {
             if (node==null) next.remove(pkg)
-            else if (pkg in apps) next[pkg]=node
+            else if (all || pkg in apps) next[pkg]=node
         }
-        if (next==appNodes) return
+        // Selecting an app can change the roster even if its old pin is unchanged.
         appNodes=next
         savePrefs()
     }
@@ -159,9 +159,9 @@ internal object Store {
     }
 
     fun savePrefs(syncRoot: Boolean=true) {
-        val retained=appNodes.filterKeys { it in apps }
-        if (retained!=appNodes) appNodes=retained
-        val encoded=if (retained.isEmpty()) "" else JSONObject(retained).toString()
+        // Selection controls capture, not storage. Pins outside the current
+        // scope are dormant and must survive preference writes and restarts.
+        val encoded=if (appNodes.isEmpty()) "" else JSONObject(appNodes).toString()
         val nodesChanged=active.isNotEmpty() && encoded!=pref("nodes.$active")
         val refresh=independent && syncRoot && (nodesChanged || all!=prefs.getBoolean("all",false) ||
             apps!=prefs.getStringSet("apps",emptySet()) || mode.ordinal!=prefs.getInt("mode",0) ||
@@ -185,17 +185,21 @@ internal object Store {
     fun policy(): Policy {
         val pm=app.packageManager
         val self=Process.myUid()
-        val bindings=if (all) emptyMap() else resolveSelection(apps,app.packageName,self,
-            uid={ pkg -> runCatching { pm.getPackageUid(pkg,0) }.getOrNull() },
-            info={ pkg ->
-                try { pm.getApplicationInfo(pkg,0).uid }
-                catch (_: android.content.pm.PackageManager.NameNotFoundException) { null }
-                catch (_: RuntimeException) {
-                    throw UserError("无法确认选中应用，请检查读取应用列表权限后重试",
-                        "Could not verify the selected applications. Check app-list permissions and try again.")
-                }
-            })
-        val selected=if (all) null else bindings.keys
+        val scope=if (all) null else apps
+        val routes=resolveAppBindings(scope,appNodes,pm::webApp) { packages ->
+            resolveSelection(packages,app.packageName,self,
+                uid={ pkg -> runCatching { pm.getPackageUid(pkg,0) }.getOrNull() },
+                info={ pkg ->
+                    try { pm.getApplicationInfo(pkg,0).uid }
+                    catch (_: android.content.pm.PackageManager.NameNotFoundException) { null }
+                    catch (_: RuntimeException) {
+                        throw UserError("无法确认应用身份，请检查读取应用列表权限后重试",
+                            "Could not verify application identities. Check app-list permissions and try again.")
+                    }
+                })
+        }
+        val bindings=routes.packages
+        val selected=if (scope==null) null else bindings.keys
         if (selected!=null && selected.isEmpty())
             throw UserError("没有可接管的应用，请重新选择或切到全部应用","Choose installed apps or switch to All apps.")
         val uids=bindings.values.distinct().sorted()
@@ -214,8 +218,7 @@ internal object Store {
         if (nodes.isNotEmpty() && mode==Mode.VPN && android.os.Build.VERSION.SDK_INT<29)
             throw UserError("VPN 指定节点需要 Android 10 或更高版本，请改为默认",
                 "Per-app nodes in VPN require Android 10 or later. Choose Default.")
-        val browsers=browserRoutes(bindings,appNodes) { pm.webApp(it) }
-        return Policy(mode,"ipv6" in options,"prefer" in options,selected,uids,self,sharing,strictPrivateDns,bindings,nodes,browsers)
+        return Policy(mode,"ipv6" in options,"prefer" in options,selected,uids,self,sharing,strictPrivateDns,bindings,nodes,routes.browsers)
     }
 
     private fun install(data: Profile, id: String, name: String, subscription: String="") {
