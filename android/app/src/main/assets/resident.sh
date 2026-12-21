@@ -8,7 +8,9 @@ PATH=/system/bin:/system/xbin
 export PATH
 # The directory watch only handles atomic replacement of the Android package
 # registry. Do not perform status reads or run utilities for unrelated files.
-if [ "${1:-}" = m ] && { [ "${2:-}" != /data/system ] || [ "${3:-}" != packages.list ]; }; then exit 0; fi
+case "${1:-}" in
+    m|y) [ "${2:-}" = /data/system ] && [ "${3:-}" = packages.list ] || exit 0 ;;
+esac
 pkg=__PACKAGE__
 apk_version=__VERSION_CODE__
 case "$pkg" in org.ruleproxy.android|org.ruleproxy.android.debug) ;; *) exit 1 ;; esac
@@ -146,10 +148,13 @@ watch_session() {
     # removal also deletes this flag. No periodic package or filesystem scan.
     [ -f "$permit" ] || exit 0
     command -v inotifyd >/dev/null || reject RP_FILES
+    # Toybox 0.8.6 skips the first mask character. Repeat it so both
+    # parsers see the same bits. On Android the installed side of a
+    # rename reports 'y', despite inotifyd --help documenting 'm'.
     if read_slot current && [ "$(wc -l <"$base/$id/apps")" -gt 1 ]; then
-        inotifyd "$base/manager.sh" "$permit:DMw" /data/system:m </dev/null 9>&- &
+        inotifyd "$base/manager.sh" "$permit:DDMw" /data/system:yym </dev/null 9>&- &
     else
-        inotifyd "$base/manager.sh" "$permit:DMw" </dev/null 9>&- &
+        inotifyd "$base/manager.sh" "$permit:DDMw" </dev/null 9>&- &
     fi
     observer=$!
     cleanup_watch() {
@@ -181,6 +186,9 @@ watch_session() {
         for n in $(seq 1 125); do
             [ -e "/proc/$child/exe" ] || break
             if running && [ "$pid" = "$child" ]; then
+                # Never declare success if the permit / registry watch
+                # failed to start. The same cleanup handles a revoked grant.
+                kill -0 "$observer" 2>/dev/null || break
                 tun_dns_start "$mode" "$slot" || break
                 disable_opportunistic_dns
                 flush_dns
@@ -316,7 +324,7 @@ if [ ! -d "$base" ]; then
 fi
 [ "$(stat -c %u "$base")" = 0 ] && [ "$(cat "$base/owner")" = "$owner" ] || fail RP_FILES
 case "$action" in
-    m) notify_scope; exit 0 ;;
+    m|y) notify_scope; exit 0 ;;
     w)
         # Closing the existing permit writable is a notification only. No
         # data or arguments from the app are interpreted, and a withdrawn

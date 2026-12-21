@@ -71,6 +71,7 @@ internal fun PackageManager.networkHosts(pkg: String): Set<String> = buildSet {
 class ScopeRefresh : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action!="org.ruleproxy.CHECK_SCOPE") return
+        if (BuildConfig.DEBUG) android.util.Log.i("RuleProxy","Received independent scope signal")
         val user=context.getSystemService(UserManager::class.java)
         if (!user.isUserUnlocked) {
             // A single bit is sufficient. No names, UIDs or credentials are

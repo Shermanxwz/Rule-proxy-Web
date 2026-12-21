@@ -48,7 +48,7 @@ def test_resident(adb,shell,snapshot,traffic,settle_network):
     put("uid",str(uid))
     probe="org.ruleproxy.netcheck"
     second="org.ruleproxy.second"
-    scope=f"{PKG} {uid}\ncom.android.shell 2000\norg.ruleproxy.pending -\n"
+    scope=f"{PKG} {uid}\ncom.android.shell 2000\n{app_nodes.WEB} -\n"
     for package in (probe,second):
         scope+=f"{package} {int(shell('stat -c %u /data/user/0/'+package))}\n"
     put("apps",scope)
@@ -193,6 +193,28 @@ def test_resident(adb,shell,snapshot,traffic,settle_network):
         assert shell(f"stat -c %i {PERMIT}; cat {PERMIT}")==permit_before
         assert up("TPROXY")["supervisorPid"]==state["supervisorPid"]
         print("PASS resident resolver refresh keeps authorization and the running supervisor")
+        # Use a real install. Different Android Toybox releases parse the
+        # mask differently, and an active inotifyd alone proves very little.
+        # Launch once so --exclude-stopped-packages can reach our receiver.
+        # The debug app has no independent-mode opt-in, hence a signal must
+        # neither republish the test slot nor start another root process.
+        shell(f"am start -W -n {PKG}/org.ruleproxy.MainActivity")
+        shell("input keyevent HOME")
+        def last_signal():
+            return shell("logcat -d -s RuleProxy:I | grep 'Received independent scope signal' | tail -1")
+        signal=last_signal()
+        assert "Success" in adb("install","--no-incremental",Path(os.environ["RUNNER_TEMP"])/"netcheck/web.apk")
+        try:
+            until=time.monotonic()+15
+            while last_signal()==signal and time.monotonic()<until:
+                time.sleep(.25)
+            if last_signal()==signal:
+                print("Package observer",shell(f"tail -c 380 {HOME}/watch.log; pidof inotifyd || true"))
+                raise AssertionError("real install did not reach the private scope receiver")
+            assert up("TPROXY")["supervisorPid"]==state["supervisorPid"]
+            print("PASS actual late install reached independent scope receiver behind closed dashboard")
+        finally:
+            adb("uninstall",app_nodes.WEB)
         # A new controller sees the previous live slot even after a new one
         # has been staged. Reading the status must never disrupt the session.
         script=template.replace(b"__VERSION_CODE__",b"102")

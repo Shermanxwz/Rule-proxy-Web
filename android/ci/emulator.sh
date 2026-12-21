@@ -54,6 +54,8 @@ if [[ "$api" == recent ]]; then
   exit 0
 fi
 if [[ "$api" == 33 ]]; then
+  # Exercise Android 13's real package watcher, including older Toybox.
+  python3 -u ci/native_root.py --cold-root
   # Exercise Android 13's owner lookup and VPN consent separately.
   # Preserve the API 35 suite's original screenshot names.
   SSL_CERT_FILE="$RUNNER_TEMP/dav.crt" python3 -u ci/app_nodes_vpn.py

@@ -354,7 +354,8 @@ def main():
             if sys.argv[1:]:
                 # The first connection on this image must use the saved
                 # selected-app policy. No default or global proxy warm-up.
-                assert int(shell("getprop ro.build.version.sdk"))>=36
+                sdk=int(shell("getprop ro.build.version.sdk"))
+                assert sdk==33 or sdk>=36
                 check_resident()
                 return
             adb("install","--no-incremental","-r",TEMP/"netcheck/netcheck.apk")
