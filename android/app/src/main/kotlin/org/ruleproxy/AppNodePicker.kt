@@ -46,7 +46,7 @@ internal fun ScopeSearch(value: String, update: (String)->Unit) {
 }
 
 @Composable
-internal fun NodeChip(label: String, node: String?, missing: Boolean, enabled: Boolean, open: ()->Unit) {
+internal fun NodeChip(label: String, node: String?, missing: Boolean, followBrowser: Boolean, enabled: Boolean, open: ()->Unit) {
     val colors=MaterialTheme.colorScheme
     val ink=when {
         missing -> colors.error
@@ -61,6 +61,7 @@ internal fun NodeChip(label: String, node: String?, missing: Boolean, enabled: B
     val title=when {
         missing -> text("已移除","Missing")
         node!=null -> node
+        followBrowser -> text("浏览器","Browser")
         else -> text("默认","Default")
     }
     val description=text("为 $label 选择节点","Choose node for $label")
@@ -100,10 +101,10 @@ private fun NodeOption(title: String, subtitle: String?, selected: Boolean, pick
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AppNodePicker(
-    label: String, pkg: String, icon: ImageBitmap?, members: Set<String>, profile: Profile, supported: Boolean, web: WebApp?,
+    label: String, pkg: String, icon: ImageBitmap?, members: Set<String>, profile: Profile,
+    current: String?, supported: Boolean, web: WebApp?,
     dismiss: ()->Unit
 ) {
-    val current=Store.appNodes[pkg] ?: members.firstNotNullOfOrNull { Store.appNodes[it] }
     val hostNode=if (Store.all && web!=null) Store.appNodes[web.browser] else null
     val sheet=rememberModalBottomSheetState(skipPartiallyExpanded=true)
     fun select(name: String?) {

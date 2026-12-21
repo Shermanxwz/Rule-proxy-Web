@@ -92,13 +92,8 @@ internal object Store {
     fun assignNode(members: Set<String>, node: String?) {
         if (!idle || working || active.isEmpty() || members.isEmpty()) return
         if (node!=null && node !in profile?.names.orEmpty()) return
-        val next=appNodes.toMutableMap()
-        for (pkg in members) {
-            if (node==null) next.remove(pkg)
-            else if (all || pkg in apps) next[pkg]=node
-        }
         // Selecting an app can change the roster even if its old pin is unchanged.
-        appNodes=next
+        appNodes=editAppNodes(appNodes,if (all) null else apps,members,node)
         savePrefs()
     }
     private fun read(id: String) = Profile.decode(AtomicFile(file(id)).readFully().decodeToString())

@@ -37,6 +37,20 @@ class AppNodesTest {
         assertThrows(UserError::class.java) { nodeAssignments(pins,appIds,listOf("A")) }
     }
 
+    @Test fun editingOneSharedRouteKeepsDormantPinsConsistentAcrossScopes() {
+        val peers=setOf("one","alias","third")
+        val selected=setOf("one")
+        val shared=peers.associateWith { 10324 }
+        val saved=mapOf("one" to "A","alias" to "A","unrelated" to "C")
+        val changed=editAppNodes(saved,selected,peers,"B")
+        assertEquals(mapOf("one" to "B","alias" to "B","unrelated" to "C"),changed)
+        assertEquals(mapOf(10324 to "B"),nodeAssignments(changed,shared,sample.names))
+        assertEquals(setOf("one"),selected)
+        assertEquals(changed,editAppNodes(changed,setOf("unrelated"),peers,"C"))
+        assertEquals(mapOf("unrelated" to "C"),editAppNodes(changed,selected,peers,null))
+        assertEquals("C",editAppNodes(changed,null,peers,"C")["third"])
+    }
+
     @Test fun webApkUsesOnlySelectedBrowserAndExactHost() {
         val host=WebSite("app.example.net",443)
         assertEquals(host,webSite("https://App.Example.net/profile?ref=one"))

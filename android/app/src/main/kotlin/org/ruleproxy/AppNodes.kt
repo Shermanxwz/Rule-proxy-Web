@@ -11,6 +11,21 @@ internal fun readAppNodes(raw: String): Map<String,String> {
     return json.keys().asSequence().associateWith { json.getString(it) }
 }
 
+// A shared UID or identical browser origin has only one usable route. A
+// change in Selected apps must update any existing pin on a dormant peer
+// too, without selecting the peer or giving a new app an unsolicited pin.
+internal fun editAppNodes(
+    saved: Map<String,String>, scope: Set<String>?, peers: Set<String>, node: String?
+): Map<String,String> {
+    if (scope!=null && peers.none { it in scope }) return saved
+    val next=saved.toMutableMap()
+    for (pkg in peers) {
+        if (node==null) next.remove(pkg)
+        else if (scope==null || pkg in scope || pkg in saved) next[pkg]=node
+    }
+    return next
+}
+
 internal fun nodeAssignments(
     saved: Map<String,String>, packages: Map<String,Int>, names: Collection<String>
 ): Map<Int,String> = buildMap {

@@ -532,15 +532,16 @@ internal fun Apps() {
     // All apps has no checkboxes. Do not write the installed list back
     // into the selection or its separate WebDAV backup.
     val selectedApps=if (all) remember(items) { items.mapTo(mutableSetOf()) { it.info.packageName } } else Store.apps
-    val byUid=remember(items,selectedApps) {
-        items.filter { it.info.packageName in selectedApps }.groupBy({ it.info.uid },{ it.info.packageName })
-    }
-    val bySite=remember(items,selectedApps) {
-        items.filter { it.web!=null && it.info.packageName in selectedApps }.groupBy({ it.web },{ it.info.packageName })
+    val byUid=remember(items) { items.groupBy({ it.info.uid },{ it.info.packageName }) }
+    val bySite=remember(items) {
+        items.filter { it.web!=null }.groupBy({ it.web },{ it.info.packageName })
     }
     fun related(item: AppItem): Set<String> = buildSet {
         addAll(byUid[item.info.uid].orEmpty())
         if (item.web!=null) addAll(bySite[item.web].orEmpty())
+    }
+    fun activePin(item: AppItem): String? = related(item).firstNotNullOfOrNull { name ->
+        if (name in selectedApps) Store.appNodes[name] else null
     }
     // Group selections on entry and on each new search. Re-sorting while
     // tapping moves the keyed row and can jump an entire screen away.
@@ -573,7 +574,7 @@ internal fun Apps() {
         items.firstOrNull { it.info.packageName==picking && it.info.packageName in selectedApps }?.let { item ->
             val pkg=item.info.packageName
             val members=related(item)
-            AppNodePicker(item.label,pkg,icons[pkg],members,profile,
+            AppNodePicker(item.label,pkg,icons[pkg],members,profile,Store.appNodes[pkg] ?: activePin(item),
                 supported && (!isWebApk(pkg) || item.web!=null),item.web) {
                 picking=null
             }
@@ -587,8 +588,9 @@ internal fun Apps() {
             val pkg=item.info.packageName
             val selected=pkg in selectedApps
             val uid=item.info.uid
-            val assigned=Store.appNodes[pkg] ?: related(item).firstNotNullOfOrNull { Store.appNodes[it] }
+            val assigned=Store.appNodes[pkg] ?: activePin(item)
             val web=item.web
+            val followBrowser=all && web!=null && web.browser in Store.appNodes
             val needsBrowser=!all && web!=null && web.browser !in selectedApps
             val canPin=selected && profile!=null && uid>0 && uid!=AID_DNS && uid!=AID_DNS_TETHER &&
                 (assigned!=null || supported && profile.names.size>1 && (!isWebApk(pkg) || web!=null))
@@ -621,9 +623,10 @@ internal fun Apps() {
                     link=item
                     return@toggleable
                 }
-                val inherited=related(item).firstNotNullOfOrNull { name -> Store.appNodes[name] }
+                val inherited=if (it) activePin(item) else null
                 Store.apps=if (it) Store.apps+pkg else Store.apps-pkg
-                if (it && inherited!=null) Store.assignNode(setOf(pkg),inherited) else Store.savePrefs()
+                if (inherited!=null && inherited in profile?.names.orEmpty()) Store.assignNode(related(item),inherited)
+                else Store.savePrefs()
             }
             Row(Modifier.fillMaxWidth().then(action).padding(start=12.dp,end=if (all) 12.dp else 0.dp)
                 .heightIn(min=68.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -634,13 +637,13 @@ internal fun Apps() {
                     if (!below || search.isNotBlank() || web!=null)
                         Text(sub,color=muted,fontSize=12.sp,lineHeight=18.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
                     if (below && profile!=null && !needsBrowser)
-                        NodeChip(item.label,assigned,assigned!=null && assigned !in profile.names,editable,open)
+                        NodeChip(item.label,assigned,assigned!=null && assigned !in profile.names,followBrowser,editable,open)
                 }
                 if (selected && needsBrowser) {
                     TextButton(open,enabled=editable) { Text(text("关联浏览器","Link browser"),fontSize=13.sp) }
                 } else if (canPin && !below && profile!=null) {
                     Box(Modifier.widthIn(max=when { compact -> 84.dp; width>=420 -> 152.dp; else -> 116.dp })) {
-                        NodeChip(item.label,assigned,assigned!=null && assigned !in profile.names,editable,open)
+                        NodeChip(item.label,assigned,assigned!=null && assigned !in profile.names,followBrowser,editable,open)
                     }
                 }
                 if (!all) Box(Modifier.size(48.dp),contentAlignment=Alignment.Center) {
