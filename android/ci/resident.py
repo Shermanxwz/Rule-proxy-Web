@@ -7,6 +7,7 @@ import shlex
 import subprocess
 import time
 import uuid
+import urllib.request
 from zipfile import ZipFile
 import app_nodes
 
@@ -183,13 +184,44 @@ def test_resident(adb,shell,snapshot,traffic,settle_network):
         # would also keep the same file and supervisor alive.
         def last_flush():
             return shell("logcat -d -s netd:I | grep 'flushNetworkCache(' | tail -1")
+        # Android 13 can omit the netd log. Prove the result independently
+        # from new app processes (no in-process InetAddress cache). Change
+        # the isolated DNS answer, flush only Mihomo, and observe the old
+        # system response before letting the real permission watch fire.
+        def answer():
+            out=shell(f"am instrument -w -e op cachedns {probe}/.Check")
+            assert "INSTRUMENTATION_CODE: -1" in out, out[:230]
+            return next(line.split("target=")[1] for line in out.splitlines() if "target=" in line)
         initial_flush=last_flush()
-        assert initial_flush, "missing initial netd cache flush"
-        shell(f": >>{PERMIT}")
-        until=time.monotonic()+4
-        while last_flush()==initial_flush and time.monotonic()<until:
-            time.sleep(.1)
-        assert last_flush()!=initial_flush, "resident refresh did not reach netd"
+        log_required=int(shell("getprop ro.build.version.sdk"))>=35
+        if log_required:
+            assert initial_flush, "missing initial netd cache flush"
+        runtime=json.loads((FILES/"NODES-TPROXY.json").read_text())
+        port=runtime["external-controller"].split(":")[-1]
+        forwarded=adb("forward","tcp:0","tcp:"+port)
+        try:
+            app_nodes.Resolver.cache_octet=18
+            assert answer()=="198.18.10.18"
+            app_nodes.Resolver.cache_octet=19
+            req=urllib.request.Request(f"http://127.0.0.1:{forwarded}/cache/dns/flush", data=b"",
+                                       headers={"Authorization":"Bearer "+runtime["secret"]})
+            with urllib.request.urlopen(req,timeout=5) as response:
+                assert response.status in (200,204)
+            assert answer()=="198.18.10.18","expected Android to keep its 300-second answer"
+            shell(f": >>{PERMIT}")
+            until=time.monotonic()+8
+            while time.monotonic()<until:
+                if answer()=="198.18.10.19":
+                    break
+                time.sleep(.25)
+            else:
+                raise AssertionError("resident refresh did not change the system resolver answer")
+            if log_required:
+                assert last_flush()!=initial_flush, "resident refresh did not reach netd"
+            print("PASS independent app observes Android cache 18 -> 18 -> 19 after the live DNS signal")
+        finally:
+            adb("forward","--remove","tcp:"+forwarded)
+            app_nodes.Resolver.cache_octet=18
         assert shell(f"stat -c %i {PERMIT}; cat {PERMIT}")==permit_before
         assert up("TPROXY")["supervisorPid"]==state["supervisorPid"]
         print("PASS resident resolver refresh keeps authorization and the running supervisor")

@@ -220,11 +220,12 @@ public final class Check extends Instrumentation {
                 finish(Activity.RESULT_OK, result);
                 return;
             }
-            if ("webdns".equals(operation)) {
+            if ("webdns".equals(operation) || "cachedns".equals(operation)) {
                 Network network = awaitDefaultNetwork(result);
                 ConnectivityManager manager = getTargetContext().getSystemService(ConnectivityManager.class);
                 result.putString("resolvers", manager.getLinkProperties(network).getDnsServers().toString());
-                result.putString("target", InetAddress.getByName("webapp.example.net").getHostAddress());
+                String host = "cachedns".equals(operation) ? "refresh.example.net" : "webapp.example.net";
+                result.putString("target", InetAddress.getByName(host).getHostAddress());
                 finish(Activity.RESULT_OK, result);
                 return;
             }
