@@ -69,6 +69,8 @@ internal object Store {
     private var generation = 0
     var mode by mutableStateOf(Mode.TPROXY)
     var apps by mutableStateOf(emptySet<String>())
+    var pendingApps by mutableStateOf(emptySet<String>())
+    val routedPackages get()=requestedPackages(if (all) null else apps,appNodes.keys)
     var appNodes by mutableStateOf(emptyMap<String,String>())
         private set
     var all by mutableStateOf(false)
@@ -177,24 +179,37 @@ internal object Store {
         }
     }
 
-    fun policy(): Policy {
+    // A cold PackageManager may be able to enumerate an installed application
+    // before the single-package UID lookup works. Never use a UID from storage
+    // or include uninstalled packages in this fallback.
+    fun bindings(): AppBindings {
         val pm=app.packageManager
         val self=Process.myUid()
         val scope=if (all) null else apps
-        val routes=resolveAppBindings(scope,appNodes,pm::webApp) { packages ->
+        val flags=android.content.pm.PackageManager.MATCH_DIRECT_BOOT_AWARE or
+            android.content.pm.PackageManager.MATCH_DIRECT_BOOT_UNAWARE
+        val installed by lazy {
+            runCatching { pm.getInstalledApplications(flags).associate { it.packageName to it.uid } }
+                .getOrDefault(emptyMap())
+        }
+        return resolveAppBindings(scope,appNodes,pm::webApp) { packages ->
             resolveSelection(packages,app.packageName,self,
-                uid={ pkg -> runCatching { pm.getPackageUid(pkg,0) }.getOrNull() },
+                uid={ pkg -> runCatching { pm.getPackageUid(pkg,flags) }.getOrNull() },
                 info={ pkg ->
-                    try { pm.getApplicationInfo(pkg,0).uid }
-                    catch (_: android.content.pm.PackageManager.NameNotFoundException) { null }
+                    try { pm.getApplicationInfo(pkg,flags).uid }
+                    catch (_: android.content.pm.PackageManager.NameNotFoundException) { installed[pkg] }
                     catch (_: RuntimeException) {
-                        throw UserError("无法确认应用身份，请检查读取应用列表权限后重试",
+                        installed[pkg] ?: throw UserError("无法确认应用身份，请检查读取应用列表权限后重试",
                             "Could not verify application identities. Check app-list permissions and try again.")
                     }
                 })
         }
+    }
+
+    fun policy(routes: AppBindings=bindings()): Policy {
+        val self=Process.myUid()
         val bindings=routes.packages
-        val selected=if (scope==null) null else bindings.keys
+        val selected=if (all) null else bindings.keys
         if (selected!=null && selected.isEmpty())
             throw UserError("没有可接管的应用，请重新选择或切到全部应用","Choose installed apps or switch to All apps.")
         val uids=bindings.values.distinct().sorted()

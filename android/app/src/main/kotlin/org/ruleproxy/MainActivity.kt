@@ -285,6 +285,8 @@ private fun Home(navigate: (Int)->Unit, toggle: ()->Unit) {
                             Text(when {
                                 pick -> text("请选择接管范围  ›","Choose app scope  ›")
                                 profile==null -> text("接管范围  ›","App scope  ›")
+                                Store.core!=null && Store.pendingApps.isNotEmpty() ->
+                                    text("${Store.pendingApps.size} 项待就绪  ›","${Store.pendingApps.size} pending  ›")
                                 else -> text("按配置规则分流  ›","Profile rules  ›")
                             },color=Color(0xFFBBDFD0),fontSize=12.sp,lineHeight=18.sp)
                         }

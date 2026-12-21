@@ -182,7 +182,8 @@ internal fun LinkProperties.resolverPath()=ResolverPath(
     dnsServers.mapNotNull { it.hostAddress }
 )
 
-private class EngineLost : IOException()
+private open class EngineLost : IOException()
+private class RootScopeChanged : EngineLost()
 
 private class Cycle(private val service: Service, private val reporter: EngineReporter) {
     private val vpn=service as? VpnHost
@@ -245,6 +246,9 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
                 Store.waiting=links.current==null
                 if (descriptor!=null) updateUnderlying()
             }
+            // An offline Root boot can publish the core before Android's
+            // first default network. Its resolver may already have failed.
+            if (links.generation==1 && vpn==null) refreshDns()
             if (links.generation>1) {
                 val core=Store.core
                 val root=daemon
@@ -499,6 +503,7 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
     }
 
     private fun resetStats() {
+        Store.pendingApps=emptySet()
         Store.clear()
         Store.core=null
         Store.trend=emptyList()
@@ -559,7 +564,9 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
             try {
                 // An app can be replaced while the supervisor is recovering.
                 // Do not reinstall the previous numeric UID snapshot.
-                runEngine(Store.policy(),recovery)
+                val bindings=initialBindings(vpn==null && !Store.all &&
+                    (start==EngineStart.BOOT || start==EngineStart.RECREATE))
+                runEngine(Store.policy(bindings),recovery)
                 return
             } catch (e: IOException) {
                 currentCoroutineContext().ensureActive()
@@ -572,7 +579,7 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
                     previous.stop()
                     daemon=null
                 } else if (!vpn.prepared()) throw revoked()
-                val wait=recovery.retryAfter(SystemClock.elapsedRealtime())
+                val wait=recovery.retryAfter(SystemClock.elapsedRealtime(),e is RootScopeChanged)
                 withContext(Dispatchers.Main) {
                     Store.recovering=true
                     Store.starting=true
@@ -640,6 +647,7 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
             }
             Store.clear()
             Store.core=core
+            Store.pendingApps=if (vpn==null) policy.appBindings().pending(Store.routedPackages) else emptySet()
             Store.starting=false
             Store.recovering=false
             reporter.publish()
@@ -653,7 +661,14 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
                     pulse.trySend(Unit)
                 }
             }
-            try { monitor(core) } finally { exit?.cancel() }
+            val packages=if (vpn!=null || Store.routedPackages.isEmpty()) null else launch {
+                awaitRootScopeChange(service,Store.routedPackages,policy.appBindings())
+                ensureActive()
+                // Reuse the supervisor's confirmed cleanup path. A Stop
+                // or revoked request always wins over an automatic rebind.
+                if (!Store.stopping && requested.isFile) throw RootScopeChanged()
+            }
+            try { monitor(core) } finally { packages?.cancel(); exit?.cancel() }
         }
     }
 

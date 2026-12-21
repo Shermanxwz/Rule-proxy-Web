@@ -31,9 +31,10 @@ internal class Recovery {
         onlineAt = now
     }
 
-    fun retryAfter(now: Long): Long {
+    fun retryAfter(now: Long, scopeChanged: Boolean=false): Long {
         if (onlineAt?.let { now - it >= 60_000L } == true) failures = 0
         onlineAt = null
+        if (scopeChanged) return 0L
         // Temporary startup failures use the same capped backoff as a
         // running session. A missing network waits for an event instead.
         val delay = minOf(60_000L, 1_000L shl failures)

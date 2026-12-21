@@ -100,6 +100,7 @@ internal class EngineReporter(private val tunnel: VpnHost?=null) {
             putBoolean("stopping",Store.stopping)
             putBoolean("recovering",Store.recovering)
             putBoolean("waiting",Store.waiting)
+            putStringArray("pendingApps",Store.pendingApps.toTypedArray())
             putBoolean("always",tunnel?.managed()==true)
             putBoolean("lockdown",tunnel?.locked()==true)
             putString("error",issue)
@@ -238,6 +239,7 @@ internal object EngineLink {
             Store.stopping=b.getBoolean("stopping")
             Store.recovering=b.getBoolean("recovering")
             Store.waiting=b.getBoolean("waiting")
+            Store.pendingApps=b.getStringArray("pendingApps").orEmpty().toSet()
             Store.alwaysOn=b.getBoolean("always")
             Store.lockdown=b.getBoolean("lockdown")
             reported=true

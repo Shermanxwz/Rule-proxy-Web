@@ -5,6 +5,37 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class EngineRecoveryTest {
+    @Test fun missingAtBootIsNeverGlobalAndReappearingAppsReplaceTheUidSnapshot() {
+        val selected=setOf("early","late")
+        val pins=setOf("late","other")
+        assertEquals(selected,requestedPackages(selected,pins))
+        assertEquals(pins,requestedPackages(null,pins))
+        val first=AppBindings(mapOf("early" to 10120),emptyMap())
+        val complete=AppBindings(first.packages+("late" to 10122),emptyMap())
+        assertEquals(setOf("late"),first.pending(selected))
+        assertTrue(complete.pending(selected).isEmpty())
+        assertNotEquals(first,complete)
+        assertNotEquals(complete,complete.copy(packages=complete.packages+("late" to 10123)))
+        assertEquals(complete,complete.copy(packages=complete.packages.toList().reversed().toMap()))
+        val recovery=Recovery()
+        recovery.connected(10)
+        assertEquals(0L,recovery.retryAfter(15,scopeChanged=true))
+        assertFalse(recovery.wasOnline)
+        assertEquals(1000L,recovery.retryAfter(25))
+    }
+
+    @Test fun emptyAtBootRetriesButAPartialSelectionStartsImmediately()=kotlinx.coroutines.runBlocking {
+        val first=AppBindings(mapOf("early" to 10120),emptyMap())
+        val empty=AppBindings(emptyMap(),emptyMap())
+        var reads=0
+        assertEquals(first,initialBindings(true) { if (reads++==0) empty else first })
+        assertEquals(2,reads)
+        assertEquals(first,initialBindings(true) { reads++; first })
+        assertEquals(3,reads)
+        assertEquals(empty,initialBindings(false) { reads++; empty })
+        assertEquals(4,reads)
+    }
+
     @Test fun tileNeverBypassesConsentOrStopsManagedVpn() {
         for (ready in listOf(true,false)) for (consent in listOf(true,false)) {
             assertEquals(if (ready && consent) TileAction.START else TileAction.OPEN,
