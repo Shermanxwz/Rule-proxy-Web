@@ -360,6 +360,8 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
         val stats=Store.stats
         val message=when {
             Store.waiting -> Store.text("等待网络，联网后自动恢复","Waiting for a network")
+            Store.starting && Store.pendingApps.isNotEmpty() ->
+                Store.text("等待所选应用就绪","Waiting for selected apps")
             Store.recovering -> Store.text("正在恢复连接…","Reconnecting…")
             Store.starting -> Store.text("正在连接…","Connecting…")
             "stats" in Store.options -> "↓ ${size(stats.down)}/s   ↑ ${size(stats.up)}/s   ·   ${size(stats.today)}"
@@ -547,6 +549,7 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
             if (!target.exists()) service.assets.open(name).use { target.persist(it.readBytes()) }
         }
         withContext(Dispatchers.Main) { trackNetwork() }
+        var resume=start!=EngineStart.MANUAL
         while (true) {
             currentCoroutineContext().ensureActive()
             if (vpn!=null && !vpn.prepared()) throw revoked()
@@ -566,7 +569,22 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
             try {
                 // An app can be replaced while the supervisor is recovering.
                 // Do not reinstall the previous numeric UID snapshot.
-                val bindings=initialBindings(!Store.all && start!=EngineStart.MANUAL)
+                val bindings=initialBindings(!Store.all && resume)
+                if (resume && !Store.all && Store.apps.isNotEmpty() && bindings.packages.isEmpty()) {
+                    // There is no longer any verified owner for the old
+                    // descriptor. Don't keep routing a possibly reused UID,
+                    // or give Builder an empty (all-apps) allow-list.
+                    descriptor?.close()
+                    descriptor=null
+                    vpnPackages=null
+                    withContext(Dispatchers.Main) {
+                        Store.pendingApps=Store.apps
+                        notification()
+                        reporter.publish()
+                    }
+                    awaitScopeChange(service,Store.apps,bindings,uplink)
+                    continue
+                }
                 runEngine(Store.policy(bindings),recovery)
                 return
             } catch (e: IOException) {
@@ -581,6 +599,7 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
                     daemon=null
                 } else if (!vpn.prepared()) throw revoked()
                 val wait=recovery.retryAfter(SystemClock.elapsedRealtime(),e is ScopeChanged)
+                resume=true
                 withContext(Dispatchers.Main) {
                     Store.recovering=true
                     Store.starting=true

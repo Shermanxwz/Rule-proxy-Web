@@ -163,6 +163,10 @@ def late_install():
     enter(0, SECOND)
     tap("RuleProxy Route Check")
     find("已选 4 项")
+    tap("检查接管范围  ›")
+    find("已选 4 项 · 0 项待就绪")
+    tap("关闭")
+    find("已选 4 项")
     tap("‹  返回")
     tap("首页")
     assert "Success" in adb("uninstall", SECOND)
@@ -170,7 +174,15 @@ def late_install():
     tap("开机自动连接")
     find("重启解锁后在后台连接 VPN，无需打开应用。")
     adb("shell", "input", "keyevent", "HOME")
+    def check_receiver():
+        state = adb("shell", "dumpsys", "package", PKG)
+        assert "org.ruleproxy.Boot" in state.split("enabledComponents:")[-1].split("disabledComponents:")[0] and \
+            "enabledComponents:" in state, "startup receiver is disabled"
+        assert 'name="enabled" value="true"' in adb("shell", "run-as", PKG, "cat",
+            f"/data/user_de/0/{PKG}/shared_prefs/startup.xml")
+    check_receiver()
     reboot()
+    check_receiver()
     end = time.monotonic() + 70
     while not marker() and time.monotonic() < end:
         time.sleep(1)
@@ -337,7 +349,8 @@ def main():
         subprocess.run(["adb", "shell", "run-as", PKG, "tail", "-n", "12", "files/error.log"], timeout=5)
         raise
     finally:
-        adb("uninstall", SECOND)
+        if adb("shell", "pm", "list", "packages", SECOND) == "package:" + SECOND:
+            adb("uninstall", SECOND)
         adb("uninstall", WEB)
         adb("uninstall", PROBE)
         # The original acceptance suite requires a fresh VPN consent prompt.

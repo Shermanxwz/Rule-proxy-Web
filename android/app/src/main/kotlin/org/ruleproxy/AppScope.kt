@@ -5,8 +5,11 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.UserManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.channels.Channel
@@ -27,6 +30,40 @@ internal fun requestedPackages(selected: Set<String>?, pins: Set<String>)=select
 
 internal fun AppBindings.pending(requested: Set<String>)=requested - packages.keys
 
+// Permission ownership is a hint about delegation (billing, account
+// providers, etc.), never evidence that a particular connection used it.
+// Do not expand the allowed packages, even for privileged system apps.
+internal fun relatedApps(
+    selected: Set<String>, uids: Map<String,Int>, hosts: (String)->Set<String>
+): Map<String,Set<String>> {
+    val covered=selected.mapNotNullTo(mutableSetOf()) { uids[it] }
+    val result=linkedMapOf<String,MutableSet<String>>()
+    for (name in selected) {
+        if (name !in uids) continue
+        for (host in hosts(name)) {
+            val uid=uids[host] ?: continue
+            if (uid in covered || uid%100000 !in 10000..19999) continue
+            result.getOrPut(host) { linkedSetOf() }.add(name)
+        }
+    }
+    return result
+}
+
+internal fun PackageManager.networkHosts(pkg: String): Set<String> = buildSet {
+    webApp(pkg)?.let { add(it.browser) }
+    val info=runCatching { getPackageInfo(pkg,PackageManager.GET_PERMISSIONS) }.getOrNull() ?: return@buildSet
+    val flags=info.requestedPermissionsFlags ?: return@buildSet
+    info.requestedPermissions?.forEachIndexed { index, permission ->
+        if (!permission.startsWith("android.") && index<flags.size &&
+            (flags[index] and PackageInfo.REQUESTED_PERMISSION_GRANTED)!=0) {
+            val owner=runCatching { getPermissionInfo(permission,0).packageName }.getOrNull()
+            if (owner!=null && owner!=pkg && runCatching {
+                checkPermission(android.Manifest.permission.INTERNET,owner)==PackageManager.PERMISSION_GRANTED
+            }.getOrDefault(false)) add(owner)
+        }
+    }
+}
+
 // The signed independent supervisor can notify its own app about a changed
 // registry while the UI is detached. No service start, boot permission,
 // package identity or routing instruction is accepted from an Intent.
@@ -40,6 +77,12 @@ class ScopeRefresh : BroadcastReceiver() {
             try {
                 withContext(Dispatchers.IO) { Store.init(app) }
                 Resident.packagesChanged()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // An inaccessible credential store is not permission to
+                // publish. The next attachment will repeat the comparison.
+                android.util.Log.w("RuleProxy","App scope refresh could not read startup state")
             } finally { result.finish() }
         }
     }
@@ -106,7 +149,9 @@ internal suspend fun awaitScopeChange(
                 // Ignore a transient missing row while the package installer
                 // is replacing an APK under the same UID.
                 delay(300)
-                if (read()!=applied) return@coroutineScope
+                val confirmed=read()
+                if (confirmed==fresh) return@coroutineScope
+                if (confirmed!=applied) continue
             }
             // Restored selections can include other devices' apps. Leave
             // those pending without waking the radio or polling forever.

@@ -8,6 +8,7 @@ import subprocess
 import time
 import uuid
 from zipfile import ZipFile
+import app_nodes
 
 PKG="org.ruleproxy.android.debug"
 HOME=f"/data/adb/{PKG}.resident"
@@ -26,7 +27,7 @@ def root_program(apk, script):
     return source.replace(b"# ROOT_DNS_HELPERS", apk.read("assets/root-dns.sh"))
 
 
-def test_resident(adb,shell,snapshot,traffic):
+def test_resident(adb,shell,snapshot,traffic,settle_network):
     assert os.environ.get("GITHUB_ACTIONS")=="true" and shell("getprop ro.kernel.qemu")=="1"
     assert shell("id -u")=="0" and shell("getprop sys.boot_completed")=="1"
     assert shell(f"test ! -e {ENTRY} && test ! -e {HOME} && test ! -e {FLAG} && test ! -e {PERMIT} && echo empty")=="empty"
@@ -45,7 +46,11 @@ def test_resident(adb,shell,snapshot,traffic):
     put("manager.sh",script)
     shell(f"sh -n {SCRIPT}")
     put("uid",str(uid))
-    scope=f"{PKG} {uid}\ncom.android.shell 2000\norg.ruleproxy.second -\n"
+    probe="org.ruleproxy.netcheck"
+    second="org.ruleproxy.second"
+    scope=f"{PKG} {uid}\ncom.android.shell 2000\norg.ruleproxy.pending -\n"
+    for package in (probe,second):
+        scope+=f"{package} {int(shell('stat -c %u /data/user/0/'+package))}\n"
     put("apps",scope)
     put("control",f"20000 {uuid.uuid4()} 20001 {uuid.uuid4()}\n")
     def call(*args,expected):
@@ -62,14 +67,21 @@ def test_resident(adb,shell,snapshot,traffic):
         shell(f"echo {generation} >{FLAG}.tmp && chown {uid}:{uid} {FLAG}.tmp && mv -f {FLAG}.tmp {FLAG}")
     def publish(mode,boot="yes",valid=True):
         gen=uuid.uuid4().hex
-        config=json.loads((FILES/f"{mode}.json").read_text())
-        for node in config["proxies"]:
-            if node.get("name") in {"A","B"}:
-                node.update(type="http",server="10.0.2.2",port=18880)
-        daemon=json.dumps(json.loads((FILES/f"{mode}.root.json").read_text()))
+        fixture="NODES-TPROXY" if mode=="TPROXY" else mode
+        config=json.loads((FILES/f"{fixture}.json").read_text())
+        root=json.loads((FILES/f"{fixture}.root.json").read_text())
+        if mode=="TPROXY":
+            app_nodes.bind_apps(shell,mode,config,root)
+            assert root["network"]["appPolicy"]["mode"]=="whitelist"
+            root["network"]["appPolicy"]["bypassUids"]=[uid]
+        else:
+            for node in config["proxies"]:
+                if node.get("name") in {"A","B"}:
+                    node.update(type="http",server="10.0.2.2",port=18880)
+        daemon=json.dumps(root)
         put("config.yaml",json.dumps(config))
         put("mode",mode)
-        put("tun-dns",(FILES/f"{mode}.dns").read_text())
+        put("tun-dns",(FILES/f"{fixture}.dns").read_text())
         put("daemon.json",daemon.replace(BASE+"/active",HOME+"/"+gen))
         call("publish",gen,BASE+"/source",BASE+"/libs",boot,digest if valid else "0"*64,BASE+"/source",
              expected="RP_PUBLISHED" if valid else "RP_FILES")
@@ -80,6 +92,10 @@ def test_resident(adb,shell,snapshot,traffic):
             mark(gen)
         return gen
     def check_traffic(mode):
+        if mode=="TPROXY":
+            app_nodes.check_exit(lambda cmd: shell(shlex.join(["su","2000,3003","sh","-c",cmd])),
+                                 "independent "+mode,"A")
+            return
         request=r"printf 'GET /live HTTP/1.1\r\nHost: check.example.net\r\nConnection: close\r\n\r\n' | toybox nc -w 5 -W 5 198.18.10.17 8080"
         got=shell(shlex.join(["su","2000,3003","sh","-c",request]))
         assert "online-A" in got and traffic[-1][0]==18880,mode
@@ -130,8 +146,28 @@ def test_resident(adb,shell,snapshot,traffic):
         stopped()
         mark(first)
         print("PASS APK service.d syntax, private files, digest failure rollback, stale generation veto")
+        # The AOSP VM has no Magisk. Reboot the OS, then invoke precisely
+        # the service.d entry installed by the APK, with its persisted slot.
+        assert os.environ["GITHUB_ACTIONS"]=="true" and shell("getprop ro.kernel.qemu")=="1"
+        boot=shell("cat /proc/sys/kernel/random/boot_id")
+        adb("reboot")
+        adb("wait-for-device",timeout=180)
+        adb("root")
+        adb("wait-for-device",timeout=180)
+        deadline=time.monotonic()+170
+        while shell("getprop sys.boot_completed")!="1":
+            assert time.monotonic()<deadline,"AVD boot failed"
+            time.sleep(1)
+        assert shell("id -u")=="0" and shell("cat /proc/sys/kernel/random/boot_id")!=boot
+        shell("input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard")
+        settle_network()
+        before=snapshot()
+        assert private_dns==shell("settings get global private_dns_mode")
         shell(f"sh {ENTRY}")
         state=up("TPROXY")
+        app_nodes.check_app(shell,"first TPROXY connection after reboot",probe,"B")
+        app_nodes.check_app(shell,"second TPROXY connection after reboot",second,"C")
+        print("PASS real AVD reboot -> saved independent allow-list -> two pinned app UIDs over TCP and UDP")
         states=call("status",expected="RP_RUNNING")
         assert "RP_OLD_RUNTIME" not in states
         assert "RP_SCOPE "+hashlib.sha256(scope.encode()).hexdigest() in states

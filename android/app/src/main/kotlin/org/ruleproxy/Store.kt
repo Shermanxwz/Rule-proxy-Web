@@ -206,11 +206,15 @@ internal object Store {
         }
     }
 
-    fun policy(routes: AppBindings=bindings()): Policy {
+    fun policy(routes: AppBindings=bindings(),refreshResident: Boolean=false): Policy {
         val self=Process.myUid()
         val bindings=routes.packages
         val selected=if (all) null else bindings.keys
-        if (selected!=null && selected.isEmpty())
+        // A previously running independent Root session may lose its
+        // last app. Retire stale UIDs while keeping a non-null allow-list
+        // with just the platform resolver UIDs until an app returns.
+        val keepScope=refreshResident && independent && mode!=Mode.VPN && apps.isNotEmpty()
+        if (selected!=null && selected.isEmpty() && !keepScope)
             throw UserError("没有可接管的应用，请重新选择或切到全部应用","Choose installed apps or switch to All apps.")
         val uids=bindings.values.distinct().sorted()
         val prefixes = buildList {

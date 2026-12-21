@@ -113,7 +113,7 @@ internal object ResidentFiles {
         Store.routedPackages,bindings.packages).digest()
 
     fun publish(boot: Boolean, rearm: Boolean=false, refresh: AppBindings?=null, current: ()->Boolean={ true }) {
-        val policy=Store.policy(refresh ?: Store.bindings())
+        val policy=Store.policy(refresh ?: Store.bindings(),refreshResident=refresh!=null)
         if (policy.mode==Mode.VPN || policy.self !in 10000..99999)
             throw UserError("独立守护仅支持机主用户的 Root 模式","Independent mode requires the device owner's root profile.")
         val profile=Store.profile ?: throw UserError("请先导入配置","Import a profile first.")

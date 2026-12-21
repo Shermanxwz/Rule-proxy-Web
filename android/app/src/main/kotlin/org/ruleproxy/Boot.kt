@@ -13,12 +13,14 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.VpnService
+import android.os.Build
 import android.os.Bundle
 import android.os.UserManager
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import java.io.File
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -43,21 +45,40 @@ internal fun Context.endSession() {
     sessionMarker().delete()
 }
 
+private val bootRevision=AtomicLong()
+private val bootLock=Any()
+
 internal fun Context.updateBootReceiver() {
-    val component = ComponentName(this,Boot::class.java)
+    val app=applicationContext
+    val component = ComponentName(app,Boot::class.java)
     val enabled = bootEnabled(Store.mode,Store.options)
     val desired = if (enabled) PackageManager.COMPONENT_ENABLED_STATE_ENABLED
         else PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-    // The manifest default preserves existing Root users across the first upgrade.
-    runCatching {
-        val flag=createDeviceProtectedStorageContext().getSharedPreferences("startup",Context.MODE_PRIVATE)
-        if (flag.getBoolean("enabled",false)!=enabled)
-            flag.edit().putBoolean("enabled",enabled).apply()
-        if (!enabled && flag.contains("pending")) flag.edit().remove("pending").apply()
-        if (packageManager.getComponentEnabledSetting(component) != desired)
-            packageManager.setComponentEnabledSetting(component,desired,PackageManager.DONT_KILL_APP)
-    }.onFailure {
-        Store.message=Store.text("无法更改开机自启，请检查系统设置","Cannot change startup. Check system settings.")
+    val revision=bootRevision.incrementAndGet()
+    // A quick reboot can lose PackageManager's deferred component write
+    // even when the app preference already says enabled. Commit changes
+    // on a worker, serializing rapid toggles. Never wake a stopped service.
+    Store.scope.launch(Dispatchers.IO) {
+        val failure=synchronized(bootLock) {
+            if (bootRevision.get()!=revision) return@launch
+            runCatching {
+                val flag=app.createDeviceProtectedStorageContext().getSharedPreferences("startup",Context.MODE_PRIVATE)
+                if (flag.getBoolean("enabled",false)!=enabled || !enabled && flag.contains("pending")) {
+                    val edit=flag.edit().putBoolean("enabled",enabled)
+                    if (!enabled) edit.remove("pending")
+                    check(edit.commit())
+                }
+                val pm=app.packageManager
+                if (pm.getComponentEnabledSetting(component)!=desired) {
+                    val persist=if (Build.VERSION.SDK_INT>=30) PackageManager.SYNCHRONOUS else 0
+                    pm.setComponentEnabledSetting(component,desired,PackageManager.DONT_KILL_APP or persist)
+                }
+            }.exceptionOrNull()
+        }
+        if (failure!=null) withContext(Dispatchers.Main) {
+            if (bootRevision.get()==revision)
+                Store.message=Store.text("无法更改开机自启，请检查系统设置","Cannot change startup. Check system settings.")
+        }
     }
 }
 
@@ -115,9 +136,12 @@ class Boot : BroadcastReceiver() {
                         if (BuildConfig.DEBUG) android.util.Log.i("RuleProxy","Ignored same-boot replay")
                         return@withContext
                     }
-                    if (!mayResume(Store.mode,Store.options,ready(),update,interrupted)) return@withContext
+                    val resume=mayResume(Store.mode,Store.options,ready(),update,interrupted)
+                    if (BuildConfig.DEBUG) android.util.Log.i("RuleProxy","Startup update=$update resume=$resume")
+                    if (!resume) return@withContext
                     if (Store.mode == Mode.VPN) {
                         if (!app.prepared()) {
+                            if (BuildConfig.DEBUG) android.util.Log.i("RuleProxy","Startup needs VPN consent")
                             app.endSession()
                             app.requestRenewal()
                             return@withContext

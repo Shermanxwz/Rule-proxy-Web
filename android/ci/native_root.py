@@ -357,7 +357,14 @@ def main():
             secure_dns.run(adb, check_engine)
             check_engine("TPROXY",crash=True)
             from resident import test_resident
-            test_resident(adb,shell,snapshot,traffic)
+            adb("install","--no-incremental","-r",TEMP/"netcheck/netcheck.apk")
+            adb("install","--no-incremental","-r",TEMP/"netcheck/second.apk")
+            try:
+                with app_nodes.peers():
+                    test_resident(adb,shell,snapshot,traffic,settle_network)
+            finally:
+                adb("uninstall","org.ruleproxy.second")
+                adb("uninstall","org.ruleproxy.netcheck")
         finally:
             server.shutdown()
             if data!="0":

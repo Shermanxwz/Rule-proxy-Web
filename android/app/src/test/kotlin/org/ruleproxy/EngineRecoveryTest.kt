@@ -5,6 +5,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class EngineRecoveryTest {
+    @Test fun delegationHintsIgnoreSharedOwnersAndNeverChangeTheAllowList() {
+        val selected=setOf("storefront","reader","unavailable")
+        val packageIds=mapOf("storefront" to 10105,"reader" to 10109,"browser" to 10142,
+            "pay" to 10123,"same" to 10105,"os" to 1000,"other" to 10101)
+        val hints=relatedApps(selected,packageIds) { name ->
+            when (name) {
+                "storefront" -> setOf("pay","os","absent","same","reader")
+                "reader" -> setOf("pay","browser")
+                else -> error("queried unrelated or unavailable package")
+            }
+        }
+        assertEquals(mapOf("pay" to setOf("storefront","reader"),"browser" to setOf("reader")),hints)
+        assertEquals(setOf("storefront","reader","unavailable"),selected)
+        assertTrue(relatedApps(selected+"pay"+"browser",packageIds) { setOf("pay","browser") }.isEmpty())
+    }
+
     @Test fun missingAtBootIsNeverGlobalAndReappearingAppsReplaceTheUidSnapshot() {
         val selected=setOf("early","late")
         val pins=setOf("late","other")

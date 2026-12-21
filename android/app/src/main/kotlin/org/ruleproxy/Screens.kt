@@ -465,6 +465,50 @@ private fun assignedCount()=text("已指定 ${Store.appNodes.size} 项","${Store
 private data class AppItem(val info: ApplicationInfo,val label: String,val web: WebApp?)
 
 @Composable
+private fun ScopeDetails(items: List<AppItem>, close: ()->Unit, show: (String)->Unit) {
+    val selected=Store.apps
+    val running=Store.core!=null
+    val names=remember(items) { items.associate { it.info.packageName to it.label } }
+    val pending=if (running) Store.pendingApps else selected-names.keys
+    val related by produceState<Map<String,Set<String>>?>(null,items,selected) {
+        value=withContext(Dispatchers.IO) {
+            relatedApps(selected,items.associate { it.info.packageName to it.info.uid },
+                Store.app.packageManager::networkHosts)
+        }
+    }
+    AlertDialog(onDismissRequest=close,containerColor=MaterialTheme.colorScheme.surface,
+        title={ Text(text("检查接管范围","Check app scope")) },
+        text={ Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(9.dp)) {
+            Text(text("已选 ${selected.size} 项 · ${pending.size} 项待就绪",
+                "${selected.size} selected · ${pending.size} pending"),color=accent)
+            Text(text("未选应用直连。共用同一 UID 的应用共用一条线路。",
+                "Unselected apps bypass the proxy. Apps sharing one UID share a route."),color=muted)
+            if (pending.isNotEmpty()) {
+                Text(text("本机暂未识别以下应用。请检查安装状态和读取应用列表权限。",
+                    "Check installation and app-list access for these unavailable apps."),color=muted)
+                for (pkg in pending.sorted()) Text(names[pkg] ?: pkg,fontSize=13.sp)
+            }
+            HorizontalDivider()
+            Text(text("可能代为联网的应用","Possible network helpers"),fontWeight=FontWeight.Medium)
+            if (related==null) LinearProgressIndicator(Modifier.fillMaxWidth())
+            else if (related.isNullOrEmpty()) Text(text("未发现其他已声明的关联应用。","No other declared helpers found."),color=muted)
+            else {
+                Text(text("依据授权和网页宿主信息推断，不代表实际流量。点按查看，需要时再手动勾选。",
+                    "Based on granted permissions and web hosts. This cannot prove traffic. Tap to review before selecting."),color=muted)
+                for ((host,clients) in related.orEmpty().toSortedMap()) {
+                    Column(Modifier.fillMaxWidth().clickable { show(host) }.padding(vertical=6.dp)) {
+                        Text(names[host] ?: host,color=accent,fontWeight=FontWeight.Medium)
+                        Text(host,fontSize=12.sp,color=muted)
+                        Text(clients.map { names[it] ?: it }.sorted().joinToString(" · "),
+                            fontSize=12.sp,color=muted,maxLines=2,overflow=TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        } },
+        confirmButton={ TextButton(close) { Text(text("关闭","Close")) } })
+}
+
+@Composable
 internal fun Apps() {
     ScopeChoice(standalone=true)
     val all=Store.all
@@ -476,11 +520,12 @@ internal fun Apps() {
     var picking by rememberSaveable(Store.active,all) { mutableStateOf<String?>(null) }
     val app=Store.app
     var search by remember { mutableStateOf("") }
+    var details by remember(all) { mutableStateOf(false) }
     var items by remember { mutableStateOf(listOf<AppItem>()) }
     var loading by remember { mutableStateOf(true) }
     var reload by remember { mutableIntStateOf(0) }
     val icons = remember { mutableMapOf<String, ImageBitmap>() }
-    LaunchedEffect(reload) {
+    LaunchedEffect(reload,Store.pendingApps) {
         loading=true
         items=withContext(Dispatchers.IO) {
             val pm=app.packageManager
@@ -501,11 +546,21 @@ internal fun Apps() {
     }
     Spacer(Modifier.height(10.dp))
     ScopeSearch(search) { search=it }
-    Row(Modifier.fillMaxWidth().padding(vertical=12.dp,horizontal=6.dp),horizontalArrangement=Arrangement.SpaceBetween) {
+    Row(Modifier.fillMaxWidth().padding(horizontal=6.dp).heightIn(min=48.dp),
+        horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
         Text(if (all) assignedCount() else text("已选 ${Store.apps.size} 项","${Store.apps.size} selected"),
             color=accent,fontWeight=FontWeight.Medium,fontSize=13.sp,lineHeight=18.sp)
-        Text(if (all) text("其余跟随默认","Others follow default") else text("未选应用直连","Other apps bypass"),
-            color=muted,fontSize=13.sp,lineHeight=18.sp)
+        if (all) Text(text("其余跟随默认","Others follow default"),color=muted,fontSize=13.sp,lineHeight=18.sp)
+        else if (!loading && Store.apps.isNotEmpty()) {
+            Box(Modifier.clickable { focus.clearFocus(); details=true }.heightIn(min=48.dp),
+                contentAlignment=Alignment.CenterEnd) {
+                Text(text("检查接管范围  ›","Check app scope  ›"),color=accent,fontSize=13.sp,lineHeight=18.sp)
+            }
+        } else Text(text("未选应用直连","Other apps bypass"),color=muted,fontSize=13.sp,lineHeight=18.sp)
+    }
+    if (details && !all) ScopeDetails(items,{ details=false }) { pkg ->
+        details=false
+        search=pkg
     }
     if (loading) {
         Spacer(Modifier.height(10.dp))

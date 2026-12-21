@@ -260,6 +260,8 @@ private fun Home(navigate: (Int)->Unit, toggle: ()->Unit) {
                         Text(when {
                             Store.stopping -> text("正在停止","Stopping")
                             Store.waiting -> text("等待网络","Waiting for network")
+                            Store.starting && Store.pendingApps.isNotEmpty() ->
+                                text("等待所选应用","Waiting for apps")
                             Store.recovering -> text("正在重连","Reconnecting")
                             Store.attaching -> text("读取状态","Checking")
                             Store.checkRoot -> text("状态待确认","Unknown")
@@ -285,7 +287,7 @@ private fun Home(navigate: (Int)->Unit, toggle: ()->Unit) {
                             Text(when {
                                 pick -> text("请选择接管范围  ›","Choose app scope  ›")
                                 profile==null -> text("接管范围  ›","App scope  ›")
-                                Store.core!=null && Store.pendingApps.isNotEmpty() ->
+                                Store.canStop && Store.pendingApps.isNotEmpty() ->
                                     text("${Store.pendingApps.size} 项待就绪  ›","${Store.pendingApps.size} pending  ›")
                                 else -> text("按配置规则分流  ›","Profile rules  ›")
                             },color=Color(0xFFBBDFD0),fontSize=12.sp,lineHeight=18.sp)
