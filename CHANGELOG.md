@@ -1,5 +1,12 @@
 # 更新记录
 
+## 0.5.10
+
+- Android 三种引擎在开机、解锁和安装应用后复核所选应用与系统 UID 的对应关系。无需切换到全局触发重新读取。保留单独指定的节点，身份未变化时避免重启引擎。
+- 「检查接管范围」列出待就绪的应用，以及可能代办请求的应用。关联提示仅供检查，不会自动扩大接管范围。
+- All three Android engines reconcile selected app identities after boot, unlock and package changes. Existing pins are preserved. The app picker shows pending selections and possible delegates without adding apps automatically.
+- Windows and Linux behavior is unchanged.
+
 ## 0.5.9
 
 - Android 在「全部应用 · 全局」中增加「应用节点」。TPROXY ROOT、TUN ROOT 和 Android 10 及以上的 VPN Service 均可指定应用节点。全局模式自动识别已指定网页应用的宿主浏览器，切换范围保留原有名单。

@@ -1,19 +1,15 @@
-## RuleProxy 0.5.9
+## RuleProxy 0.5.10
 
 ### 中文
 
-- **Android**　停止代理，进入「设置 → 接管范围 → 全部应用 · 全局 → 应用节点」，点应用选择节点。TPROXY ROOT、TUN ROOT 和 Android 10 及以上的 VPN Service 均支持。两种接管范围共用指定节点，切回「选中应用」后，名单外的应用仍然直连。
-- **网页应用**　全局模式自动识别 Chromium WebAPK 的宿主浏览器，可以给浏览器和网站分别选节点。同一浏览器内，普通标签页访问相同域名和端口时也会使用该网站的节点。「选中应用」仍需同时勾选宿主浏览器。
-- **Windows 和 Linux**　在启动台的应用卡片上选择节点。按应用和全局系统代理两种模式均可使用。固定节点的 Chromium 卡片使用独立资料，首次打开可能需要登录。请从启动台或 RuleProxy 快捷方式打开。
-- **Windows**　卡片可直接设置主程序、安装目录或子进程范围。移除实验性出站守卫、手动排除、全机 DNS 代理和深度采样。DNS 默认直连，转发停止后程序可能直连。全局系统代理只覆盖遵循系统代理的普通程序。
-- **更新**　Android 可覆盖安装。若独立守护仍在运行旧版，停止再启动一次。Windows 先停止核心并退出，解压后运行 `Setup-Windows.cmd` 更新控制服务。应用节点保存在本机，WebDAV 格式不变。
+- **Android 分应用代理**　在开机、解锁、安装或重装应用后重新核对系统分配的 UID。先接管已就绪的应用，其余应用就绪后自动加入。应用身份和节点映射不变时，正常更新无需重启代理。覆盖 TPROXY ROOT、TUN ROOT 和 VPN Service。
+- **检查接管范围**　在选择应用的页面查看待就绪项，以及可能代为联网的浏览器、商店等应用。提示基于本机授权和网页宿主信息，不会自动勾选其他应用。多个应用共用同一 UID 时共用线路。
+- **升级**　直接覆盖安装，保留名单、节点和配置。使用独立 Root 守护的用户请在更新后停止并启动一次，以替换旧版守护。实际 UID 变化时，重建规则可能短暂中断现有连接。无需切到全局或修改 YAML。Windows 与 Linux 功能未变，无需为此更新。
 
 ### English
 
-- **Android**　Stop the proxy and open Settings → App scope → All apps → App nodes. Tap an app to choose its node. Both Root engines and VPN Service on Android 10 or later support this. Both scopes share pins. Switching back to Selected apps bypasses apps outside the saved list.
-- **Web apps**　All apps detects a Chromium WebAPK’s browser automatically. The website and browser can use different nodes. Regular tabs visiting that hostname and port in the same browser share the site pin. In Selected apps, select the host browser too.
-- **Windows and Linux**　Pick a node on each launcher card in either mode. Pinned Chromium cards use separate profiles and may require signing in again. Open them from the launcher or a RuleProxy shortcut.
-- **Windows**　Choose process, installation directory or child-process scope on the card. The experimental outbound guard, manual exclusions, machine-wide DNS proxy and deep sampling have been removed. DNS is direct. Programs may connect directly when forwarding stops. System proxy settings only affect ordinary apps that respect them.
-- **Update**　Install the APK over the previous release. Stop and restart an older independent Root session once. On Windows stop the core, exit, extract and run `Setup-Windows.cmd` to update the controller. Pins are local. The WebDAV format is unchanged.
+- **Android app routing**　RuleProxy checks Android's current app identities after startup, unlock, installation and reinstallation. Ready apps can connect first. The rest join when available. Updates that keep the same identities and routing do not restart the proxy. Applies to TPROXY ROOT, TUN ROOT and VPN Service.
+- **Check app scope**　Open the app picker to see pending apps and possible helpers such as a browser or store. Hints use local permissions and web app metadata. Only you can add helpers. Apps sharing a UID share a route.
+- **Upgrade**　Install over the existing APK to keep selections, node pins and profiles. For independent Root, stop and start once to replace the old supervisor. Rebuilding routes after a UID change can briefly interrupt connections. No global warm-up or YAML changes are required. Windows and Linux users can skip this release.
 
-[Windows application routing](https://github.com/Shermanxwz/Rule-proxy-Web/blob/v0.5.9/docs/windows-application-routing.md) · [Android app nodes](https://github.com/Shermanxwz/Rule-proxy-Web/blob/v0.5.9/android/README.md#per-app-nodes)
+[Android routing](https://github.com/Shermanxwz/Rule-proxy-Web/blob/v0.5.10/android/README.md#per-app-nodes)

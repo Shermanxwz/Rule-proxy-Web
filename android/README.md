@@ -33,6 +33,10 @@ Android may recreate the foreground owner of an interrupted session. A VPN core 
 
 ### Per-app nodes
 
+The app list stores package names. Each engine resolves their current UIDs within the active Android user. If Android is still restoring apps, available selections start first. The controlled services watch for unlock, package and network changes, recheck after registration and retry missing identities briefly. A running or automatically resumed service that loses every selected owner waits for an app to return. An empty selection never becomes an all-apps VPN. A changed identity or browser route can require reconnecting. Replacing an APK with the same bindings leaves the live connection alone.
+
+In **Choose apps → Check app scope**, review pending packages and possible delegates. The list uses locally granted permissions declared by other installed apps and web app host information. It does not inspect requests and cannot prove which app opened a socket. Tap a suggestion to locate the app and select it manually if needed.
+
 Stop the proxy, choose a profile and open **Settings → App scope**. In **Selected apps**, open **Choose apps** and select an app. In **All apps**, open **App nodes**. Tap **Default** in its row and pick a node, then start the proxy. Choose **Follow default** to undo. If a profile has a single node, the extra control is unnecessary and stays hidden.
 
 * Switching the default changes new connections for apps that follow it. Pins apply only where the profile would normally select the current proxy. Direct, reject, DNS and local-network policies still apply. Both scopes share pins. Setting a pin in All apps leaves the selected list alone. Switching back bypasses all unselected apps and leaves their pins dormant. The speed test uses its own selector.
@@ -77,6 +81,8 @@ This optional mode is off by default. It is available for the device owner in TP
 The dashboard acts as a console. **Force-stopping the application may leave the root-owned session running.** Use Home → Stop or the tile. A manual stop disarms future automatic recovery and boot. Tap Start or explicitly re-enable startup to rearm it. Before uninstalling, stop the session and turn off Independent root to remove the entry and private directory. The engine selector stays locked while this option is on.
 
 Runtime configuration, including node credentials, is copied to a private root-only generation under `/data/adb/org.ruleproxy.android.resident/` and can be read by root before unlock. The WebDAV account is excluded. A generation ID and a revocable enable flag in device-protected app storage authorize the generation. Missing flags, a changed UID mapping, failed file checks and conflicts prevent automatic launch. Withdrawal of the enable flag requests shutdown via a file event. Changing configuration while connected stages the next start without replacing files used by the live process. An interrupted publication may need a manual sync from Settings.
+
+Independent Root verifies the saved owners before boot. It briefly waits for Android’s package registry and refuses to launch a stale numeric UID. Once running it watches registry replacements when supported and asks its own app to recheck the selected names after unlock. Opening the dashboard also reconciles a missed event. A stopped session is never rearmed by a package change. After an upgrade, stop and start once to install the new supervisor.
 
 The supervisor must have reached running before automatic recovery is allowed. Only the matching binary and supervisor PID can receive a shutdown command. A route collision stops retries. Active TCP sessions can be interrupted, and Root recovery may leave a direct-routing interval. Root managers and device kernels vary in command availability, SELinux policy, interface support and boot timing.
 
