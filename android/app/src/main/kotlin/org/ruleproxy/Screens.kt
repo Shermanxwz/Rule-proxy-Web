@@ -484,8 +484,8 @@ private fun ScopeDetails(items: List<AppItem>, close: ()->Unit, show: (String)->
             Text(text("未选应用直连。共用同一 UID 的应用共用一条线路。",
                 "Unselected apps bypass the proxy. Apps sharing one UID share a route."),color=muted)
             if (pending.isNotEmpty()) {
-                Text(text("本机暂未识别以下应用。请检查安装状态和读取应用列表权限。",
-                    "Check installation and app-list access for these unavailable apps."),color=muted)
+                Text(text("请检查应用及其宿主浏览器是否已安装，并确认读取应用列表权限。",
+                    "Check that the apps and their host browsers are installed and app-list access is allowed."),color=muted)
                 for (pkg in pending.sorted()) Text(names[pkg] ?: pkg,fontSize=13.sp)
             }
             HorizontalDivider()

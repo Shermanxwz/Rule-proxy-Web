@@ -120,6 +120,9 @@ jobs:
             android/RuleProxy-*.apk
             android/RuleProxy-*.apk.sha256
           if-no-files-found: error
+      - name: Cold Root app routing on a fresh recent Android image without prior global traffic
+        timeout-minutes: 12
+        run: bash ci/emulator.sh recent
       - name: Android 13 VPN app routing and browser separation
         timeout-minutes: 20
         run: bash ci/emulator.sh 33

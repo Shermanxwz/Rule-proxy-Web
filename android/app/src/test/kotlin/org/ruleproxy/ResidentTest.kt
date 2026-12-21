@@ -28,6 +28,17 @@ class ResidentTest {
         assertFalse(needsRootReview(UserError("配置无效","Invalid configuration")))
     }
 
+    @Test fun independentScopeAfterUnlockCanObserveButNeverStartsAnAndroidService() {
+        for (mode in Mode.entries) {
+            val flags=setOf(INDEPENDENT,"boot")
+            assertEquals(mode!=Mode.VPN,observeBootScope(mode,flags,true))
+            assertFalse(observeBootScope(mode,flags,false))
+            assertFalse(observeBootScope(mode,setOf(INDEPENDENT),true))
+            assertFalse(observeBootScope(mode,setOf("boot"),true))
+            assertFalse(mayResume(mode,flags,true,false,false))
+        }
+    }
+
     @Test fun independentStartupNeverRacesTheAndroidBootReceiver() {
         for (mode in listOf(Mode.TUN,Mode.TPROXY)) {
             assertTrue(bootEnabled(mode,setOf("boot")))

@@ -29,10 +29,20 @@ internal fun webSite(value: String?): WebSite? {
 
 internal data class WebApp(val browser: String, val site: WebSite, val label: String)
 
+private fun PackageManager.webMetadata(pkg: String)=getApplicationInfo(pkg,
+    PackageManager.GET_META_DATA or PackageManager.MATCH_DIRECT_BOOT_AWARE or
+        PackageManager.MATCH_DIRECT_BOOT_UNAWARE).metaData
+
+// This unverified declaration may only defer a site until an explicitly
+// selected browser returns. It must never admit a UID or establish a route.
+internal fun PackageManager.declaredHost(pkg: String)=runCatching {
+    if (isWebApk(pkg)) webMetadata(pkg)?.getString(SHELL+"runtimeHost") else null
+}.getOrNull()
+
 internal fun PackageManager.webApp(pkg: String): WebApp? {
     if (!isWebApk(pkg)) return null
     return runCatching {
-        val meta=getApplicationInfo(pkg,PackageManager.GET_META_DATA).metaData ?: return null
+        val meta=webMetadata(pkg) ?: return null
         val site=webSite(meta.getString(SHELL+"startUrl")) ?: return null
         val scope=meta.getString(SHELL+"scope")
         if (!scope.isNullOrBlank() && webSite(scope)!=site) return null
@@ -56,6 +66,7 @@ internal data class AppBindings(
 // In selected mode a host must have been explicitly allowed by the user.
 internal fun resolveAppBindings(
     scope: Set<String>?, saved: Map<String,String>, web: (String)->WebApp?,
+    declaredHost: (String)->String?={ null },
     installed: (Set<String>)->Map<String,Int>
 ): AppBindings {
     val pins=if (scope==null) saved else saved.filterKeys { it in scope }
@@ -63,7 +74,15 @@ internal fun resolveAppBindings(
     if (pins.isEmpty()) return AppBindings(base,emptyMap())
     val sites=base.keys.filter(::isWebApk).associateWith(web)
     val hosts=sites.values.mapNotNull { it?.browser }.toSet() - base.keys
-    val packages=if (scope==null && hosts.isNotEmpty()) base+installed(hosts) else base
+    val packages=when {
+        scope==null && hosts.isNotEmpty() -> base+installed(hosts)
+        scope!=null && scope.size>base.size -> base - sites.keys.filter { pkg ->
+            if (pkg !in pins) return@filter false
+            val browser=sites[pkg]?.browser ?: declaredHost(pkg)
+            browser!=null && browser in scope && browser !in base
+        }.toSet()
+        else -> base
+    }
     return AppBindings(packages,browserRoutes(packages,pins,global=scope==null,resolve=sites::get))
 }
 

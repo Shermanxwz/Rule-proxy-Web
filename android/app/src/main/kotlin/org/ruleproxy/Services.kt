@@ -202,6 +202,7 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
     private val connectivity get()=service.getSystemService(ConnectivityManager::class.java)
     private val pulse=Channel<Unit>(Channel.CONFLATED)
     private val uplink=MutableStateFlow<Network?>(null)
+    private val scopeChecks=MutableStateFlow(0L)
     private var changes: ConnectivityManager.NetworkCallback?=null
     private var physical: ConnectivityManager.NetworkCallback?=null
     private var flush: Job?=null
@@ -209,7 +210,12 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
     private var dnsRefresh: Job?=null
 
     init {
-        reporter.onDemandChanged={ pulse.trySend(Unit) }
+        reporter.onDemandChanged={
+            pulse.trySend(Unit)
+            // A dashboard reattach should also reconcile a package event
+            // delayed by the ROM, without restarting an unchanged engine.
+            if (reporter.visible) scopeChecks.value++
+        }
         reporter.onNodeChanged={ refreshDns() }
     }
 
@@ -241,6 +247,7 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
         fun changed() {
             if (Store.stopping) return
             uplink.value=links.current
+            scopeChecks.value++
             Store.clear()
             reporter.invalidate()
             if (vpn!=null) {
@@ -569,7 +576,9 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
             try {
                 // An app can be replaced while the supervisor is recovering.
                 // Do not reinstall the previous numeric UID snapshot.
-                val bindings=initialBindings(!Store.all && resume)
+                // A manual start just after unlock can race package restore
+                // too. Only previously requested sessions wait indefinitely.
+                val bindings=initialBindings(!Store.all && Store.apps.isNotEmpty())
                 if (resume && !Store.all && Store.apps.isNotEmpty() && bindings.packages.isEmpty()) {
                     // There is no longer any verified owner for the old
                     // descriptor. Don't keep routing a possibly reused UID,
@@ -582,7 +591,7 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
                         notification()
                         reporter.publish()
                     }
-                    awaitScopeChange(service,Store.apps,bindings,uplink)
+                    awaitScopeChange(service,Store.apps,bindings,scopeChecks)
                     continue
                 }
                 runEngine(Store.policy(bindings),recovery)
@@ -621,6 +630,9 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
     private fun revoked()=UserError("VPN 授权已失效，请重新启动","Tap Start to approve VPN access.")
 
     private suspend fun runEngine(policy: Policy, recovery: Recovery) {
+        // Network callbacks can arrive while su / the native supervisor is
+        // starting and Store.core is not available to refresh yet.
+        val initialLink=uplink.value
         val ports=Ports()
         val core=Core(ports)
         val profile=checkNotNull(Store.profile)
@@ -676,6 +688,7 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
             }
             Store.clear()
             Store.core=core
+            if (vpn==null && uplink.value!=null && initialLink!=uplink.value) refreshDns()
             Store.pendingApps=policy.appBindings().pending(Store.routedPackages)
             Store.starting=false
             Store.recovering=false
@@ -691,7 +704,7 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
                 }
             }
             val packages=if (Store.routedPackages.isEmpty()) null else launch {
-                awaitScopeChange(service,Store.routedPackages,policy.appBindings(),uplink)
+                awaitScopeChange(service,Store.routedPackages,policy.appBindings(),scopeChecks)
                 ensureActive()
                 // Reuse the supervisor's confirmed cleanup path. A Stop
                 // or revoked request always wins over an automatic rebind.

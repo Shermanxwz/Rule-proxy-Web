@@ -206,6 +206,13 @@ watch_session() {
         flush_dns
         [ ! -e "$base/stopped" ] || exit 0
         [ "$ready" = yes ] || reject RP_SPAWN
+        # A new, committed slot supersedes this one. A batch of restored
+        # packages must not accumulate crash backoff (up to a minute).
+        # Recheck Stop, permit and every mapping at the top of the loop.
+        if has_permit && [ "$id" != "$generation" ]; then
+            backoff=1
+            continue
+        fi
         [ $(( $(date +%s) - since )) -lt 60 ] || backoff=1
         # The supervisor has released its resources. No control of foreign
         # processes, and no restart after an explicit stop during backoff.

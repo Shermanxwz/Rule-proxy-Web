@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 import shlex
 import subprocess
+import sys
 import threading
 import time
 from zipfile import ZipFile
@@ -314,7 +315,20 @@ def check_engine(mode, fixture=None, crash=False, resolver=None):
           "selected UID traffic, supervisor shutdown, private files, firewall and policy routes restored")
 
 
+def check_resident():
+    from resident import test_resident
+    adb("install","--no-incremental","-r",TEMP/"netcheck/netcheck.apk")
+    adb("install","--no-incremental","-r",TEMP/"netcheck/second.apk")
+    try:
+        with app_nodes.peers():
+            test_resident(adb,shell,snapshot,traffic,settle_network)
+    finally:
+        adb("uninstall","org.ruleproxy.second")
+        adb("uninstall","org.ruleproxy.netcheck")
+
+
 def main():
+    assert sys.argv[1:] in ([], ["--cold-root"])
     assert os.environ.get("GITHUB_ACTIONS")=="true" and shell("getprop ro.kernel.qemu")=="1"
     assert shell("id -u")=="2000"
     adb("root")
@@ -337,6 +351,12 @@ def main():
         threading.Thread(target=server.serve_forever,daemon=True).start()
         try:
             settle_network()
+            if sys.argv[1:]:
+                # The first connection on this image must use the saved
+                # selected-app policy. No default or global proxy warm-up.
+                assert int(shell("getprop ro.build.version.sdk"))>=36
+                check_resident()
+                return
             adb("install","--no-incremental","-r",TEMP/"netcheck/netcheck.apk")
             adb("install","--no-incremental","-r",TEMP/"netcheck/second.apk")
             adb("install","--no-incremental","-r",TEMP/"netcheck/web.apk")
@@ -356,15 +376,7 @@ def main():
                 check_engine(mode, "SCOPED-" + mode)
             secure_dns.run(adb, check_engine)
             check_engine("TPROXY",crash=True)
-            from resident import test_resident
-            adb("install","--no-incremental","-r",TEMP/"netcheck/netcheck.apk")
-            adb("install","--no-incremental","-r",TEMP/"netcheck/second.apk")
-            try:
-                with app_nodes.peers():
-                    test_resident(adb,shell,snapshot,traffic,settle_network)
-            finally:
-                adb("uninstall","org.ruleproxy.second")
-                adb("uninstall","org.ruleproxy.netcheck")
+            check_resident()
         finally:
             server.shutdown()
             if data!="0":
@@ -378,7 +390,7 @@ def main():
                 adb("wait-for-device")
                 if shell("id -u")=="2000":
                     break
-    assert shell("id -u")=="2000"
+            assert shell("id -u")=="2000"
 
 
 if __name__=="__main__":

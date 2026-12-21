@@ -42,7 +42,7 @@
         <service android:name=".RootService" android:process=":root" android:exported="false" android:foregroundServiceType="specialUse" android:stopWithTask="false">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-controlled root routing supervisor"/>
         </service>
-        <receiver android:name=".ScopeRefresh" android:exported="false"/>
+        <receiver android:name=".ScopeRefresh" android:directBootAware="true" android:exported="false"/>
         <receiver android:name=".Boot" android:directBootAware="true" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED"/>

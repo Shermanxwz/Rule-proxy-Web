@@ -192,7 +192,7 @@ internal object Store {
             runCatching { pm.getInstalledApplications(flags).associate { it.packageName to it.uid } }
                 .getOrDefault(emptyMap())
         }
-        return resolveAppBindings(scope,appNodes,pm::webApp) { packages ->
+        return resolveAppBindings(scope,appNodes,pm::webApp,pm::declaredHost) { packages ->
             resolveSelection(packages,app.packageName,self,
                 uid={ pkg -> runCatching { pm.getPackageUid(pkg,flags) }.getOrNull() },
                 info={ pkg ->
@@ -215,7 +215,8 @@ internal object Store {
         // with just the platform resolver UIDs until an app returns.
         val keepScope=refreshResident && independent && mode!=Mode.VPN && apps.isNotEmpty()
         if (selected!=null && selected.isEmpty() && !keepScope)
-            throw UserError("没有可接管的应用，请重新选择或切到全部应用","Choose installed apps or switch to All apps.")
+            throw UserError("所选应用尚未就绪，请检查安装状态和读取应用列表权限",
+                "Selected apps unavailable. Check installation and app-list access.")
         val uids=bindings.values.distinct().sorted()
         val prefixes = buildList {
             if ("wifi" in options) addAll(listOf("wlan","ap","swlan","softap"))

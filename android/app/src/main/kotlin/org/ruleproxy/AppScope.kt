@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.UserManager
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.channels.Channel
@@ -69,8 +70,16 @@ internal fun PackageManager.networkHosts(pkg: String): Set<String> = buildSet {
 // package identity or routing instruction is accepted from an Intent.
 class ScopeRefresh : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action!="org.ruleproxy.CHECK_SCOPE" ||
-            !context.getSystemService(UserManager::class.java).isUserUnlocked) return
+        if (intent.action!="org.ruleproxy.CHECK_SCOPE") return
+        val user=context.getSystemService(UserManager::class.java)
+        if (!user.isUserUnlocked) {
+            // A single bit is sufficient. No names, UIDs or credentials are
+            // accessed before unlock. Close the race with BOOT_COMPLETED.
+            val flags=context.createDeviceProtectedStorageContext().getSharedPreferences("startup",Context.MODE_PRIVATE)
+            flags.edit().putBoolean(SCOPE_PENDING,true).apply()
+            if (!user.isUserUnlocked) return
+            flags.edit().remove(SCOPE_PENDING).apply()
+        }
         val result=goAsync()
         val app=context.applicationContext
         Store.scope.launch {
@@ -107,13 +116,15 @@ internal suspend fun initialBindings(
 // A signal is never authority for a UID, even when it came from the system.
 internal suspend fun awaitScopeChange(
     context: Context, requested: Set<String>, applied: AppBindings,
-    links: Flow<*>?=null,
+    checks: Flow<*>?=null,
     read: ()->AppBindings=Store::bindings
 ): Unit = coroutineScope {
     if (requested.isEmpty()) kotlinx.coroutines.awaitCancellation()
     val watched=requested+applied.packages.keys
     val signal=Channel<Unit>(Channel.CONFLATED)
-    val network=links?.let { launch { it.drop(1).collect { signal.trySend(Unit) } } }
+    val observer=checks?.let {
+        launch(start=CoroutineStart.UNDISPATCHED) { it.drop(1).collect { signal.trySend(Unit) } }
+    }
     val receiver=object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action==Intent.ACTION_PACKAGE_REMOVED && intent.getBooleanExtra(Intent.EXTRA_REPLACING,false)) return
@@ -160,7 +171,7 @@ internal suspend fun awaitScopeChange(
             delay(200)
         }
     } finally {
-        network?.cancel()
+        observer?.cancel()
         runCatching { context.unregisterReceiver(receiver) }
         signal.close()
     }

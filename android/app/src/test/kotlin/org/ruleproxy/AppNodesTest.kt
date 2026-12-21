@@ -128,6 +128,26 @@ class AppNodesTest {
         assertThrows(UserError::class.java) { nodeAssignments(saved,resolve(null,saved).packages,sample.names) }
     }
 
+    @Test fun lateBrowserDefersOnlyItsSiteAndNeverWidensTheScope() {
+        val web="org.chromium.webapk.reader"
+        val site=WebSite("reader.example.org",443)
+        val scope=setOf("one","two",web)
+        val pins=mapOf(web to "C","two" to "B")
+        val early=mapOf("two" to 10110,web to 10111)
+        fun resolve(names: Set<String>,host: String?,available: Map<String,Int>)=
+            resolveAppBindings(names,pins,{ if ("one" in available) WebApp("one",site,"Browser") else null },
+                { host }) { selected -> available.filterKeys { it in selected } }
+        val waiting=resolve(scope,"one",early)
+        assertEquals(mapOf("two" to 10110),waiting.packages)
+        assertEquals(setOf(web,"one"),waiting.pending(scope))
+        assertEquals(mapOf(10110 to "B"),nodeAssignments(pins,waiting.packages,sample.names))
+        val ready=resolve(scope,"one",early+("one" to 10112))
+        assertTrue(ready.pending(scope).isEmpty())
+        assertEquals(mapOf(10112 to mapOf(site to "C")),ready.browsers)
+        assertThrows(UserError::class.java) { resolve(scope-"one","one",early) }
+        assertThrows(UserError::class.java) { resolve(scope,"unknown",early) }
+    }
+
     @Test fun defaultGlobalAndProbeKeepTheirExistingRoutes() {
         val profile=sample.copy(selected="C")
         for (mode in Mode.entries) {

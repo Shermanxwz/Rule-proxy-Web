@@ -4,10 +4,23 @@ export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
 mkdir -p ci/screens
 sudo chmod 666 /dev/kvm
 api=${1:-35}
-case "$api" in 33|35) ;; *) exit 2;; esac
-image="system-images;android-$api;default;x86_64"
+case "$api" in 33|35|recent) ;; *) exit 2;; esac
 sdkmanager --list > "$RUNNER_TEMP/available.txt"
-if ! grep -Fq "$image " "$RUNNER_TEMP/available.txt"; then image="system-images;android-$api;google_apis;x86_64"; fi
+# Use the newest supported release with an x86_64 userdebug image. Play
+# Store images cannot exercise adb root. Report the actual API in the log.
+levels=("$api")
+if [[ "$api" == recent ]]; then levels=(37 37.0 36 36.0); fi
+image=
+for level in "${levels[@]}"; do
+  for type in default google_apis; do
+    candidate="system-images;android-$level;$type;x86_64"
+    if awk -v wanted="$candidate" '$1 == wanted {found=1} END {exit !found}' "$RUNNER_TEMP/available.txt"; then
+      image=$candidate
+      break 2
+    fi
+  done
+done
+[[ -n "$image" ]] || { echo "::error::No compatible Android $api emulator image"; exit 1; }
 echo "Using $image"
 sdkmanager --install emulator platform-tools "$image" > "$RUNNER_TEMP/sdk.log"
 echo no | avdmanager create avd --force --name acceptance --package "$image" --device pixel_6
@@ -33,6 +46,13 @@ adb shell settings put secure show_ime_with_hard_keyboard 0
 for scale in window_animation_scale transition_animation_scale animator_duration_scale; do adb shell settings put global "$scale" 0; done
 adb shell settings put system screen_off_timeout 1800000
 adb install -r -g app/build/outputs/apk/debug/app-debug.apk
+if [[ "$api" == recent ]]; then
+  sdk="$(adb shell getprop ro.build.version.sdk | tr -d '\r')"
+  [[ "$sdk" == "${level%%.*}" && "$sdk" -ge 36 ]]
+  echo "Fresh Android API $sdk, no previous proxy sessions"
+  python3 -u ci/native_root.py --cold-root
+  exit 0
+fi
 if [[ "$api" == 33 ]]; then
   # Exercise Android 13's owner lookup and VPN consent separately.
   # Preserve the API 35 suite's original screenshot names.

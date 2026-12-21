@@ -203,6 +203,7 @@ def late_install():
         raise AssertionError("late install did not reconcile the live VPN")
     adb("shell", "am", "start", "-W", "-n", PKG + "/org.ruleproxy.MainActivity")
     find("按配置规则分流  ›")
+    find("运行中")
     current = child_core()
     assert current and marker()
     check_app(lambda cmd: adb("shell", cmd), "late VPN pin", SECOND, "A")
@@ -295,6 +296,21 @@ def assign():
     probe("B")
     check_exit(lambda cmd: adb("shell", cmd), "VPN switched default", "C")
     assert core == child_core() and tun == vpn_interface()
+    # A pinned site's shell can be restored before the browser handling
+    # its sockets. The remaining app must still work while both are pending.
+    assert "Success" in adb("uninstall", PROBE)
+    find("2 项待就绪  ›")
+    find("运行中")
+    check_exit(lambda cmd: adb("shell", cmd), "VPN without browser", "C")
+    assert "Success" in adb("install", "--no-incremental", "-r",
+                            Path(os.environ["RUNNER_TEMP"]) / "netcheck/netcheck.apk")
+    find("按配置规则分流  ›")
+    find("运行中")
+    probe("B")
+    check_web(lambda cmd: adb("shell", cmd), "VPN restored browser")
+    adb("shell","am","start","-W","-n",PKG+"/org.ruleproxy.MainActivity")
+    find("停止")
+    print("PASS missing browser leaves other apps online, restores browser B and site C using new UID")
     tap("停止")
     find("启动")
     tap("设置")
@@ -352,7 +368,8 @@ def main():
         if adb("shell", "pm", "list", "packages", SECOND) == "package:" + SECOND:
             adb("uninstall", SECOND)
         adb("uninstall", WEB)
-        adb("uninstall", PROBE)
+        if adb("shell", "pm", "list", "packages", PROBE) == "package:" + PROBE:
+            adb("uninstall", PROBE)
         # The original acceptance suite requires a fresh VPN consent prompt.
         adb("uninstall", PKG)
         adb("shell", "rm", "-f", "/sdcard/Download/RP-nodes.yaml")

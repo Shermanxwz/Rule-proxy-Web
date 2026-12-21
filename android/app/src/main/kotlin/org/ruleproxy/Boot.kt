@@ -32,6 +32,13 @@ private const val CHANNEL = "auto-connect"
 internal fun bootEnabled(mode: Mode, options: Set<String>) =
     !independentEnabled(mode,options) && (if (mode == Mode.VPN) VPN_BOOT else "boot") in options
 
+// service.d remains the only authority to start independent Root. The
+// receiver can replay a package notification deferred until first unlock.
+internal fun observeBootScope(mode: Mode, options: Set<String>, tracked: Boolean) =
+    tracked && independentEnabled(mode,options) && "boot" in options
+
+internal const val SCOPE_PENDING="scope-pending"
+
 internal fun mayResume(mode: Mode, options: Set<String>, ready: Boolean, update: Boolean, interrupted: Boolean) =
     ready && bootEnabled(mode,options) && (!update || mode == Mode.VPN && interrupted)
 
@@ -52,7 +59,8 @@ internal fun Context.updateBootReceiver() {
     val app=applicationContext
     val component = ComponentName(app,Boot::class.java)
     val enabled = bootEnabled(Store.mode,Store.options)
-    val desired = if (enabled) PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+    val observe = observeBootScope(Store.mode,Store.options,Store.routedPackages.isNotEmpty())
+    val desired = if (enabled || observe) PackageManager.COMPONENT_ENABLED_STATE_ENABLED
         else PackageManager.COMPONENT_ENABLED_STATE_DISABLED
     val revision=bootRevision.incrementAndGet()
     // A quick reboot can lose PackageManager's deferred component write
@@ -63,9 +71,11 @@ internal fun Context.updateBootReceiver() {
             if (bootRevision.get()!=revision) return@launch
             runCatching {
                 val flag=app.createDeviceProtectedStorageContext().getSharedPreferences("startup",Context.MODE_PRIVATE)
-                if (flag.getBoolean("enabled",false)!=enabled || !enabled && flag.contains("pending")) {
+                if (flag.getBoolean("enabled",false)!=enabled || !enabled && flag.contains("pending") ||
+                    !observe && flag.contains(SCOPE_PENDING)) {
                     val edit=flag.edit().putBoolean("enabled",enabled)
                     if (!enabled) edit.remove("pending")
+                    if (!observe) edit.remove(SCOPE_PENDING)
                     check(edit.commit())
                 }
                 val pm=app.packageManager
@@ -122,6 +132,8 @@ class Boot : BroadcastReceiver() {
             Intent.ACTION_MY_PACKAGE_REPLACED -> true
             else -> return
         }
+        val recheck=!update && flags.getBoolean(SCOPE_PENDING,false)
+        if (recheck) flags.edit().remove(SCOPE_PENDING).apply()
         val pending = goAsync()
         val app = context.applicationContext
         Store.scope.launch(Dispatchers.IO) {
@@ -129,6 +141,11 @@ class Boot : BroadcastReceiver() {
                 Store.init(app)
                 val interrupted = app.sessionMarker().isFile
                 withContext(Dispatchers.Main.immediate) {
+                    if (Store.independent) {
+                        if (recheck && observeBootScope(Store.mode,Store.options,Store.routedPackages.isNotEmpty()))
+                            Resident.packagesChanged()
+                        return@withContext
+                    }
                     // Seed existing opt-ins on their first upgrade. A package replacement
                     // still uses the independent "previously live VPN" test below.
                     if (update && !Store.prefs.contains(SEEN_BOOT)) app.rememberStartupBoot()
