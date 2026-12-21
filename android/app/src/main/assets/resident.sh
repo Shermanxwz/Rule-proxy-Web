@@ -6,6 +6,9 @@ set -u
 umask 077
 PATH=/system/bin:/system/xbin
 export PATH
+# The directory watch only handles atomic replacement of the Android package
+# registry. Do not perform status reads or run utilities for unrelated files.
+if [ "${1:-}" = m ] && { [ "${2:-}" != /data/system ] || [ "${3:-}" != packages.list ]; }; then exit 0; fi
 pkg=__PACKAGE__
 apk_version=__VERSION_CODE__
 case "$pkg" in org.ruleproxy.android|org.ruleproxy.android.debug) ;; *) exit 1 ;; esac
@@ -42,14 +45,17 @@ entry_owned() {
 allowed() {
     [ ! -e "$base/stopped" ] && authorized
 }
-authorized() {
+has_permit() {
     [ -f "$permit" ] && [ ! -L "$permit" ] || return 1
     read_slot current && [ -f "$flag" ] && [ ! -L "$flag" ] &&
         [ "$(cat "$flag")" = "$id" ] &&
         [ "$(stat -c %u "$flag")" = "$(cat "$base/$id/uid")" ] || return 1
+}
+authorized() {
+    has_permit || return 1
     # Fail closed after uninstall, data reset or UID reuse, even for a single
     # selected package in a longer allow list.
-    awk 'NR==FNR {want[$1]=$2; next}
+    awk 'NR==FNR {if ($2!="-") want[$1]=$2; next}
         $1 in want && $2==want[$1] {delete want[$1]}
         END {for (n in want) exit 1}' "$base/$id/apps" /data/system/packages.list
 }
@@ -90,6 +96,8 @@ ready_for_apps() {
 }
 report() {
     if ready_for_apps; then
+        sum=$(sha256sum "$d/apps") || fail RP_FILES
+        echo "RP_SCOPE ${sum%% *}"
         # A published update can coexist with an older, still-live slot.
         # Only the running slot identifies the actual rules in use.
         if [ ! -f "$d/apk-version" ] || [ -L "$d/apk-version" ] ||
@@ -112,6 +120,22 @@ report() {
 }
 reject() { atomic failure "$1"; exit 1; }
 
+# A package may arrive after service.d starts, even when the dashboard is
+# gone. Notify only our own non-exported receiver, never pass names or UIDs
+# over IPC. The app must resolve identities, pins and browser hosts afresh.
+# A notification cannot arm a generation or start a stopped supervisor.
+notify_scope() {
+    [ ! -e "$base/stopped" ] && has_permit || return 0
+    current=$id
+    ready_for_apps && [ "$id" = "$current" ] || return 0
+    awk 'NR==FNR {want[$1]=$2; next}
+        $1 in want {if (want[$1]!=$2) changed=1; delete want[$1]}
+        END {for (n in want) if (want[n]!="-") changed=1; exit !changed}' \
+        "$d/apps" /data/system/packages.list || return 0
+    am broadcast --user 0 --exclude-stopped-packages -a org.ruleproxy.CHECK_SCOPE \
+        -n "$pkg/org.ruleproxy.ScopeRefresh" >/dev/null 2>&1 || true
+}
+
 # No background polling once asteriskd is ready. wait(1) immediately reports
 # supervisor exit. Never retry denied permissions, failed admission or a
 # conflicting route. Only a previously working generation is recoverable.
@@ -122,7 +146,11 @@ watch_session() {
     # removal also deletes this flag. No periodic package or filesystem scan.
     [ -f "$permit" ] || exit 0
     command -v inotifyd >/dev/null || reject RP_FILES
-    inotifyd "$base/manager.sh" "$permit:DMw" </dev/null 9>&- &
+    if read_slot current && [ "$(wc -l <"$base/$id/apps")" -gt 1 ]; then
+        inotifyd "$base/manager.sh" "$permit:DMw" /data/system:m </dev/null 9>&- &
+    else
+        inotifyd "$base/manager.sh" "$permit:DMw" </dev/null 9>&- &
+    fi
     observer=$!
     cleanup_watch() {
         if [ "$(readlink "/proc/$observer/exe" 2>/dev/null)" = "$(readlink -f /system/bin/inotifyd)" ]; then
@@ -159,6 +187,8 @@ watch_session() {
                 printf '%s\n' "$pid" >"$slot/dns-ready.tmp" &&
                     mv -f "$slot/dns-ready.tmp" "$slot/dns-ready" || break
                 ready=yes
+                # Close the gap between publication and starting the observer.
+                if grep -q ' -$' "$slot/apps"; then notify_scope 9>&-; fi
                 break
             fi
             [ ! -f "$base/stopped" ] || break
@@ -279,6 +309,7 @@ if [ ! -d "$base" ]; then
 fi
 [ "$(stat -c %u "$base")" = 0 ] && [ "$(cat "$base/owner")" = "$owner" ] || fail RP_FILES
 case "$action" in
+    m) notify_scope; exit 0 ;;
     w)
         # Closing the existing permit writable is a notification only. No
         # data or arguments from the app are interpreted, and a withdrawn
@@ -303,12 +334,28 @@ case "$action" in
             [ "$(getprop sys.boot_completed)" != 1 ] || break
             sleep 1
         done
-        [ "$(getprop sys.boot_completed)" = 1 ] || exit 0 ;;
+        [ "$(getprop sys.boot_completed)" = 1 ] || exit 0
+        # packages.list can still be rotating after boot_completed. Only
+        # wait for a missing mapping, never relax an identity or hold Stop.
+        for n in $(seq 1 20); do
+            [ ! -e "$base/stopped" ] && has_permit || exit 0
+            authorized && break
+            sleep 1
+        done ;;
 esac
 exec 8>"$base/control.lock"
 flock -x 1 >&8 || fail RP_FILES
 case "$action" in
     publish) publish "$@" ;;
+    refresh)
+        # Publish has already committed the replacement and the app's
+        # generation marker. Retire only this live child. The existing watch
+        # loop checks both the permit and Stop again before recovering.
+        allowed && [ "$id" = "${2:-}" ] && monitor_active || fail RP_CHANGED
+        if ready_for_apps && [ "$id" != "$2" ]; then
+            "$d/asteriskd" shutdown >/dev/null 2>&1 || fail RP_UNCONFIRMED
+        fi
+        echo RP_STARTING ;;
     stop) shutdown_session ;;
     remove)
         entry_owned && [ ! -L /data/adb/service.d ] || fail RP_FILES

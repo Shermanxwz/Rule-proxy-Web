@@ -14,7 +14,23 @@ internal const val INDEPENDENT="independent-root"
 internal fun independentEnabled(mode: Mode, options: Set<String>)=mode!=Mode.VPN && INDEPENDENT in options
 
 internal enum class RootState { IDLE, STOPPED, STARTING, RUNNING, PUBLISHED, REMOVED }
-internal class RootReport(val state: RootState,val control: Control?=null,val oldRuntime: Boolean=false)
+internal class RootReport(val state: RootState,val control: Control?=null,val oldRuntime: Boolean=false,
+                          val scopeHash: String?=null)
+
+// '-' represents a selected name without a current UID. It cannot match
+// traffic. Never turn a restored string into an extra manifest record.
+internal fun scopeManifest(owner: String, uid: Int, requested: Set<String>, packages: Map<String,Int>)=buildString {
+    appendLine("$owner $uid")
+    for (name in (requested+packages.keys).sorted()) {
+        if (name==owner || !name.matches(Regex("[A-Za-z0-9_.]+"))) continue
+        val current=packages[name]
+        require(current==null || current>=0 && current!=uid && current/100000==uid/100000)
+        appendLine("$name ${current ?: "-"}")
+    }
+}
+
+private fun String.digest()=MessageDigest.getInstance("SHA-256").digest(toByteArray())
+    .joinToString("") { "%02x".format(it) }
 
 internal fun parseRootReport(lines: List<String>): RootReport {
     val tag=lines.lastOrNull { it.startsWith("RP_") } ?: throw rootFailure("denied")
@@ -25,7 +41,9 @@ internal fun parseRootReport(lines: List<String>): RootReport {
             if (values.size!=4 || !listOf(values[1],values[3]).all { it.matches(Regex("[a-f0-9-]{36}")) })
                 throw rootFailure("RP_FILES")
             RootReport(RootState.RUNNING,Control(port(0),values[1],port(2),values[3]),
-                lines.getOrNull(lines.lastIndexOf(tag)-1)=="RP_OLD_RUNTIME")
+                lines.getOrNull(lines.lastIndexOf(tag)-1)=="RP_OLD_RUNTIME",
+                lines.lastOrNull { it.startsWith("RP_SCOPE ") }?.substringAfter(' ')
+                    ?.takeIf { it.matches(Regex("[0-9a-f]{64}")) })
         }
         "RP_STARTING" -> RootReport(RootState.STARTING)
         "RP_IDLE" -> RootReport(RootState.IDLE)
@@ -91,8 +109,11 @@ internal object ResidentFiles {
         return report
     }
 
-    fun publish(boot: Boolean, rearm: Boolean=false, current: ()->Boolean={ true }) {
-        val policy=Store.policy()
+    fun scopeHash(bindings: AppBindings)=scopeManifest(app.packageName,Process.myUid(),
+        Store.routedPackages,bindings.packages).digest()
+
+    fun publish(boot: Boolean, rearm: Boolean=false, refresh: AppBindings?=null, current: ()->Boolean={ true }) {
+        val policy=Store.policy(refresh ?: Store.bindings())
         if (policy.mode==Mode.VPN || policy.self !in 10000..99999)
             throw UserError("独立守护仅支持机主用户的 Root 模式","Independent mode requires the device owner's root profile.")
         val profile=Store.profile ?: throw UserError("请先导入配置","Import a profile first.")
@@ -109,15 +130,7 @@ internal object ResidentFiles {
                 if (!target.isFile) app.assets.open(name).use { target.persist(it.readBytes()) }
             }
             val uid=Process.myUid()
-            val apps=buildString {
-                appendLine("${app.packageName} $uid")
-                // Also guard global pins and the WebAPK host against UID reuse on boot.
-                for (pkg in policy.packageUids.keys.sorted()) {
-                    val selected=policy.packageUids.getValue(pkg)
-                    require(selected in policy.uids && selected!=uid)
-                    appendLine("$pkg $selected")
-                }
-            }
+            val apps=scopeManifest(app.packageName,uid,Store.routedPackages,policy.packageUids)
             fun put(name: String,value: String)=File(source,name).persist(value.toByteArray())
             put("mode",policy.mode.name)
             put("tun-dns",policy.tunDnsSpec(ports,config.getValue("dns") as Map<*,*>))
@@ -127,8 +140,7 @@ internal object ResidentFiles {
             put("daemon.json",daemonConfig(dir,policy,ports,config.getValue("dns") as Map<*,*>).toString())
             put("control","${ports.api} ${ports.token} ${ports.probe} ${ports.password}\n")
             put("manager.sh",script)
-            val digest=MessageDigest.getInstance("SHA-256").digest(script.toByteArray())
-                .joinToString("") { "%02x".format(it) }
+            val digest=script.digest()
             val action=if (!boot) "no" else if (rearm) "enable" else "yes"
             if (!current()) return
             val result=request("publish",generation,source.path,app.applicationInfo.nativeLibraryDir,
@@ -136,7 +148,10 @@ internal object ResidentFiles {
             check(result.state==RootState.PUBLISHED)
             // The commit point is the matching, non-sensitive generation.
             // If either side is missing or stale, a boot must do nothing.
-            if (current()) marker.persist(generation.toByteArray())
+            if (current()) {
+                marker.persist(generation.toByteArray())
+                if (refresh!=null && current()) request("refresh",generation)
+            }
         } finally {
             source.deleteRecursively()
         }

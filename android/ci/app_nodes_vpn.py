@@ -7,7 +7,7 @@ import re
 import subprocess
 import time
 
-from acceptance import (PKG, adb, child_core, enter, find, import_fixture, marker,
+from acceptance import (PKG, adb, child_core, enter, find, import_fixture, marker, reboot,
                         screenshot, snap, tap, vpn_consent, vpn_interface)
 from app_nodes import PORTS, WEB, Resolver, check_app, check_exit, check_web, dns_input, peers
 
@@ -153,6 +153,60 @@ def global_nodes():
     print("PASS VPN global app and WebAPK pins, cold start, default change and selected list preserved")
 
 
+def late_install():
+    # The last global pin (SECOND -> A) is dormant, B is the current default.
+    # Select the package by name, then simulate a delayed package restore.
+    # Only an ordinary UID inside this disposable AVD is ever uninstalled.
+    apk = Path(os.environ["RUNNER_TEMP"]) / "netcheck/second.apk"
+    tap("设置")
+    tap("选择应用")
+    enter(0, SECOND)
+    tap("RuleProxy Route Check")
+    find("已选 4 项")
+    tap("‹  返回")
+    tap("首页")
+    assert "Success" in adb("uninstall", SECOND)
+    tap("设置")
+    tap("开机自动连接")
+    find("重启解锁后在后台连接 VPN，无需打开应用。")
+    adb("shell", "input", "keyevent", "HOME")
+    reboot()
+    end = time.monotonic() + 70
+    while not marker() and time.monotonic() < end:
+        time.sleep(1)
+    assert marker(), "cold boot did not connect a usable subset"
+    adb("shell", "am", "start", "-W", "-n", PKG + "/org.ruleproxy.MainActivity")
+    find("1 项待就绪  ›")
+    probe("B")
+    before = child_core()
+    assert before
+    adb("shell", "input", "keyevent", "HOME")
+    assert "Success" in adb("install", "--no-incremental", "-r", apk)
+    end = time.monotonic() + 35
+    while time.monotonic() < end:
+        if marker() and child_core() not in (None, before):
+            break
+        time.sleep(.5)
+    else:
+        raise AssertionError("late install did not reconcile the live VPN")
+    adb("shell", "am", "start", "-W", "-n", PKG + "/org.ruleproxy.MainActivity")
+    find("按配置规则分流  ›")
+    current = child_core()
+    assert current and marker()
+    check_app(lambda cmd: adb("shell", cmd), "late VPN pin", SECOND, "A")
+    probe("B")
+    assert "Success" in adb("install", "--no-incremental", "-r", apk)
+    time.sleep(2)
+    assert current == child_core(), "same UID package replacement restarted the engine"
+    check_app(lambda cmd: adb("shell", cmd), "replaced VPN pin", SECOND, "A")
+    tap("停止")
+    find("启动")
+    assert "Success" in adb("install", "--no-incremental", "-r", apk)
+    time.sleep(1)
+    assert not marker() and not child_core()
+    print("PASS real reboot, delayed restore behind a closed dashboard, TCP/UDP pins, no global warmup, stable UID and manual Stop")
+
+
 def assign():
     import_fixture("RP-nodes.yaml", {
         "proxies": [dict(name=name, type="socks5", server="10.0.2.2", port=port, udp=True)
@@ -276,6 +330,7 @@ def main():
         with peers():
             assign()
             global_nodes()
+            late_install()
     except BaseException:
         screenshot("14-nodes-failure")
         print("Fixture UI", snap.get("ui"))

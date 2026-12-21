@@ -45,7 +45,8 @@ def test_resident(adb,shell,snapshot,traffic):
     put("manager.sh",script)
     shell(f"sh -n {SCRIPT}")
     put("uid",str(uid))
-    put("apps",f"{PKG} {uid}\ncom.android.shell 2000\n")
+    scope=f"{PKG} {uid}\ncom.android.shell 2000\norg.ruleproxy.second -\n"
+    put("apps",scope)
     put("control",f"20000 {uuid.uuid4()} 20001 {uuid.uuid4()}\n")
     def call(*args,expected):
         cmd=shlex.join(["sh",SCRIPT,*args])
@@ -131,7 +132,9 @@ def test_resident(adb,shell,snapshot,traffic):
         print("PASS APK service.d syntax, private files, digest failure rollback, stale generation veto")
         shell(f"sh {ENTRY}")
         state=up("TPROXY")
-        assert "RP_OLD_RUNTIME" not in call("status",expected="RP_RUNNING")
+        states=call("status",expected="RP_RUNNING")
+        assert "RP_OLD_RUNTIME" not in states
+        assert "RP_SCOPE "+hashlib.sha256(scope.encode()).hexdigest() in states
         # Neither an early phase=running nor an old PID is proof that the
         # current generation has completed Android resolver setup.
         shell(f"echo 0 >{HOME}/{first}/dns-ready")
@@ -174,7 +177,16 @@ def test_resident(adb,shell,snapshot,traffic):
         assert "RP_OLD_RUNTIME" not in call("status",expected="RP_RUNNING")
         print("PASS independent Root upgrade notice follows the active generation without interrupting it")
         print("PASS independent TPROXY, duplicate boot ignored, atomic live refresh, recovered supervisor, selected UID traffic")
+        previous=state["supervisorPid"]
+        third=publish("TPROXY")
+        call("refresh",first,expected="RP_CHANGED")
+        assert up("TPROXY")["supervisorPid"]==previous
+        call("refresh",third,expected="RP_STARTING")
+        up("TPROXY",previous)
+        assert shell(f"cat {HOME}/active")==third
+        print("PASS scoped refresh requires the committed generation and retires only the previous owner")
         call("stop",expected="RP_STOPPED")
+        call("refresh",third,expected="RP_CHANGED")
         shell(f"sh {ENTRY}")
         time.sleep(2)
         call("status",expected="RP_STOPPED")

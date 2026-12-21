@@ -222,6 +222,7 @@ internal object Resident {
 
     private fun clear() {
         oldRuntime=false
+        Store.pendingApps=emptySet()
         links=UplinkState()
         Store.clear()
         Store.core=null
@@ -252,6 +253,49 @@ internal object Resident {
         Store.lockdown=false
     }
 
+    private fun mayRefresh()=Store.independent && !Store.starting && !Store.stopping &&
+        !uncertain && !publishing && ResidentFiles.enabled && ResidentFiles.configured
+
+    // A stale report cannot resurrect a session. Check again while holding
+    // the normal console lock, and once more in the privileged watch loop.
+    suspend fun packagesChanged() {
+        if (!mayRefresh()) return
+        val revision=version.get()
+        fun current()=mayRefresh() && revision==version.get()
+        try {
+            operation {
+                if (!current()) return@operation
+                val report=ResidentFiles.request("status")
+                if (report.state!=RootState.RUNNING || report.scopeHash==null || !current()) return@operation
+                val first=Store.bindings()
+                if (ResidentFiles.scopeHash(first)==report.scopeHash) return@operation
+                if (Store.routedPackages.isEmpty()) return@operation
+                ResidentFiles.publish("boot" in Store.options,refresh=first,current=::current)
+            }
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) {
+            if (!Store.stopping) {
+                Store.message=issue(e)
+                if (needsRootReview(e)) requireCheck(true)
+            }
+        }
+    }
+
+    private suspend fun observeScope(report: RootReport,core: Core)=coroutineScope {
+        val tracked=Store.routedPackages
+        val bindings=withContext(Dispatchers.IO) { Store.bindings() }
+        Store.pendingApps=bindings.pending(tracked)
+        // Also covers a missed registry event during boot or dashboard
+        // detachment. A stable dashboard requires no additional su session.
+        if (tracked.isNotEmpty() && report.scopeHash!=null && report.scopeHash!=ResidentFiles.scopeHash(bindings))
+            packagesChanged()
+        val watch=if (tracked.isEmpty()) null else launch(Dispatchers.IO) {
+            awaitScopeChange(Store.app,tracked,bindings)
+            withContext(Dispatchers.Main) { packagesChanged() }
+        }
+        try { withContext(Dispatchers.IO) { sample(core) } } finally { watch?.cancel() }
+    }
+
     fun attach(initial: RootReport?=null, explicit: Boolean=false) {
         if (uncertain && !explicit) return
         if (observer?.isActive==true || Store.stopping || Store.starting) return
@@ -267,7 +311,7 @@ internal object Resident {
                     if (!ResidentFiles.configured && !manuallyStopped) needsSync=true
                     when (state.state) {
                         RootState.STARTING -> delay(2500)
-                        RootState.RUNNING -> withContext(Dispatchers.IO) { sample(checkNotNull(Store.core)) }
+                        RootState.RUNNING -> observeScope(state,checkNotNull(Store.core))
                         else -> break
                     }
                     report=null
@@ -310,15 +354,16 @@ internal object Resident {
                 val activeNetwork=connectivity.activeNetwork
                 val properties=connectivity.getLinkProperties(activeNetwork)
                 if (activeNetwork!=null) {
-                    val handover=observed.available(activeNetwork) && observed.generation>1
+                    val connected=observed.available(activeNetwork)
+                    val handover=connected && observed.generation>1
                     val changed=properties!=null &&
                         observed.changedPath(activeNetwork,properties.resolverPath())
-                    if (handover || changed) {
+                    if (connected || changed) {
                         if (handover) core.resetUplink() else core.refreshResolver()
                         currentCoroutineContext().ensureActive()
                         if (Store.core===core && !Store.stopping) ResidentFiles.signalDnsRefresh()
                     }
-                }
+                } else observed.current?.let { observed.lost(it) }
                 val data=runCatching { core.info("connections") }.getOrNull()
                 if (data==null) {
                     if (++failed>=2) return
