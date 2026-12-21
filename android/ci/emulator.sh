@@ -3,9 +3,11 @@ set -euo pipefail
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
 mkdir -p ci/screens
 sudo chmod 666 /dev/kvm
-image='system-images;android-35;default;x86_64'
+api=${1:-35}
+case "$api" in 33|35) ;; *) exit 2;; esac
+image="system-images;android-$api;default;x86_64"
 sdkmanager --list > "$RUNNER_TEMP/available.txt"
-if ! grep -Fq "$image " "$RUNNER_TEMP/available.txt"; then image='system-images;android-35;google_apis;x86_64'; fi
+if ! grep -Fq "$image " "$RUNNER_TEMP/available.txt"; then image="system-images;android-$api;google_apis;x86_64"; fi
 echo "Using $image"
 sdkmanager --install emulator platform-tools "$image" > "$RUNNER_TEMP/sdk.log"
 echo no | avdmanager create avd --force --name acceptance --package "$image" --device pixel_6
@@ -17,6 +19,7 @@ cleanup() {
   tail -20 "$RUNNER_TEMP/emulator.log"
   adb logcat -d -s RuleProxy AndroidRuntime:E '*:S' | tail -80
   adb emu kill || true
+  wait "$pid" || true
 }
 trap cleanup EXIT
 timeout 240 bash -c 'adb wait-for-device; until adb shell getprop sys.boot_completed | grep -q 1; do sleep 2; done' || exit 1
@@ -30,6 +33,14 @@ adb shell settings put secure show_ime_with_hard_keyboard 0
 for scale in window_animation_scale transition_animation_scale animator_duration_scale; do adb shell settings put global "$scale" 0; done
 adb shell settings put system screen_off_timeout 1800000
 adb install -r -g app/build/outputs/apk/debug/app-debug.apk
+if [[ "$api" == 33 ]]; then
+  # Exercise Android 13's owner lookup and VPN consent separately.
+  # Preserve the API 35 suite's original screenshot names.
+  SSL_CERT_FILE="$RUNNER_TEMP/dav.crt" python3 -u ci/app_nodes_vpn.py
+  mkdir -p ci/screens/api33
+  mv ci/screens/14-*.png ci/screens/api33/
+  exit 0
+fi
 # Validate all three generated configurations with the actual shipped Android executable.
 work=/data/local/tmp/ruleproxy-ci
 adb shell mkdir -p "$work"
@@ -41,7 +52,11 @@ for mode in TPROXY TUN VPN; do
   adb shell "$work/mihomo" -t -d "$work" -f "$work/config.yaml"
   echo "PASS native configuration $mode"
 done
-python3 -u ci/native_root.py
+# Collect both independent routing verdicts, also when one fixture fails.
+native_status=0
+python3 -u ci/native_root.py || native_status=$?
+SSL_CERT_FILE="$RUNNER_TEMP/dav.crt" python3 -u ci/app_nodes_vpn.py
+if [ "$native_status" != 0 ]; then exit "$native_status"; fi
 SSL_CERT_FILE="$RUNNER_TEMP/dav.crt" python3 -u ci/acceptance.py
 if [[ "$GITHUB_REF" == "refs/heads/main" && "$GITHUB_EVENT_NAME" != pull_request ]]; then
   adb install --no-incremental -r RuleProxy-*.apk

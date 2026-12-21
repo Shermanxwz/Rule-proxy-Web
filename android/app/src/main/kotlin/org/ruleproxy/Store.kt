@@ -69,6 +69,8 @@ internal object Store {
     private var generation = 0
     var mode by mutableStateOf(Mode.TPROXY)
     var apps by mutableStateOf(emptySet<String>())
+    var appNodes by mutableStateOf(emptyMap<String,String>())
+        private set
     var all by mutableStateOf(false)
     var options by mutableStateOf(setOf<String>())
     val independent get() = independentEnabled(mode,options)
@@ -81,6 +83,24 @@ internal object Store {
     fun pref(name: String) = prefs.getString(name,"").orEmpty()
     private fun file(id: String) = File(profiles,"$id.json")
     fun title(id: String) = pref("name.$id")
+    // Bindings are local to this profile. Never put package names in the
+    // shared YAML or override the user's separate WebDAV app backup.
+    private fun loadNodes() {
+        appNodes=if(active.isEmpty()) emptyMap() else readAppNodes(pref("nodes.$active"))
+    }
+
+    fun assignNode(members: Set<String>, node: String?) {
+        if (!idle || all || working || active.isEmpty() || members.isEmpty()) return
+        if (node!=null && node !in profile?.names.orEmpty()) return
+        val next=appNodes.toMutableMap()
+        for (pkg in members) {
+            if (node==null) next.remove(pkg)
+            else if (pkg in apps) next[pkg]=node
+        }
+        if (next==appNodes) return
+        appNodes=next
+        savePrefs()
+    }
     private fun read(id: String) = Profile.decode(AtomicFile(file(id)).readFully().decodeToString())
 
     @Synchronized fun init(ctx: Context) {
@@ -97,6 +117,7 @@ internal object Store {
         active = pref("active")
         files = profiles.listFiles().orEmpty().filter { it.extension=="json" }.map { it.nameWithoutExtension }.sorted()
         if (active in files) profile = runCatching { read(active) }.getOrNull()
+        loadNodes()
         Resident.restore()
         app.updateBootReceiver()
         if (mode==Mode.VPN && VPN_BOOT in options && prefs.getBoolean("needs-vpn-consent",false))
@@ -110,6 +131,7 @@ internal object Store {
         mode=Mode.valueOf(checkNotNull(input.getString("mode")))
         all=input.getBoolean("all")
         apps=input.getStringArray("apps").orEmpty().toSet()
+        appNodes=readAppNodes(input.getString("nodes").orEmpty())
         options=input.getStringArray("options").orEmpty().toSet()
         english=input.getBoolean("english")
         active=checkNotNull(input.getString("id"))
@@ -137,10 +159,18 @@ internal object Store {
     }
 
     fun savePrefs(syncRoot: Boolean=true) {
-        val refresh=independent && syncRoot && (all!=prefs.getBoolean("all",false) ||
+        val retained=appNodes.filterKeys { it in apps }
+        if (retained!=appNodes) appNodes=retained
+        val encoded=if (retained.isEmpty()) "" else JSONObject(retained).toString()
+        val nodesChanged=active.isNotEmpty() && encoded!=pref("nodes.$active")
+        val refresh=independent && syncRoot && (nodesChanged || all!=prefs.getBoolean("all",false) ||
             apps!=prefs.getStringSet("apps",emptySet()) || mode.ordinal!=prefs.getInt("mode",0) ||
             (options.intersect(Resident.routeOptions)!=prefs.getStringSet("options",emptySet())!!.intersect(Resident.routeOptions)))
-        prefs.edit().putInt("mode",mode.ordinal).putBoolean("all",all).putStringSet("apps",apps)
+        val edit=prefs.edit()
+        if (nodesChanged) {
+            if (encoded.isEmpty()) edit.remove("nodes.$active") else edit.putString("nodes.$active",encoded)
+        }
+        edit.putInt("mode",mode.ordinal).putBoolean("all",all).putStringSet("apps",apps)
             .putStringSet("options",options).putInt("theme",theme).putBoolean("english",english).apply()
         if (bootEnabled(mode,options)) app.rememberStartupBoot()
         app.updateBootReceiver()
@@ -153,12 +183,22 @@ internal object Store {
     }
 
     fun policy(): Policy {
-        val selected = if (all) null else apps.filter { pkg ->
-            pkg != app.packageName && runCatching { app.packageManager.getApplicationInfo(pkg,0) }.isSuccess
-        }.toSet()
+        val pm=app.packageManager
+        val self=Process.myUid()
+        val bindings=if (all) emptyMap() else resolveSelection(apps,app.packageName,self,
+            uid={ pkg -> runCatching { pm.getPackageUid(pkg,0) }.getOrNull() },
+            info={ pkg ->
+                try { pm.getApplicationInfo(pkg,0).uid }
+                catch (_: android.content.pm.PackageManager.NameNotFoundException) { null }
+                catch (_: RuntimeException) {
+                    throw UserError("无法确认选中应用，请检查读取应用列表权限后重试",
+                        "Could not verify the selected applications. Check app-list permissions and try again.")
+                }
+            })
+        val selected=if (all) null else bindings.keys
         if (selected!=null && selected.isEmpty())
             throw UserError("没有可接管的应用，请重新选择或切到全部应用","Choose installed apps or switch to All apps.")
-        val uids = selected.orEmpty().map { app.packageManager.getApplicationInfo(it,0).uid }.distinct().sorted()
+        val uids=bindings.values.distinct().sorted()
         val prefixes = buildList {
             if ("wifi" in options) addAll(listOf("wlan","ap","swlan","softap"))
             if ("usb" in options) addAll(listOf("rndis","usb","ncm"))
@@ -170,7 +210,12 @@ internal object Store {
         val strictPrivateDns = runCatching {
             android.provider.Settings.Global.getString(app.contentResolver,"private_dns_mode")
         }.getOrNull().equals("hostname",ignoreCase=true)
-        return Policy(mode,"ipv6" in options,"prefer" in options,selected,uids,Process.myUid(),sharing,strictPrivateDns)
+        val nodes=nodeAssignments(appNodes,bindings,profile?.names.orEmpty())
+        if (nodes.isNotEmpty() && mode==Mode.VPN && android.os.Build.VERSION.SDK_INT<29)
+            throw UserError("VPN 指定节点需要 Android 10 或更高版本，请改为默认",
+                "Per-app nodes in VPN require Android 10 or later. Choose Default.")
+        val browsers=browserRoutes(bindings,appNodes) { pm.webApp(it) }
+        return Policy(mode,"ipv6" in options,"prefer" in options,selected,uids,self,sharing,strictPrivateDns,bindings,nodes,browsers)
     }
 
     private fun install(data: Profile, id: String, name: String, subscription: String="") {
@@ -180,6 +225,7 @@ internal object Store {
         if (id !in files) files = files+id
         active=id
         profile=data
+        loadNodes()
         if (independent) Resident.changed()
     }
 
@@ -206,6 +252,7 @@ internal object Store {
         prefs.edit().putString("active",id).apply()
         active=id
         profile=data
+        loadNodes()
         clear()
         if (independent) Resident.changed()
     }
@@ -220,10 +267,11 @@ internal object Store {
         AtomicFile(local).delete()
         if (local.exists()) throw java.io.IOException("Local profile removal failed")
         withContext(Dispatchers.Main.immediate) {
-            val edit = prefs.edit().remove("name.$id").remove("usage.$id")
+            val edit = prefs.edit().remove("name.$id").remove("usage.$id").remove("nodes.$id")
             if (active==id) {
                 edit.remove("active")
                 active=""
+                appNodes=emptyMap()
                 profile=null
                 clear()
             }
@@ -235,9 +283,14 @@ internal object Store {
     fun choose(node: String) = task {
         val current = checkNotNull(profile)
         require(node in current.names && !starting)
-        core?.switch(node)
+        val live=core
+        live?.switch(node)
         install(current.copy(selected=node),active,title(active),pref("usage.$active"))
         EngineLink.preferences()
+        if (live!=null && independent && current.active!=node) {
+            live.refreshResolver()
+            if (live===core && !stopping) ResidentFiles.signalDnsRefresh()
+        }
     }
     fun order(names: List<String>, saved: () -> Unit) = task {
         val current = checkNotNull(profile)

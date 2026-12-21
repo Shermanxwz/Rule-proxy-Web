@@ -150,6 +150,15 @@ def tree():
     if "<hierarchy" not in xml or "</hierarchy>" not in xml:
         return []
     root=ET.fromstring(xml[xml.index("<hierarchy"):xml.index("</hierarchy>")+12])
+    # Some API 33 accessibility trees expose a label with an
+    # empty rectangle but keep its real touch target on the parent.
+    for parent in root.iter("node"):
+        if parent.get("clickable")!="true" or parent.get("bounds")=="[0,0][0,0]":
+            continue
+        for child in parent:
+            if (child.get("package")==PKG and child.get("text")
+                    and child.get("bounds")=="[0,0][0,0]"):
+                child.set("bounds",parent.get("bounds"))
     nodes=[x.attrib for x in root.iter("node")]
     snap["ui"]=[x["text"] for x in nodes if x["text"] and x.get("password")!="true"]
     return nodes
@@ -377,6 +386,20 @@ def recent_task():
 
 def swipe_away():
     assert recent_task(),"No task to swipe"
+    # Quickstep needs its animator to finish transferring the live task to
+    # the launcher before it can accept a dismiss gesture on some API 35 builds.
+    scale = adb("shell","settings get global animator_duration_scale")
+    try:
+        adb("shell","settings put global animator_duration_scale 1")
+        swipe_card()
+    finally:
+        if scale and scale != "null":
+            adb("shell","settings put global animator_duration_scale",scale)
+        else:
+            adb("shell","settings delete global animator_duration_scale")
+
+
+def swipe_card():
     # AOSP Quickstep can leave a non-interactive snapshot while transitioning
     # from the lockscreen. Re-enter overview if necessary. Only a real swipe
     # is valid here, never kill the app or remove the task via a shell command.
@@ -388,6 +411,11 @@ def swipe_away():
             time.sleep(1)
             adb("shell","am","start","-W","-n",PKG+"/org.ruleproxy.MainActivity")
             find("运行中")
+        # From Home, recents uses a static snapshot instead of the live
+        # app window. Exercise both transitions with real touch input.
+        if attempt!=1:
+            adb("shell","input","keyevent","HOME")
+            time.sleep(1.25)
         adb("shell","input","keyevent","KEYCODE_APP_SWITCH")
         time.sleep(2)
         nodes=tree()
@@ -401,7 +429,7 @@ def swipe_away():
             l,t,r,b=map(int,re.findall(r"\d+",bounds))
             if b-t>height//3:
                 x,start=(l+r)//2,t+(b-t)*2//3
-        for duration in (420,225,560):
+        for duration in (320,180,500):
             adb("shell","input","touchscreen","swipe",x,start,x,height//22,duration)
             time.sleep(2)
             if not recent_task():
@@ -534,8 +562,13 @@ def test_tile():
         start=len(logs())
         adb("shell","cmd statusbar click-tile",component)
         events_since(start,"Tile state=2")
-        assert not foreground() and marker()
+        # ACTIVE also represents "waiting for network". During a fresh
+        # uplink callback this can precede the ready marker by one event.
+        # Require working traffic and the actual foreground VPN service.
+        assert not foreground()
         wait_traffic(18881)
+        assert marker() and child_core() and not foreground()
+        assert "isForeground=true" in adb("shell","dumpsys","activity","services",PKG)
         screenshot("17-active-tile")
         start=len(logs())
         adb("shell","cmd statusbar click-tile",component)
@@ -770,7 +803,7 @@ def rates(nodes):
     return min(count("下载"),count("上传"))
 
 
-def move_first_card():
+def move_first_card(duration=850):
     def point(name):
         node = find("拖动 "+name)
         l,t,r,b = map(int,re.findall(r"\d+",node["bounds"]))
@@ -778,7 +811,7 @@ def move_first_card():
     x,y,h = point("B")
     _,end,_ = point("A")
     assert y < end
-    adb("shell","input","swipe",x,y,x,end+h//3,850)
+    adb("shell","input","swipe",x,y,x,end+h//3,duration)
     def swapped(nodes):
         handles = {n["content-desc"]: int(re.findall(r"\d+",n["bounds"])[1])
                    for n in nodes if n["content-desc"].startswith("拖动 ")}
@@ -801,6 +834,11 @@ def test_reorder():
     tap("调整顺序")
     move_first_card()
     screenshot("06-card-order")
+    tap("取消")
+    card_order("B","A")
+    tap("调整顺序")
+    # A fast release must work even if the last MOVE and UP share a frame.
+    move_first_card(120)
     tap("取消")
     card_order("B","A")
     tap("调整顺序")
@@ -848,17 +886,11 @@ def test_proxy_gestures(first, second):
     print("PASS distant release without MOVE never selects a proxy, normal taps still select")
 
 
-def test_document_picker():
+def import_fixture(filename, data):
     assert os.environ.get("GITHUB_ACTIONS")=="true" and adb("shell","getprop","ro.kernel.qemu")=="1"
-    assert PKG.endswith(".debug")
-    # Return from the real system picker with a sub-KiB file while the engine rebinds.
-    filename = "RP-sample.yaml"
+    assert PKG.endswith(".debug") and filename in ("RP-sample.yaml","RP-nodes.yaml")
     path = "/sdcard/Download/"+filename
     local = Path(os.environ["RUNNER_TEMP"])/filename
-    nodes = ["香港 · 01","新加坡 · 02","东京 · 03","法兰克福 · 04","洛杉矶 · 05",
-             "Pacific Coast · A longer node name for small screens · 06","首尔 · 07","大阪 · 08"]
-    data = {"proxies":[dict(name=n,type="http" if i%2 else "socks5",server="127.0.0.1",port=18000+i)
-                       for i,n in enumerate(nodes)]}
     local.write_text(yaml.safe_dump(data,allow_unicode=True))
     assert local.stat().st_size < 1024
     adb("push",str(local),path)
@@ -869,7 +901,7 @@ def test_document_picker():
     tap("配置")
     tap("导入本地 YAML")
     def item(ns):
-        return next((n for n in ns if n["text"] in (filename,"RP-sample")),None)
+        return next((n for n in ns if n["text"] in (filename,Path(filename).stem)),None)
     def roots(ns):
         return next((n for n in ns if n["content-desc"] in ("Show roots","显示根目录")
                      or n["resource-id"].endswith(":id/roots_toolbar")),None)
@@ -883,6 +915,19 @@ def test_document_picker():
     press(wait(item,"small local YAML file"))
     find("导入本地 YAML")
     find(filename)
+    return path, local
+
+
+def test_document_picker():
+    assert os.environ.get("GITHUB_ACTIONS")=="true" and adb("shell","getprop","ro.kernel.qemu")=="1"
+    assert PKG.endswith(".debug")
+    # Return from the real system picker with a sub-KiB file while the engine rebinds.
+    filename = "RP-sample.yaml"
+    nodes = ["香港 · 01","新加坡 · 02","东京 · 03","法兰克福 · 04","洛杉矶 · 05",
+             "Pacific Coast · A longer node name for small screens · 06","首尔 · 07","大阪 · 08"]
+    data = {"proxies":[dict(name=n,type="http" if i%2 else "socks5",server="127.0.0.1",port=18000+i)
+                       for i,n in enumerate(nodes)]}
+    path, local = import_fixture(filename, data)
     tap("代理")
     find(nodes[0])
     assert "一键测速" not in snap["ui"] and "测试全部延迟" not in snap["ui"]

@@ -45,6 +45,7 @@ static inline size_t hev_flow_header(
         uid, hev_config_get_socks5_server()->pass);
 }
 
+int rp_app_port(HevSocks5Session *session, int normal);
 void hev_flow_run(HevSocks5Session *self);
 void hev_flow_owner_open(void);
 void hev_flow_owner_close(void);

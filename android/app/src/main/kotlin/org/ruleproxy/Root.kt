@@ -29,7 +29,7 @@ internal fun fakeDnsPool(value: Any?): String {
     return listOf(24,16,8,0).joinToString(".") { ((network ushr it) and 255L).toString() } + "/$prefix"
 }
 
-// asteriskd v2.4.3 requires closed schema-v7 objects including disabled fields.
+// asteriskd v2.5.3 requires closed schema-v7 objects including disabled fields.
 internal fun daemonConfig(dir: String, policy: Policy, ports: Ports, dns: Map<*,*>): JSONObject {
     require(policy.mode != Mode.VPN)
     val tproxy = policy.mode == Mode.TPROXY
@@ -54,6 +54,7 @@ internal fun daemonConfig(dir: String, policy: Policy, ports: Ports, dns: Map<*,
         "directCidrPathV4" to JSONObject.NULL,"directCidrPathV6" to JSONObject.NULL)
     val network = mapOf("enableIpv6" to policy.ipv6,"disableSystemIpv6" to false,
         "enableLocalDns" to (tproxy && dns["enable"]!=false),"enableFakeDns" to fake,
+        "enableFakeIcmp" to false,
         "fakeDnsIpv4Pool" to if (fake) fakeDnsPool(dns["fake-ip-range"]) else JSONObject.NULL,
         "ignoredInterfaces" to emptyList<String>(), "virtualInterfaces" to emptyList<String>(),
         "hotspotInterfaces" to policy.sharing,"proxyPrivateCidrs" to emptyList<String>(),
@@ -97,6 +98,11 @@ internal fun rootFailure(stage: String, log: String = ""): UserError = when {
     else -> UserError("未找到可用的 su，请检查 Root 环境或使用 VPN Service", "No usable su. Check root setup or choose VPN Service.",stage)
 }
 
+internal fun android.content.Context.rootProgram(file: String): String {
+    fun asset(name: String)=assets.open(name).bufferedReader().use { it.readText() }
+    return asset(file).replace("# ROOT_DNS_HELPERS",asset("root-dns.sh"))
+}
+
 // No second su request on rejection, shutdown or failure. Only a fixed start/flush/stop
 // handshake crosses stdin. Database fields and YAML never enter shell commands.
 internal class RootSession(private val app: RootService) {
@@ -127,9 +133,10 @@ internal class RootSession(private val app: RootService) {
     suspend fun start(policy: Policy, ports: Ports, dns: Map<*,*>) {
         val home = Store.home
         File(home,"daemon.json").persist(daemonConfig(dir,policy,ports,dns).toString().toByteArray())
+        File(home,"tun-dns").persist(policy.tunDnsSpec(ports,dns).toByteArray())
         val args = listOf(dir, app.applicationInfo.nativeLibraryDir, home.path)
         require(args.all { it.startsWith("/") && '\'' !in it && '\n' !in it })
-        val script = app.assets.open("root-session.sh").bufferedReader().use { it.readText() }
+        val script = app.rootProgram("root-session.sh")
         val su = suExecutable { File(it).canExecute() }
         val p = try {
             ProcessBuilder(su, "-c", "set -- " + args.joinToString(" ") { "'$it'" } +

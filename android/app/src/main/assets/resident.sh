@@ -18,37 +18,7 @@ owner="RuleProxy independent root v1 $pkg"
 [ "$(id -u)" = 0 ] || exit 1
 action=${1:-status}
 
-flush_dns() {
-    for net in $(dumpsys dnsresolver 2>/dev/null | awk '/^[[:space:]]*NetId:[[:space:]]*[0-9]+/{print $2}'); do
-        case "$net" in ''|*[!0-9]*) continue ;; esac
-        # IDnsResolver.flushNetworkCache(netId) only. Legacy network-DNS
-        # clearing commands can erase the configured servers themselves.
-        service call dnsresolver 11 i32 "$net" >/dev/null 2>&1 || true
-    done
-}
-
-disable_opportunistic_dns() {
-    cur=$(settings get global private_dns_mode 2>/dev/null || true)
-    case "$cur" in
-        hostname|off) ;;
-        *)
-            [ -f "$pdns_file" ] || printf '%s\n' "$cur" > "$pdns_file"
-            settings put global private_dns_mode off >/dev/null 2>&1 || true
-            ;;
-    esac
-}
-
-restore_opportunistic_dns() {
-    [ -f "$pdns_file" ] || return 0
-    orig=$(cat "$pdns_file" 2>/dev/null || true)
-    rm -f "$pdns_file"
-    [ "$(settings get global private_dns_mode 2>/dev/null || true)" = off ] || return 0
-    if [ -z "$orig" ] || [ "$orig" = null ]; then
-        settings delete global private_dns_mode >/dev/null 2>&1 || true
-    else
-        settings put global private_dns_mode "$orig" >/dev/null 2>&1 || true
-    fi
-}
+# ROOT_DNS_HELPERS
 
 fail() { echo "$1"; exit 1; }
 safe_slot() {
@@ -112,8 +82,14 @@ tun_free() {
 # Android mksh sets close-on-exec on descriptors above 2. Pass a duplicated
 # standard descriptor to toybox flock, keeping the same open file in mksh.
 monitor_active() { ! flock -n 1 >"$base/watch.lock"; }
+# Older supervisors have no readiness marker. New generations are not
+# usable until their own DNS setup has completed, including after a crash.
+ready_for_apps() {
+    running && { [ ! -e "$d/require-ready" ] ||
+        [ "$(cat "$d/dns-ready" 2>/dev/null)" = "$pid" ]; }
+}
 report() {
-    if running; then
+    if ready_for_apps; then
         # A published update can coexist with an older, still-live slot.
         # Only the running slot identifies the actual rules in use.
         if [ ! -f "$d/apk-version" ] || [ -L "$d/apk-version" ] ||
@@ -146,12 +122,13 @@ watch_session() {
     # removal also deletes this flag. No periodic package or filesystem scan.
     [ -f "$permit" ] || exit 0
     command -v inotifyd >/dev/null || reject RP_FILES
-    inotifyd "$base/manager.sh" "$permit:DM" </dev/null 9>&- &
+    inotifyd "$base/manager.sh" "$permit:DMw" </dev/null 9>&- &
     observer=$!
     cleanup_watch() {
         if [ "$(readlink "/proc/$observer/exe" 2>/dev/null)" = "$(readlink -f /system/bin/inotifyd)" ]; then
             kill -TERM "$observer" 2>/dev/null
         fi
+        tun_dns_release || atomic failure RP_UNCONFIRMED
         restore_opportunistic_dns
         flush_dns
     }
@@ -161,10 +138,12 @@ watch_session() {
         generation=$id
         slot="$base/$generation"
         busy && reject RP_BUSY
+        tun_dns_release || reject RP_UNCONFIRMED
         mode=$(cat "$slot/mode")
         if [ "$mode" = TUN ] && ! tun_free; then reject RP_CONFLICT; fi
         (cd "$slot" && sha256sum -c checksums >/dev/null) || reject RP_FILES
         [ ! -e "$base/stopped" ] && [ -f "$permit" ] || exit 0
+        rm -f "$slot/dns-ready" || reject RP_FILES
         atomic active "$generation" || reject RP_FILES
         : > "$slot/asteriskd.log"
         "$slot/asteriskd" "$1" --config "$slot/daemon.json" < /dev/null >"$slot/launcher.log" 2>&1 9>&- &
@@ -174,8 +153,11 @@ watch_session() {
         for n in $(seq 1 125); do
             [ -e "/proc/$child/exe" ] || break
             if running && [ "$pid" = "$child" ]; then
+                tun_dns_start "$mode" "$slot" || break
                 disable_opportunistic_dns
                 flush_dns
+                printf '%s\n' "$pid" >"$slot/dns-ready.tmp" &&
+                    mv -f "$slot/dns-ready.tmp" "$slot/dns-ready" || break
                 ready=yes
                 break
             fi
@@ -189,6 +171,7 @@ watch_session() {
         fi
         since=$(date +%s)
         wait "$child"
+        tun_dns_release || reject RP_UNCONFIRMED
         rm -f "$base/pid"
         flush_dns
         [ ! -e "$base/stopped" ] || exit 0
@@ -227,7 +210,7 @@ publish() {
         for binary in asteriskd mihomo; do
             cp "$libs/lib$binary.so" "$binary" && chmod 700 "$binary" || exit 1
         done
-        for item in uid apps mode daemon.json config.yaml control; do
+        for item in uid apps mode tun-dns daemon.json config.yaml control; do
             [ -f "$src/$item" ] && [ ! -L "$src/$item" ] || exit 1
             cp "$src/$item" "$item" && chmod 600 "$item" || exit 1
         done
@@ -237,7 +220,8 @@ publish() {
         done
         grep -qxE 'TUN|TPROXY' mode || exit 1
         printf '%s\n' "$apk_version" > apk-version || exit 1
-        sha256sum config.yaml daemon.json control uid apps mode apk-version asteriskd mihomo \
+        : > require-ready || exit 1
+        sha256sum config.yaml daemon.json control uid apps mode tun-dns apk-version asteriskd mihomo \
             geoip.dat geosite.dat country.mmdb GeoLite2-ASN.mmdb > checksums || exit 1
         chmod 700 manager.sh || exit 1
         mv -f manager.sh "$base/manager.sh"
@@ -275,6 +259,7 @@ shutdown_session() {
     if read_slot active && [ "$(cat "$base/$id/mode")" = TUN ] && ! tun_free; then
         fail RP_UNCONFIRMED
     fi
+    tun_dns_release || fail RP_UNCONFIRMED
     restore_opportunistic_dns
     flush_dns
     rm -f "$base/failure"
@@ -294,6 +279,14 @@ if [ ! -d "$base" ]; then
 fi
 [ "$(stat -c %u "$base")" = 0 ] && [ "$(cat "$base/owner")" = "$owner" ] || fail RP_FILES
 case "$action" in
+    w)
+        # Closing the existing permit writable is a notification only. No
+        # data or arguments from the app are interpreted, and a withdrawn
+        # grant cannot start a session or cause any other root action.
+        [ "${2:-}" = "$permit" ] && [ -f "$permit" ] && [ ! -L "$permit" ] &&
+            [ ! -e "$base/stopped" ] && ready_for_apps &&
+            grep -qxE 'TUN|TPROXY' "$d/mode" && flush_dns
+        exit 0 ;;
     *D*|*M*|x)
         # inotifyd receives the event and path. Only a withdrawal of this
         # exact permission can request a graceful stop, never a start.
@@ -338,7 +331,7 @@ case "$action" in
         exec 8>&-
         [ "$action" = start ] || exit 0
         for n in $(seq 1 135); do
-            if running; then report; exit 0; fi
+            if ready_for_apps; then report; exit 0; fi
             [ -e "$base/failure" ] || [ -e "$base/stopped" ] || { sleep .2; continue; }
             break
         done

@@ -6,7 +6,7 @@ package engine.vpn.hevtun
 import androidx.annotation.Keep
 
 internal interface HevTunNativeGateway {
-    fun startService(configPath: String, fd: Int): Boolean
+    fun startService(configPath: String, fd: Int, ownerFd: Int): Boolean
     fun stopService(): Boolean
     fun isRunning(): Boolean
 }
@@ -19,7 +19,7 @@ internal object HevTunNative : HevTunNativeGateway {
 
     @JvmStatic
     @Suppress("FunctionName")
-    private external fun TProxyStartService(configPath: String, fd: Int): Boolean
+    private external fun TProxyStartService(configPath: String, fd: Int, ownerFd: Int): Boolean
 
     @JvmStatic
     @Suppress("FunctionName")
@@ -34,8 +34,8 @@ internal object HevTunNative : HevTunNativeGateway {
     @Suppress("FunctionName")
     private external fun TProxyGetStats(): LongArray
 
-    override fun startService(configPath: String, fd: Int): Boolean {
-        return TProxyStartService(configPath, fd)
+    override fun startService(configPath: String, fd: Int, ownerFd: Int): Boolean {
+        return TProxyStartService(configPath, fd, ownerFd)
     }
 
     override fun stopService(): Boolean {

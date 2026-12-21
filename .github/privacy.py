@@ -84,7 +84,10 @@ def github_pr_merge(commit):
         if len(parents) != 2:
             return False
         subject = git("show", "-s", "--format=%s", commit).decode("utf-8", "replace").strip()
-        return bool(re.match(r"^Merge pull request #[0-9]+ from ", subject))
+        # The merge API also permits GitHub's descriptive Title (#123)
+        # convention. Only the committer's exact service mailbox is omitted.
+        return bool(re.match(r"^Merge pull request #[0-9]+ from ", subject)
+                    or re.fullmatch(r".+ \(#[1-9][0-9]*\)", subject))
     except (OSError, ValueError):
         return False
 

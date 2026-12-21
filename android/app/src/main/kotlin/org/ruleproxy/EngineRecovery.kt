@@ -48,21 +48,40 @@ internal fun samplingInterval(visible: Boolean, notification: Boolean, interacti
     else -> 60_000L
 }
 
+// Ignore signal strength, validation probes, bandwidth updates, lease timers
+// and address ordering. Android can replace a route or a resolver without
+// replacing its Network handle.
+internal data class ResolverPath(
+    val device: String?,
+    val addresses: Set<String>,
+    val gateways: Set<String>,
+    val resolvers: List<String>
+)
+
 // onLost for the old default can arrive after the new network is available.
 internal class UplinkState<T: Any> {
     var current: T?=null
         private set
     var generation=0
         private set
+    private var path: ResolverPath?=null
+    fun changedPath(value: T, next: ResolverPath): Boolean {
+        if (current!=value) return false
+        val previous=path
+        path=next
+        return previous!=null && previous!=next
+    }
     fun available(value: T): Boolean {
         if (current==value) return false
         current=value
+        path=null
         generation++
         return true
     }
     fun lost(value: T): Boolean {
         if (current!=value) return false
         current=null
+        path=null
         generation++
         return true
     }

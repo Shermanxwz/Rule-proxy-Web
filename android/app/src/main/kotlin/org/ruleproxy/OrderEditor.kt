@@ -71,6 +71,15 @@ internal fun OrderEditor(order: List<String>, names: List<String>, active: Strin
         }
         draft = draft.moveRow(from,to)
     }
+    fun placeRow(row: LazyListItemInfo, visible: List<LazyListItemInfo>): Boolean {
+        // A previous frame may have changed the permutation before remeasure.
+        // Never apply that move twice or move the row now occupying its slot.
+        if (names[draft[row.index]]!=row.key) return false
+        val target = visible.lastOrNull { it.index>row.index && center>=it.middle } ?:
+            visible.firstOrNull { it.index<row.index && center<=it.middle } ?: return false
+        move(row.index,target.index)
+        return true
+    }
     // Follow the finger even when held still at an edge. Position comparisons
     // use the measured item centers so large fonts and multiline names work.
     LaunchedEffect(moving) {
@@ -82,12 +91,7 @@ internal fun OrderEditor(order: List<String>, names: List<String>, active: Strin
             last = now
             val layout = list.layoutInfo
             val row = layout.visibleItemsInfo.firstOrNull { it.key==key } ?: break
-            val target = layout.visibleItemsInfo.lastOrNull { it.index>row.index && center>=it.middle } ?:
-                layout.visibleItemsInfo.firstOrNull { it.index<row.index && center<=it.middle }
-            if (target!=null && names[draft[row.index]]==key) {
-                move(row.index,target.index)
-                continue
-            }
+            if (placeRow(row,layout.visibleItemsInfo)) continue
             val distance = when {
                 center < layout.viewportStartOffset + edge -> center - layout.viewportStartOffset - edge
                 center > layout.viewportEndOffset - edge -> center - layout.viewportEndOffset + edge
@@ -137,16 +141,27 @@ internal fun OrderEditor(order: List<String>, names: List<String>, active: Strin
                                 Box(Modifier.size(54.dp).semantics { contentDescription=handle }
                                     .pointerInput(name,locked) {
                                         if (!locked) detectDragGestures(
-                                            onDragStart={
+                                            orientationLock=null,
+                                            onDragStart={ down,trigger,overSlop ->
                                                 val item=list.layoutInfo.visibleItemsInfo.firstOrNull { it.key==name }
                                                 if (item!=null) {
-                                                    center=item.middle
+                                                    // onDrag receives overSlop immediately afterwards.
+                                                    center=item.middle+(trigger.position.y-down.position.y)-overSlop.y
                                                     moving=name
                                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                                 }
                                             },
-                                            onDragEnd={ moving=null },
-                                            onDragCancel={ moving=null },
+                                            onDragEnd={ up ->
+                                                if (moving==name) {
+                                                    // UP may arrive before another animation frame.
+                                                    // Commit the final position now, including the last delta.
+                                                    center+=up.position.y-up.previousPosition.y
+                                                    val rows=list.layoutInfo.visibleItemsInfo
+                                                    rows.firstOrNull { it.key==name }?.let { placeRow(it,rows) }
+                                                    moving=null
+                                                }
+                                            },
+                                            onDragCancel={ if (moving==name) moving=null },
                                             onDrag={ change,delta ->
                                                 change.consume()
                                                 if (moving==name) center+=delta.y

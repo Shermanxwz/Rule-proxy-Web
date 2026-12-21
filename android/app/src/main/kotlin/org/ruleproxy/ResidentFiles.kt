@@ -2,6 +2,8 @@
 package org.ruleproxy
 
 import android.os.Process
+import android.system.Os
+import android.system.OsConstants
 import java.io.File
 import java.security.MessageDigest
 import java.util.UUID
@@ -43,7 +45,7 @@ internal object ResidentFiles {
     private val app get()=Store.app
     private val script by lazy {
         require(app.packageName in setOf("org.ruleproxy.android","org.ruleproxy.android.debug"))
-        app.assets.open("resident.sh").bufferedReader().use { it.readText() }
+        app.rootProgram("resident.sh")
             .replace("__PACKAGE__",app.packageName)
             .replace("__VERSION_CODE__",BuildConfig.VERSION_CODE.toString())
     }
@@ -53,6 +55,14 @@ internal object ResidentFiles {
     val enabled get()=permit.isFile
     fun authorize() {
         if (!permit.exists()) permit.persist("enabled".toByteArray())
+    }
+    // Reuse the live supervisor's existing observer. No O_CREAT, truncation,
+    // token bytes or new su request, including if Stop races this notification.
+    fun signalDnsRefresh() {
+        runCatching {
+            val flags=OsConstants.O_WRONLY or OsConstants.O_NOFOLLOW or OsConstants.O_CLOEXEC or OsConstants.O_NONBLOCK
+            Os.close(Os.open(permit.path,flags,0))
+        }
     }
     fun revoke() {
         if (permit.exists() && !permit.delete()) throw rootFailure("RP_FILES")
@@ -102,13 +112,14 @@ internal object ResidentFiles {
             val apps=buildString {
                 appendLine("${app.packageName} $uid")
                 for (pkg in policy.apps.orEmpty().sorted()) {
-                    val selected=app.packageManager.getApplicationInfo(pkg,0).uid
+                    val selected=policy.packageUids.getValue(pkg)
                     require(selected in policy.uids && selected!=uid)
                     appendLine("$pkg $selected")
                 }
             }
             fun put(name: String,value: String)=File(source,name).persist(value.toByteArray())
             put("mode",policy.mode.name)
+            put("tun-dns",policy.tunDnsSpec(ports,config.getValue("dns") as Map<*,*>))
             put("apps",apps)
             put("uid",uid.toString())
             put("config.yaml",JSONObject(config).toString().yamlText())

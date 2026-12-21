@@ -175,6 +175,13 @@ private fun Service.panelIntent(): PendingIntent =
     PendingIntent.getActivity(this,0,Intent(this,MainActivity::class.java),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
 
+internal fun LinkProperties.resolverPath()=ResolverPath(
+    interfaceName,
+    linkAddresses.filterNot { it.address.isLinkLocalAddress }.map { "${it.address.hostAddress}/${it.prefixLength}" }.toSet(),
+    routes.filter { it.isDefaultRoute }.mapNotNull { it.gateway?.hostAddress }.toSet(),
+    dnsServers.mapNotNull { it.hostAddress }
+)
+
 private class EngineLost : IOException()
 
 private class Cycle(private val service: Service, private val reporter: EngineReporter) {
@@ -188,6 +195,7 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
     private var process: Process?=null
     @Volatile private var descriptor: ParcelFileDescriptor?=null
     private var bridgeStarted=false
+    private var appRoutes: VpnAppRoutes?=null
     private var ownsFiles=false
     private val connectivity get()=service.getSystemService(ConnectivityManager::class.java)
     private val pulse=Channel<Unit>(Channel.CONFLATED)
@@ -196,7 +204,33 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
     private var physical: ConnectivityManager.NetworkCallback?=null
     private var flush: Job?=null
 
-    init { reporter.onDemandChanged={ pulse.trySend(Unit) } }
+    private var dnsRefresh: Job?=null
+
+    init {
+        reporter.onDemandChanged={ pulse.trySend(Unit) }
+        reporter.onNodeChanged={ refreshDns() }
+    }
+
+    // LinkProperties often changes several times during DHCP or IPv6 renewal.
+    // Coalesce on the main dispatcher and never replace a pending handover
+    // with a smaller DNS-only refresh. No periodic checks or additional su.
+    private fun refreshDns() {
+        if (Store.stopping) return
+        // Every engine can have pooled DNS on the old node. The Android
+        // resolver cache is a separate Root-only operation.
+        val core=Store.core ?: return
+        val root=daemon
+        dnsRefresh?.cancel()
+        dnsRefresh=Store.scope.launch {
+            delay(250)
+            if (Store.core!==core || Store.stopping || daemon!==root) return@launch
+            withContext(Dispatchers.IO) {
+                core.refreshResolver()
+                ensureActive()
+                root?.flushDns()
+            }
+        }
+    }
 
     private fun trackNetwork() {
         val links=UplinkState<Network>()
@@ -215,10 +249,11 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
                 val core=Store.core
                 val root=daemon
                 if (core!=null || root!=null) {
+                    dnsRefresh?.cancel()
                     flush?.cancel()
                     flush=Store.scope.launch(Dispatchers.IO) {
-                        root?.flushDns()
                         val reset=core?.resetUplink()==true
+                        root?.flushDns()
                         if (BuildConfig.DEBUG) android.util.Log.i("RuleProxy","Network reset ok=$reset")
                     }
                 }
@@ -258,6 +293,11 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
                 val updated=if (direct) links.available(network) else links.lost(network)
                 if (updated) changed()
                 if (!direct && links.current==null) main.post { promoteFallback() }
+            }
+            override fun onLinkPropertiesChanged(network: Network, props: LinkProperties) {
+                if (changes===this && links.changedPath(network,props.resolverPath())) {
+                    refreshDns()
+                }
             }
             override fun onLost(network: Network) {
                 if (changes!==this) return
@@ -400,6 +440,8 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
                     val radio=physical
                     changes=null
                     physical=null
+                    dnsRefresh?.cancelAndJoin()
+                    dnsRefresh=null
                     flush?.cancelAndJoin()
                     flush=null
                     uplink.value=null
@@ -422,6 +464,7 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
                             File(Store.home,"config.yaml").delete()
                             File(Store.home,"bridge.yaml").delete()
                             File(Store.home,"daemon.json").delete()
+                            File(Store.home,"tun-dns").delete()
                         }
                     }
                     resetStats()
@@ -467,6 +510,8 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
             runCatching { HevTunNative.stopService() }
             bridgeStarted=false
         }
+        appRoutes?.close()
+        appRoutes=null
         process?.let {
             it.destroy()
             if (!it.waitFor(3,TimeUnit.SECONDS)) {
@@ -488,8 +533,7 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
             if (requested.readText()!=Store.mode.name) return
             delay(1500)
         }
-        val policy=Store.policy()
-        require((policy.mode==Mode.VPN)==(vpn!=null))
+        require((Store.mode==Mode.VPN)==(vpn!=null))
         val home=Store.home
         for (name in geoFiles) {
             val target=File(home,name)
@@ -513,7 +557,9 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
             }
             val previousLink=uplink.value
             try {
-                runEngine(policy,recovery)
+                // An app can be replaced while the supervisor is recovering.
+                // Do not reinstall the previous numeric UID snapshot.
+                runEngine(Store.policy(),recovery)
                 return
             } catch (e: IOException) {
                 currentCoroutineContext().ensureActive()
@@ -579,10 +625,11 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
             withContext(Dispatchers.Main) { updateUnderlying() }
             val bridge=File(home,"bridge.yaml")
             bridge.persist(bridgeConfig(ports,policy.ipv6).toByteArray())
-            bridgeStarted=HevTunNative.startService(bridge.path,checkNotNull(descriptor).fd)
+            if (policy.nodes.isNotEmpty()) appRoutes=VpnAppRoutes(connectivity,policy,ports)
+            bridgeStarted=HevTunNative.startService(bridge.path,checkNotNull(descriptor).fd,appRoutes?.fd ?: -1)
             if (!bridgeStarted) throw EngineLost()
             delay(250)
-            if (!HevTunNative.isRunning() || process?.isAlive!=true) throw EngineLost()
+            if (!HevTunNative.isRunning() || appRoutes?.alive==false || process?.isAlive!=true) throw EngineLost()
         }
         withContext(Dispatchers.Main) {
             if (vpn!=null) {
@@ -635,7 +682,7 @@ private class Cycle(private val service: Service, private val reporter: EngineRe
                 lastPeriod=period
                 withTimeoutOrNull(period) { pulse.receive() }
                 currentCoroutineContext().ensureActive()
-                if (process?.isAlive==false || vpn!=null && !HevTunNative.isRunning()) throw EngineLost()
+                if (process?.isAlive==false || appRoutes?.alive==false || vpn!=null && !HevTunNative.isRunning()) throw EngineLost()
                 try { daemon?.ensureAlive() } catch (_: UserError) { throw EngineLost() }
                 val data=runCatching { core.info("connections") }.getOrNull()
                 if (data==null) {

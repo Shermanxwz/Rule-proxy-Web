@@ -20,6 +20,12 @@ SCRIPT=BASE+"/source/manager.sh"
 FILES=Path("app/build/ci-inputs")
 
 
+def root_program(apk, script):
+    source = apk.read("assets/" + script)
+    assert source.count(b"# ROOT_DNS_HELPERS") == 1
+    return source.replace(b"# ROOT_DNS_HELPERS", apk.read("assets/root-dns.sh"))
+
+
 def test_resident(adb,shell,snapshot,traffic):
     assert os.environ.get("GITHUB_ACTIONS")=="true" and shell("getprop ro.kernel.qemu")=="1"
     assert shell("id -u")=="0" and shell("getprop sys.boot_completed")=="1"
@@ -28,7 +34,7 @@ def test_resident(adb,shell,snapshot,traffic):
     assert 10000<=uid<100000
     shell(f"mkdir -p {DE} && chown {uid}:{uid} {DE}")
     with ZipFile("app/build/outputs/apk/release/app-release-unsigned.apk") as apk:
-        script=apk.read("assets/resident.sh").replace(b"__PACKAGE__",PKG.encode())
+        script=root_program(apk,"resident.sh").replace(b"__PACKAGE__",PKG.encode())
     template=script
     script=template.replace(b"__VERSION_CODE__",b"101")
     digest=hashlib.sha256(script).hexdigest()
@@ -62,6 +68,7 @@ def test_resident(adb,shell,snapshot,traffic):
         daemon=json.dumps(json.loads((FILES/f"{mode}.root.json").read_text()))
         put("config.yaml",json.dumps(config))
         put("mode",mode)
+        put("tun-dns",(FILES/f"{mode}.dns").read_text())
         put("daemon.json",daemon.replace(BASE+"/active",HOME+"/"+gen))
         call("publish",gen,BASE+"/source",BASE+"/libs",boot,digest if valid else "0"*64,BASE+"/source",
              expected="RP_PUBLISHED" if valid else "RP_FILES")
@@ -88,6 +95,10 @@ def test_resident(adb,shell,snapshot,traffic):
                         # between the old supervisor exiting and the new bind.
                         if (isinstance(state,dict) and state["supervisorPid"]!=previous and state["phase"]=="running"
                                 and state["mode"]==mode.lower()):
+                            ready=shell(f"cat {HOME}/{gen}/dns-ready 2>/dev/null || true")
+                            if ready != str(state["supervisorPid"]):
+                                time.sleep(.1)
+                                continue
                             call("status",expected="RP_RUNNING")
                             check_traffic(mode)
                             return state
@@ -121,6 +132,28 @@ def test_resident(adb,shell,snapshot,traffic):
         shell(f"sh {ENTRY}")
         state=up("TPROXY")
         assert "RP_OLD_RUNTIME" not in call("status",expected="RP_RUNNING")
+        # Neither an early phase=running nor an old PID is proof that the
+        # current generation has completed Android resolver setup.
+        shell(f"echo 0 >{HOME}/{first}/dns-ready")
+        call("status",expected="RP_STARTING")
+        shell(f"echo {state['supervisorPid']} >{HOME}/{first}/dns-ready")
+        call("status",expected="RP_RUNNING")
+        print("PASS independent ready signal awaits current supervisor DNS setup")
+        permit_before=shell(f"stat -c %i {PERMIT}; cat {PERMIT}")
+        # A live node switch must actually reach netd. A no-op handler
+        # would also keep the same file and supervisor alive.
+        def last_flush():
+            return shell("logcat -d -s netd:I | grep 'flushNetworkCache(' | tail -1")
+        initial_flush=last_flush()
+        assert initial_flush, "missing initial netd cache flush"
+        shell(f": >>{PERMIT}")
+        until=time.monotonic()+4
+        while last_flush()==initial_flush and time.monotonic()<until:
+            time.sleep(.1)
+        assert last_flush()!=initial_flush, "resident refresh did not reach netd"
+        assert shell(f"stat -c %i {PERMIT}; cat {PERMIT}")==permit_before
+        assert up("TPROXY")["supervisorPid"]==state["supervisorPid"]
+        print("PASS resident resolver refresh keeps authorization and the running supervisor")
         # A new controller sees the previous live slot even after a new one
         # has been staged. Reading the status must never disrupt the session.
         script=template.replace(b"__VERSION_CODE__",b"102")
@@ -161,6 +194,7 @@ def test_resident(adb,shell,snapshot,traffic):
             shell("ip rule del priority 8884 lookup 28887")
         call("start",expected="RP_RUNNING")
         up("TUN")
+        assert "RP_TDNS_" in shell("iptables -t nat -S OUTPUT")
         shell(f"rm -f {PERMIT}")
         end=time.monotonic()+25
         while time.monotonic()<end:

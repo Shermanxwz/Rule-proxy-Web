@@ -1,19 +1,33 @@
-## RuleProxy 0.5.7
+## RuleProxy 0.5.8
 
-### Windows 按应用代理升级与分级诊断
+### Android · 指定应用节点与分应用联网修复
 
-- **升级至 ProxiFyre 2.11.0**：完整固定官方安装资产、Burn 清单与 MSI 内文件校验，首页保持「选中应用」与「全局系统代理（WinINet）」两种模式，不引入虚拟网卡 TUN。请停止旧版面板后运行新版 `Setup-Windows.cmd` 原地升级引擎与控制服务。
-- **三档应用接管范围与显式直连排除**：支持「仅主程序（整路径精确匹配）」「主程序及安装目录内辅助程序（受控 `**` 通配符）」「主程序及全部子进程（ETW 启动链继承）」三档独立配置与智能推荐；子进程继承规则自动优先于目录规则。默认模式解除 Gemini 固定 `app.asar` 哈希锁和 Antigravity 固定双 EXE 限制，软件更新换目录后无需重新配置，同时保留旧版偏好恢复机制。高级设置支持按行填写 `RdpSync.exe` 等直连排除项。
-- **全机 DNS 代理（默认关闭）与 IPv6 策略**：默认保持 `Direct`（TCP/UDP 53 均直连），未选应用零干扰；高级设置提供可选全机 DNS 代理及目标 IP 覆盖。IPv6 支持自动检测、允许双栈或仅 IPv4（阻断匹配应用 IPv6 泄漏迫使回退 IPv4），切换节点自动重检。
-- **完整策略重载与分级实时联网诊断**：修复仅修改接管范围、排除项、DNS、地址族或日志级别时跳过引擎重载的问题。常规诊断无需重启服务，结合连接表、Mihomo `/connections`、ETW 丢失计数与引擎告警区分「已走代理 / 存在直连外联 / 被阻断 / 无法确认」；需二次确认后才启用限时 20 秒的私有 DACL Debug 采样，结束、取消或异常后自动恢复 `Info` 并清理临时抓包文件。实验性 WFP 出站守卫保留在高级设置且默认关闭。
-- Android 端与 WebDAV 同步格式保持不变，同步升级版本号便于统一管理。
+- 停止代理，进入「设置 → 接管范围 → 选择应用」，点已选应用旁的「默认」即可指定节点。点「跟随默认」撤销。TPROXY ROOT、TUN ROOT 和 Android 10 及以上的 VPN Service 均支持。
+- 代理页调整顺序时，快速拖动后松手也能按落点排序。取消仍会丢弃更改。
+- 网页应用支持识别 Chromium WebAPK 的宿主浏览器。请同时选中两者。同一浏览器中，匹配该域名和端口的连接共用指定节点，包括普通标签页。
+- 切换默认节点时，指定了节点的应用保持原选择。「全部应用」会暂停这些指定，切回后恢复。设置只保存在当前设备和配置中，直连、拒绝和 DNS 规则保持原样。
+- 部分 ReDroid 容器无法通过系统接口获取应用归属。VPN 模式会在容器允许的范围内核对当前连接，不需要 Root。开启指定节点后，归属无法确认的连接会被拦截，以免走错节点。
 
-### Windows per-app routing upgrade and tiered diagnostics
+- Root 守护升级到 `asteriskd 2.5.3`，改善 Android 切换网络和重新验证期间的连接。TPROXY 提前处理代理标记。开启 IPv6 时，兼容的纯 IPv4 网络可为接管范围内的 UID 提供临时 IPv6 路由。
+- 修复 TUN ROOT 下路由器提供内网 DNS 时网页可能打不开的问题。只补充接管范围内的普通 DNS 查询，其他局域网访问保持直连。
+- 修复了部分域名只依赖一条加密 DNS 通道时，选中应用可能无法联网的问题。若一组解析器只有一个经节点转发的标准 Google 或 Cloudflare DoT 地址，现在会同时尝试同一解析服务的 HTTPS 通道。两条通道都走默认节点。原有分组和分流规则保留，原配置和 WebDAV 文件不变。
+- 切换节点，或当前网络的 DNS、地址和默认网关变化时，三种模式都会清理内核的 DNS 缓存和旧解析连接。Root 模式还会请求刷新系统 DNS 缓存。切换节点保留普通应用连接。独立 Root 守护完成 DNS 初始化后才报告就绪。启动时对选中应用使用同一份 UID 映射。
+- **直接覆盖安装即可**。如果首页提示独立守护仍在运行旧版，请在方便时点「停止」，再点「启动」。无需重选应用、切到全局或重新导入配置。
+- 本次保留自定义解析器、非标准端口和多服务器列表。两条加密通道都中断时仍可能解析失败。Windows 和 Linux 仅同步文档与版本号。
 
-- **Upgraded to ProxiFyre 2.11.0**: Official installer assets, Burn manifest and MSI file hashes are pinned. The dashboard stays focused on Selected apps and Global system proxy (WinINet) with no TUN virtual adapter. Stop the previous dashboard and run the new `Setup-Windows.cmd` to upgrade both services in place.
-- **Three per-app scopes and explicit direct exclusions**: Choose exact executable whole-path matching, recursive installation directory (`**`), or ETW child-process inheritance (`includeChildren`), with smart recommendations that keep inheritance rules ahead of directory wildcards. Normal per-app mode removes the fixed Gemini `app.asar` hash gate and Antigravity fixed binary pair so versioned updates keep working while preserving legacy profile recovery. Add direct exclusions such as `RdpSync.exe` in advanced settings.
-- **Optional system-wide DNS proxy (off by default) and IPv6 controls**: `Direct` remains the default for both TCP and UDP port 53 so unselected apps stay untouched. Optional `Proxy` mode supports IP/port overrides and fails closed while active. IPv6 supports automatic detection (re-evaluated on node switches), dual-stack, or IPv4-only blocking to trigger IPv4 fallback.
-- **Full policy diffing and evidence-based diagnostics**: Changing scope, exclusions, DNS, address families or log level now reloads the engine reliably. Normal diagnostics never restart the service, correlating local sockets, Mihomo `/connections`, ETW counters and engine alerts into Proxied, Direct, Blocked or Uncertain states. Confirmed 20-second deep Debug sampling uses SYSTEM/Admin-only DACL files and automatically restores `Info` while removing temporary captures on completion, cancel or recovery. The experimental WFP egress guard remains off by default.
-- Android behavior and the WebDAV sync format are unchanged; version numbers are bumped in sync.
+### Android · Per-app nodes and connectivity fixes
 
-[Windows application routing](https://github.com/Shermanxwz/Rule-proxy-Web/blob/v0.5.7/docs/windows-application-routing.md) · [Android and AsteriskMETA](https://github.com/Shermanxwz/Rule-proxy-Web/blob/v0.5.7/android/COMPARISON.md) · Desktop MIT · Android GPL-3.0
+- Stop the proxy, open Settings → App scope → Choose apps and tap Default next to a selected app. Pick a node or choose Follow default to reset it. Available in TPROXY ROOT, TUN ROOT and VPN Service on Android 10+.
+- Reordering now checks the final drop position even after a quick drag. Cancel still discards the draft.
+- Select the host browser alongside a Chromium WebAPK to route its recognized site. Regular tabs in that browser visiting the same hostname and port share this route.
+- Pinned apps keep their node when the default changes. All apps suspends pins until you switch back. Assignments stay on this device per profile. Direct, reject and DNS rules still apply.
+- On ReDroid hosts with missing socket diagnostics, VPN mode can identify a flow from readable socket tables without requesting root. When pins are active, unresolved connections are blocked to avoid sending traffic through the wrong node.
+
+- Updated the Root supervisor to `asteriskd 2.5.3` for network handovers and Android validation. TPROXY handles marked traffic earlier and can provide UID-scoped routes on supported IPv4-only networks when IPv6 is enabled.
+- TUN ROOT now handles plain DNS for the selected scope when Android receives a local resolver address from a router. Other LAN connections retain their usual route.
+- Some domains depend exclusively on a single encrypted DNS path. When a group has one standard proxied Google or Cloudflare DoT resolver, RuleProxy now tries DNS over HTTPS to the same resolver in parallel. Both use the default node. DNS grouping, source profiles and WebDAV files stay intact.
+- All three modes clear the core DNS cache and retire old resolver sockets on node and default-link changes. Root modes also request an Android DNS cache flush. Switching nodes preserves ordinary app connections. Independent Root reports ready after DNS setup. The selected package list uses one consistent UID mapping at startup.
+- **Install over your current APK**. Stop and start once if the dashboard says an older independent Root session is still active. Keep the same app selection and profile.
+- Custom resolvers, nonstandard ports and multi-server lists keep their existing behavior. Resolution can still fail when both encrypted paths are unavailable. Desktop changes are limited to versioning and documentation.
+
+[Windows application routing](https://github.com/Shermanxwz/Rule-proxy-Web/blob/v0.5.8/docs/windows-application-routing.md) · [Android and AsteriskMETA](https://github.com/Shermanxwz/Rule-proxy-Web/blob/v0.5.8/android/COMPARISON.md) · Desktop MIT · Android GPL-3.0

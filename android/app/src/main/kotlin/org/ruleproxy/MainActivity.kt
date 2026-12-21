@@ -85,8 +85,8 @@ internal fun Line(label: String, value: String="", enabled: Boolean=true, click:
 }
 
 @Composable
-internal fun Segment(names: List<String>, selected: Int, enabled: Boolean=true, onChange: (Int)->Unit) {
-    Row(Modifier.fillMaxWidth().selectableGroup().background(MaterialTheme.colorScheme.background,RoundedCornerShape(14.dp)).padding(3.dp)) {
+internal fun Segment(names: List<String>, selected: Int, enabled: Boolean=true, track: Color=MaterialTheme.colorScheme.background, onChange: (Int)->Unit) {
+    Row(Modifier.fillMaxWidth().selectableGroup().background(track,RoundedCornerShape(14.dp)).padding(3.dp)) {
         names.forEachIndexed { i,label ->
             Surface(modifier=Modifier.weight(1f).clip(RoundedCornerShape(11.dp)).selectable(i==selected,enabled,role=Role.RadioButton) { onChange(i) },
                 color=if (i==selected) Jade else Color.Transparent,shape=RoundedCornerShape(11.dp)) {
