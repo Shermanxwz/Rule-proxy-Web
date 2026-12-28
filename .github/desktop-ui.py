@@ -132,7 +132,7 @@ def main():
         expect(names).to_have_text(["A","B"])
         page.locator(".node-card-select").nth(1).press("Alt+ArrowUp")
         expect(names).to_have_text(["B","A"])
-        for sort in ("delay","download","upload","custom"):
+        for sort in ("delay","stability","download","upload","custom"):
             page.select_option("#node-sort",sort)
         page.reload()
         expect(names).to_have_text(["B","A"])
@@ -331,6 +331,52 @@ def main():
         expect(page.locator("#node-picker")).not_to_be_visible()
         expect(page.locator(".app-node").last).to_be_focused()
         print("PASS",channel,"node search, narrow layouts and keyboard focus return")
+
+        # Visual fixture for packet loss / jitter / throughput telemetry cards & stability sort.
+        page.unroute("**/api/state*", with_apps)
+        telemetry_nodes = [
+            {"name": "东京 · 01", "type": "vless"},
+            {"name": "新加坡 · 02", "type": "hysteria2"},
+            {"name": "洛杉矶 · 03", "type": "trojan"},
+            {"name": "香港 · 04", "type": "wireguard"},
+        ]
+        telemetry_map = {
+            "东京 · 01": {"name": "东京 · 01", "reachable": True, "delay": 42, "loss_pct": 0.0, "jitter_ms": 1.4, "probe_kind": "tcp", "download_peak_mbps": 248.6, "upload_peak_mbps": 92.3},
+            "新加坡 · 02": {"name": "新加坡 · 02", "reachable": True, "delay": 78, "loss_pct": 2.5, "jitter_ms": 6.8, "probe_kind": "tunnel", "download_peak_mbps": 184.2, "upload_peak_mbps": 68.5},
+            "洛杉矶 · 03": {"name": "洛杉矶 · 03", "reachable": True, "delay": 168, "loss_pct": 12.5, "jitter_ms": 24.3, "probe_kind": "tcp", "download_peak_mbps": 62.4, "upload_peak_mbps": 18.9},
+            "香港 · 04": {"name": "香港 · 04", "reachable": True, "delay": 28, "loss_pct": 0.0, "jitter_ms": 0.9, "probe_kind": "tunnel", "download_peak_mbps": 312.0, "upload_peak_mbps": 118.4},
+        }
+        def with_telemetry(route):
+            original = route.fetch()
+            data = original.json()
+            data["running"] = True
+            data["nodes"] = telemetry_nodes
+            data["node_order"] = [n["name"] for n in telemetry_nodes]
+            data["selected_node"] = "东京 · 01"
+            data["apps"] = []
+            route.fulfill(response=original, json=data)
+
+        def mock_speedtest(route):
+            body = json.loads(route.request.post_data or "{}")
+            payload = telemetry_map.get(body.get("name"), {"name": body.get("name"), "reachable": False, "delay": None})
+            route.fulfill(status=200, content_type="application/json", body=json.dumps(payload))
+
+        page.route("**/api/state*", with_telemetry)
+        page.route("**/api/node-speedtest", mock_speedtest)
+        page.reload()
+        expect(page.locator("#speedtest-nodes-button")).to_be_enabled()
+        page.click("#speedtest-nodes-button")
+        expect(page.locator(".node-stability-row")).to_have_count(4, timeout=10000)
+        page.select_option("#node-sort", "stability")
+        expect(page.locator(".node-card-select strong").first).to_have_text("香港 · 04")
+        expect(page.locator(".node-card-select strong").last).to_have_text("洛杉矶 · 03")
+        for width, scheme in ((1440, "light"), (960, "dark"), (390, "light"), (320, "dark")):
+            page.emulate_media(color_scheme=scheme, reduced_motion="reduce")
+            page.set_viewport_size({"width": width, "height": 950})
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), ("telemetry", width, scheme)
+            assert page.locator(".node-card").evaluate_all("cards => cards.every(el => el.scrollWidth <= el.clientWidth + 1)"), ("telemetry-card", width, scheme)
+            page.locator(".nodes-panel").screenshot(path=f"desktop-nodes-telemetry-{width}-{scheme}.png", animations="disabled")
+        print("PASS", channel, "packet loss / jitter telemetry cards, stability sort and responsive screenshots")
         assert not errors,errors
         print("PASS",channel,"reorder, reload, all sort modes, HTTPS save / push / merge / pull / forget", events)
 

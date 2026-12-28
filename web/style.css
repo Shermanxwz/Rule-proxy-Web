@@ -886,6 +886,78 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 }
 .node-card.is-selected .node-card-sub { color: var(--accent-ink); font-weight: 560; }
 
+.node-card-telemetry {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--divider);
+  min-width: 0;
+}
+.node-card.is-selected .node-card-telemetry {
+  border-top-color: var(--accent-border);
+}
+
+.node-stability-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+}
+
+.metric-pill, .metric-chip, .metric-kind {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.metric-pill {
+  padding: 2px 8px;
+  border-radius: 99px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  background: var(--surface-well);
+  color: var(--ink-secondary);
+}
+.metric-pill.is-good { background: var(--accent-soft); color: var(--accent-ink); }
+.metric-pill.is-warn { background: var(--amber-soft); color: var(--amber); }
+.metric-pill.is-bad { background: var(--danger-soft); color: var(--danger); }
+.node-card.is-selected .metric-pill.is-good {
+  background: var(--surface-elevated);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
+}
+
+.metric-chip {
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--surface-well);
+  color: var(--ink-secondary);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  font-weight: 560;
+  letter-spacing: -0.01em;
+}
+.node-card.is-selected .metric-chip {
+  background: var(--surface-elevated);
+}
+
+.metric-kind {
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  color: var(--ink-muted);
+  font-size: 10.5px;
+  font-weight: 620;
+  letter-spacing: 0.02em;
+}
+
 .node-card-metrics {
   display: block;
   margin-top: 2px;
@@ -895,7 +967,17 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
 }
+.node-card-telemetry .node-card-metrics {
+  margin-top: 0;
+  color: var(--ink-secondary);
+  font-size: 11.5px;
+}
+.node-card.is-selected .node-card-telemetry .node-card-metrics {
+  color: var(--accent-ink);
+}
+.node-card-metrics.is-pending { color: var(--ink-muted); font-family: inherit; font-weight: 550; }
 .node-card-metrics.is-failed { color: var(--danger); }
 
 .node-card-actions {

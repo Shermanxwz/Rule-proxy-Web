@@ -1,4 +1,4 @@
-"""Offline regressions for isolated node download/upload peak speedtest and panel UI."""
+"""Offline regressions for isolated node download/upload peak speedtest, packet loss/jitter, and panel UI."""
 from __future__ import annotations
 
 import base64
@@ -54,7 +54,7 @@ class _TargetServer:
 
             def do_HEAD(self):
                 owner.head_count += 1
-                time.sleep(.03)
+                time.sleep(.015)
                 self.send_response(204 if self.path == "/generate_204" else 404)
                 self.send_header("Content-Length", "0")
                 self.end_headers()
@@ -300,6 +300,101 @@ class PeakSpeedEngineTests(unittest.TestCase):
         self.assertGreaterEqual(proxy.rejected_count, 2)
 
 
+class LossAndJitterEngineTests(unittest.TestCase):
+    def test_compute_loss_jitter_clean_timeouts_and_syn_retransmit_spikes(self):
+        clean = speedtest.compute_loss_jitter_stats([20.0, 24.0, 22.0, 26.0])
+        self.assertEqual(clean["loss_pct"], 0.0)
+        self.assertEqual(clean["jitter_ms"], 3.3)  # mean(|4|, |-2|, |4|) = 3.333...
+        self.assertEqual(clean["retransmit_spikes"], 0)
+
+        with_timeout = speedtest.compute_loss_jitter_stats([20.0, None, 26.0, 22.0])
+        self.assertEqual(with_timeout["loss_pct"], 25.0)
+        self.assertEqual(with_timeout["jitter_ms"], 5.0)  # mean(|26-20|, |22-26|) = 5.0
+
+        with_syn_spike = speedtest.compute_loss_jitter_stats([18.0, 20.0, 1050.0, 19.0])
+        self.assertEqual(with_syn_spike["loss_pct"], 25.0)
+        self.assertEqual(with_syn_spike["retransmit_spikes"], 1)
+        # Spike excluded from clean jitter: [18.0, 20.0, 19.0] -> mean(2.0, 1.0) = 1.5
+        self.assertEqual(with_syn_spike["jitter_ms"], 1.5)
+
+        single = speedtest.compute_loss_jitter_stats([45.0, None, None])
+        self.assertEqual(single["loss_pct"], 66.7)
+        self.assertIsNone(single["jitter_ms"])
+
+    def test_tcp_probe_loopback_and_refused_port(self):
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(32)
+        port = listener.getsockname()[1]
+        stop = threading.Event()
+
+        def accept_loop():
+            listener.settimeout(0.2)
+            while not stop.is_set():
+                try:
+                    conn, _ = listener.accept()
+                    conn.close()
+                except OSError:
+                    continue
+
+        t = threading.Thread(target=accept_loop, daemon=True)
+        t.start()
+        self.addCleanup(lambda: (stop.set(), listener.close(), t.join(timeout=1)))
+
+        ok = speedtest.measure_tcp_loss_jitter("127.0.0.1", port, count=6, concurrency=2, stagger=0.0)
+        self.assertEqual(ok["probe_kind"], "tcp")
+        self.assertEqual(ok["loss_pct"], 0.0)
+        self.assertIsNotNone(ok["jitter_ms"])
+        self.assertEqual(ok["received"], 6)
+
+        closed_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        closed_sock.bind(("127.0.0.1", 0))
+        closed_port = closed_sock.getsockname()[1]
+        closed_sock.close()
+
+        down = speedtest.measure_tcp_loss_jitter("127.0.0.1", closed_port, count=4, concurrency=2, timeout=0.4, stagger=0.0)
+        self.assertEqual(down["probe_kind"], "tcp")
+        self.assertEqual(down["loss_pct"], 100.0)
+        self.assertIsNone(down["jitter_ms"])
+
+    def test_probe_node_stability_routes_tcp_vs_pure_udp_correctly(self):
+        auth = ("rpprobe", "secret-xyz")
+        target = _TargetServer()
+        self.addCleanup(target.close)
+        proxy = _AuthConnectProxy(auth)
+        self.addCleanup(proxy.close)
+
+        # Pure UDP node uses tunnel HEAD probes through authenticated proxy.
+        udp_res = speedtest.probe_node_stability(
+            {"name": "HY2", "type": "hysteria2", "server": "127.0.0.1", "port": target.port},
+            proxy.port,
+            auth,
+            tunnel_host="127.0.0.1",
+            tunnel_port=target.port,
+            tunnel_use_tls=False,
+            tunnel_count=4,
+            stagger=0.0,
+        )
+        self.assertEqual(udp_res["probe_kind"], "tunnel")
+        self.assertEqual(udp_res["loss_pct"], 0.0)
+        self.assertIsNotNone(udp_res["jitter_ms"])
+        self.assertEqual(target.head_count, 4)
+
+        # TCP-entry node dials server:port directly without using the proxy.
+        before_connects = proxy.connect_count
+        tcp_res = speedtest.probe_node_stability(
+            {"name": "VL", "type": "vless", "server": "127.0.0.1", "port": target.port},
+            proxy.port,
+            auth,
+            tcp_count=4,
+            stagger=0.0,
+        )
+        self.assertEqual(tcp_res["probe_kind"], "tcp")
+        self.assertEqual(tcp_res["loss_pct"], 0.0)
+        self.assertIsNotNone(tcp_res["jitter_ms"])
+        self.assertEqual(proxy.connect_count, before_connects)
+
+
 class ManagerAndServerSpeedtestTests(unittest.TestCase):
     def test_speedtest_node_switches_only_speedtest_group_not_primary(self):
         tmp = tempfile.TemporaryDirectory()
@@ -318,6 +413,15 @@ class ManagerAndServerSpeedtestTests(unittest.TestCase):
                 return {"delay": 64}
             return None
 
+        fake_stability = {
+            "loss_pct": 0.0,
+            "jitter_ms": 2.4,
+            "probe_kind": "tcp",
+            "sent": 12,
+            "received": 12,
+            "lost": 0,
+            "retransmit_spikes": 0,
+        }
         fake_speed = {
             "reachable": True,
             "download_peak_mbps": 128.5,
@@ -328,13 +432,20 @@ class ManagerAndServerSpeedtestTests(unittest.TestCase):
             "upload_bytes": 5_000_000,
         }
         with patch.object(mgr, "_controller", side_effect=fake_controller), \
+                patch("ruleproxy.speedtest.probe_node_stability", return_value=fake_stability) as stability_runner, \
                 patch("ruleproxy.speedtest.run_speedtest", return_value=fake_speed) as runner:
             result = mgr.speedtest_node("NodeB")
 
+        stability_runner.assert_called_once()
+        self.assertEqual(stability_runner.call_args.args[0]["name"], "NodeB")
+        self.assertEqual(stability_runner.call_args.args[1:], (24567, ("rpprobe", "tok")))
         runner.assert_called_once_with(24567, ("rpprobe", "tok"))
         self.assertEqual(result["name"], "NodeB")
         self.assertTrue(result["reachable"])
         self.assertEqual(result["delay"], 64)
+        self.assertEqual(result["loss_pct"], 0.0)
+        self.assertEqual(result["jitter_ms"], 2.4)
+        self.assertEqual(result["probe_kind"], "tcp")
         self.assertEqual(result["download_peak_mbps"], 128.5)
         self.assertEqual(result["upload_peak_mbps"], 74.2)
         # Active selected node must NOT be touched!
@@ -343,12 +454,17 @@ class ManagerAndServerSpeedtestTests(unittest.TestCase):
         self.assertEqual(put_paths, [f"/proxies/{config.SPEEDTEST_GROUP}"])
         self.assertNotIn(f"/proxies/{config.APP_GROUP}", put_paths)
 
-        # Unreachable node short-circuits without running bandwidth test.
+        # Unreachable node short-circuits without running stability or bandwidth test.
         runner.reset_mock()
+        stability_runner.reset_mock()
         with patch.object(mgr, "test_node", return_value={"name": "NodeB", "reachable": False, "delay": None}):
             failed = mgr.speedtest_node("NodeB")
         self.assertFalse(failed["reachable"])
+        self.assertIsNone(failed["loss_pct"])
+        self.assertIsNone(failed["jitter_ms"])
+        self.assertIsNone(failed["probe_kind"])
         self.assertIsNone(failed["download_peak_mbps"])
+        stability_runner.assert_not_called()
         runner.assert_not_called()
 
         # Invalid node rejected cleanly.
@@ -361,6 +477,7 @@ class ManagerAndServerSpeedtestTests(unittest.TestCase):
         stub.token = "tok123"
         stub.speedtest_node.return_value = {
             "name": "NodeA", "reachable": True, "delay": 55,
+            "loss_pct": 0.0, "jitter_ms": 1.8, "probe_kind": "tcp",
             "download_peak_mbps": 99.5, "upload_peak_mbps": 44.1,
         }
         srv = server.PanelServer(0, stub)
@@ -392,6 +509,9 @@ class ManagerAndServerSpeedtestTests(unittest.TestCase):
 
         status, body = post({"name": "NodeA"})
         self.assertEqual(status, 200)
+        self.assertEqual(body["loss_pct"], 0.0)
+        self.assertEqual(body["jitter_ms"], 1.8)
+        self.assertEqual(body["probe_kind"], "tcp")
         self.assertEqual(body["download_peak_mbps"], 99.5)
         self.assertEqual(body["upload_peak_mbps"], 44.1)
         stub.speedtest_node.assert_called_once_with("NodeA")
@@ -399,7 +519,7 @@ class ManagerAndServerSpeedtestTests(unittest.TestCase):
 
 @unittest.skipUnless(NODE, "Node.js is required for UI event execution")
 class NodeSpeedtestUITests(unittest.TestCase):
-    def test_node_speedtest_buttons_metrics_and_batch_run(self):
+    def test_node_speedtest_buttons_metrics_stability_and_batch_run(self):
         source = (ROOT / "web/app.js").read_text(encoding="utf-8")
         self.assertNotIn("innerHTML", source)
         self.assertNotIn("insertAdjacentHTML", source)
@@ -463,7 +583,7 @@ class Element {{
     platform: 'Windows', token: 'tok', running: true, imported: true,
     capture_mode: 'applications', protection: {{ supported: true }},
     selected_node: 'NodeA',
-    nodes: [{{ name: 'NodeA', type: 'vless' }}, {{ name: 'NodeB', type: 'trojan' }}],
+    nodes: [{{ name: 'NodeA', type: 'vless' }}, {{ name: 'NodeB', type: 'hysteria2' }}],
     apps: [], available_apps: [],
   }};
   const context = {{
@@ -476,8 +596,8 @@ class Element {{
       if (url === '/api/state') return {{ ok: true, status: 200, json: async () => structuredClone(state) }};
       if (url === '/api/node-speedtest') {{
         const speed = body.name === 'NodeA'
-          ? {{ name: 'NodeA', reachable: true, delay: 82, download_peak_mbps: 118.4, upload_peak_mbps: 64.2 }}
-          : {{ name: 'NodeB', reachable: true, delay: 145, download_peak_mbps: 185.0, upload_peak_mbps: 31.7 }};
+          ? {{ name: 'NodeA', reachable: true, delay: 82, loss_pct: 8.3, jitter_ms: 14.2, probe_kind: 'tcp', download_peak_mbps: 118.4, upload_peak_mbps: 64.2 }}
+          : {{ name: 'NodeB', reachable: true, delay: 145, loss_pct: 0.0, jitter_ms: 1.8, probe_kind: 'tunnel', download_peak_mbps: 185.0, upload_peak_mbps: 31.7 }};
         return {{ ok: true, status: 200, json: async () => speed }};
       }}
       throw new Error('unexpected url: ' + url);
@@ -503,6 +623,12 @@ class Element {{
   assert.equal(updatedCards[0].querySelector('.node-card-test').textContent, '82 ms');
   assert.equal(updatedCards[0].querySelector('.node-card-speedtest').textContent, '重测');
   assert.match(updatedCards[0].querySelector('.node-card-metrics').textContent, /↓ 118\\.4 Mbps · ↑ 64\\.2 Mbps/);
+  const pillA = updatedCards[0].querySelector('.metric-pill');
+  assert.ok(pillA, 'expected loss pill on NodeA');
+  assert.equal(pillA.classList.contains('is-bad'), true);
+  assert.match(pillA.textContent, /丢包 8\\.3%/);
+  assert.match(updatedCards[0].querySelector('.metric-chip').textContent, /抖动 14\\.2 ms/);
+  assert.equal(updatedCards[0].querySelector('.metric-kind').textContent, 'TCP');
 
   // One-click speedtest tests all nodes sequentially
   batchBtn.dispatch('click');
@@ -512,12 +638,16 @@ class Element {{
   assert.deepEqual(speedCalls, ['NodeA', 'NodeA', 'NodeB']);
   const finalCards = document.getElementById('node-cards').querySelectorAll('.node-card');
   assert.match(finalCards[1].querySelector('.node-card-metrics').textContent, /↓ 185\\.0 Mbps · ↑ 31\\.7 Mbps/);
+  const pillB = finalCards[1].querySelector('.metric-pill');
+  assert.equal(pillB.classList.contains('is-good'), true);
+  assert.match(pillB.textContent, /丢包 0%/);
+  assert.equal(finalCards[1].querySelector('.metric-kind').textContent, '隧道');
   assert.equal(batchBtn.textContent, '一键测速');
   assert.equal(document.getElementById('node-progress-wrap').hidden, true);
   assert.equal(finalCards[0].querySelector('.node-card-test').classList.contains('is-fast'), true);
 
   const sort = document.getElementById('node-sort');
-  for (const [key, first] of [['download', 'NodeB'], ['delay','NodeA'], ['upload','NodeA']]) {{
+  for (const [key, first] of [['stability', 'NodeB'], ['download', 'NodeB'], ['delay','NodeA'], ['upload','NodeA']]) {{
     sort.value = key;
     sort.dispatch('change');
     const list = document.getElementById('node-cards').querySelectorAll('.node-card');
@@ -540,6 +670,7 @@ class Element {{
         self.assertEqual(cp.returncode, 0, cp.stderr)
         html = (ROOT / "web/index.html").read_text(encoding="utf-8")
         self.assertIn('id="node-sort"', html)
+        self.assertIn('value="stability"', html)
         self.assertIn('id="speedtest-nodes-button"', html)
 
 

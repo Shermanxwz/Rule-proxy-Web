@@ -797,7 +797,6 @@ class Manager:
         if sys.platform != "linux":
             return None
         from .linux_runtime import downloads_folder
-
         folder = downloads_folder(self.directory)
         return str(folder[1]) if folder else None
 
@@ -1199,9 +1198,9 @@ class Manager:
         return {'name': name, 'reachable': True, 'delay': delay}
 
     def speedtest_node(self, name):
-        """Measure latency, peak download, and peak upload through the isolated speedtest listener."""
+        """Measure latency, packet loss/jitter, peak download, and peak upload through the isolated speedtest listener."""
         from .config import SPEEDTEST_GROUP
-        from .speedtest import run_speedtest
+        from .speedtest import probe_node_stability, run_speedtest
 
         lock = getattr(self, "_speedtest_lock", None)
         if lock is None:
@@ -1217,6 +1216,13 @@ class Manager:
                 probe_auth = getattr(self, "_speedtest_auth", None)
                 if probe_port is None or probe_auth is None:
                     raise ValueError("当前核心未启用独立测速通道，请停止后重新启动核心。")
+                proxy_entry = next(
+                    (
+                        p for p in (self.compiled.config.get("proxies") or [])
+                        if isinstance(p, dict) and p.get("name") == name
+                    ),
+                    None,
+                )
                 core = self.core
 
             delay_info = self.test_node(name)
@@ -1225,6 +1231,9 @@ class Manager:
                     "name": name,
                     "reachable": False,
                     "delay": None,
+                    "loss_pct": None,
+                    "jitter_ms": None,
+                    "probe_kind": None,
                     "download_peak_mbps": None,
                     "upload_peak_mbps": None,
                     "download_avg_mbps": None,
@@ -1241,6 +1250,12 @@ class Manager:
             except (OSError, ValueError, RuntimeError) as exc:
                 raise ValueError("切换独立测速通道节点失败，请重试。") from exc
 
+            # Probe packet loss & jitter before bandwidth streams so throughput
+            # saturation (bufferbloat) does not distort clean RTT samples.
+            try:
+                stability = probe_node_stability(proxy_entry, probe_port, probe_auth) or {}
+            except Exception:
+                stability = {}
             result = run_speedtest(probe_port, probe_auth)
             with self.lock:
                 if self.core is not core or core.poll() is not None:
@@ -1249,6 +1264,9 @@ class Manager:
                 "name": name,
                 "reachable": bool(result.get("reachable")),
                 "delay": delay_info.get("delay"),
+                "loss_pct": stability.get("loss_pct"),
+                "jitter_ms": stability.get("jitter_ms"),
+                "probe_kind": stability.get("probe_kind"),
                 "download_peak_mbps": result.get("download_peak_mbps"),
                 "upload_peak_mbps": result.get("upload_peak_mbps"),
                 "download_avg_mbps": result.get("download_avg_mbps"),
