@@ -1,6 +1,7 @@
 """Hosted Windows/Linux. Exercise the two actual Mihomo selectors against loopback-only fixtures."""
 from contextlib import ExitStack
 import http.client
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,7 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -20,7 +22,7 @@ from smoke_panel import free_ports, port_open, wait_for
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT/"tests")]
 from ruleproxy.config import compile_config, APP_GROUP, SPEEDTEST_GROUP
-from ruleproxy.speedtest import run_speedtest
+from ruleproxy.speedtest import measure_tunnel_loss_jitter, probe_node_stability, run_speedtest
 from ruleproxy.app_routes import check_listeners, launch_record
 from ruleproxy.launcher import prepare_app
 from test_node_speedtest import _AuthConnectProxy, _TargetServer
@@ -121,6 +123,53 @@ def exercise():
         bad.request("CONNECT",f"127.0.0.1:{origin.port}")
         assert bad.getresponse().status==407
         bad.close()
+        before = gateways["B"].connect_count
+        tcp_stab = probe_node_stability(
+            {"name": "B", "type": "vless", "server": "127.0.0.1", "port": gateways["B"].port},
+            probe, auth, count=6, stagger=0.0,
+        )
+        assert tcp_stab["probe_kind"] == "tcp" and tcp_stab["loss_pct"] == 0.0 and tcp_stab["jitter_ms"] is not None, tcp_stab
+        before_udp = gateways["B"].connect_count
+        udp_stab = probe_node_stability(
+            {"name": "B", "type": "hysteria2", "server": "127.0.0.1", "port": gateways["B"].port},
+            probe, auth, host="127.0.0.1", port=origin.port, use_tls=False, count=6, stagger=0.0,
+        )
+        assert udp_stab["probe_kind"] == "tunnel" and udp_stab["loss_pct"] == 0.0 and udp_stab["jitter_ms"] is not None, udp_stab
+        assert gateways["B"].connect_count >= before_udp + 6 and gateways["A"].connect_count == 0
+
+        # Simulate real intermittent packet loss (2/8 dropped -> 25%) + variable jitter through live Mihomo.
+        lossy_lock = threading.Lock()
+        lossy_seq = [0]
+        class LossyHandler(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+            def do_HEAD(self):
+                with lossy_lock:
+                    idx = lossy_seq[0]
+                    lossy_seq[0] += 1
+                if idx in (2, 5):
+                    self.send_response(503)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                time.sleep(0.06 if idx % 2 == 1 else 0.01)
+                self.send_response(204)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+        lossy_srv = ThreadingHTTPServer(("127.0.0.1", 0), LossyHandler)
+        lossy_thread = threading.Thread(target=lossy_srv.serve_forever, daemon=True)
+        lossy_thread.start()
+        resources.callback(lambda: (lossy_srv.shutdown(), lossy_srv.server_close(), lossy_thread.join(timeout=2)))
+        degraded = measure_tunnel_loss_jitter(
+            probe, auth, host="127.0.0.1", port=lossy_srv.server_address[1],
+            use_tls=False, count=8, concurrency=1, stagger=0.0, timeout=3.0,
+        )
+        assert degraded["probe_kind"] == "tunnel", degraded
+        assert degraded["loss_pct"] == 25.0, degraded
+        assert degraded["jitter_ms"] is not None and degraded["jitter_ms"] >= 10.0, degraded
+        assert call(APP_GROUP)["now"] == "A" and call(SPEEDTEST_GROUP)["now"] == "B"
+        print("PASS live Mihomo stability (TCP 0%, UDP tunnel 0%, simulated 25% loss + jitter)", degraded)
+
         before = gateways["B"].connect_count
         result = run_speedtest(probe,auth,host="127.0.0.1",port=origin.port,streams=2,duration=.5,timeout=5,use_tls=False)
         assert result["download_peak_mbps"]>0 and result["upload_peak_mbps"]>0

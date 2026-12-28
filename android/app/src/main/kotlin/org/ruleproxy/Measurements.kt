@@ -63,7 +63,7 @@ internal fun computeLossJitterStats(
     val valid = samplesMs.filterNotNull()
     var clean = valid
     var spikes = 0
-    if (detectSynRetransmit && valid.size >= 3) {
+    if (detectSynRetransmit && valid.size >= 2) {
         val fast = valid.filter { it < 950.0 }.sorted()
         if (fast.isNotEmpty() && fast.first() < 350.0) {
             val medianFast = fast[fast.size / 2]
@@ -107,6 +107,25 @@ internal fun resolveNodeTargets(host: String, ipVersion: String? = null): List<I
     }
 }
 
+private fun tcpConnectOnce(
+    target: InetAddress,
+    port: Int,
+    timeoutMs: Int,
+    protectSocket: ((Socket) -> Boolean)? = null,
+): Double? {
+    val sock = Socket()
+    return try {
+        if (protectSocket != null && !protectSocket(sock)) return null
+        val start = System.nanoTime()
+        sock.connect(InetSocketAddress(target, port), timeoutMs)
+        (System.nanoTime() - start) / 1_000_000.0
+    } catch (_: Exception) {
+        null
+    } finally {
+        runCatching { sock.close() }
+    }
+}
+
 internal fun probeTcpLossJitter(
     host: String,
     port: Int,
@@ -117,37 +136,52 @@ internal fun probeTcpLossJitter(
     staggerMs: Long = 40L,
     protectSocket: ((Socket) -> Boolean)? = null,
     cancelled: (() -> Boolean)? = null,
+    targetsOverride: List<InetAddress>? = null,
 ): StabilityResult {
     val total = max(1, count)
-    val targets = resolveNodeTargets(host, ipVersion)
+    val targets = targetsOverride ?: resolveNodeTargets(host, ipVersion)
     if (targets.isEmpty() || port !in 1..65535) {
         return StabilityResult(100.0, null, "tcp", total, 0, total, 0)
     }
-    val target = targets.first()
-    val pool = Executors.newFixedThreadPool(min(max(1, concurrency), total))
+    if (cancelled?.invoke() == true) {
+        return StabilityResult(null, null, "tcp", 0, 0, 0, 0)
+    }
+    // Select one reachable target on probe 0, falling back across resolved addresses
+    // (e.g. dual-stack domain returning unreachable IPv6 first on an IPv4-only link).
+    var activeTarget = targets.first()
+    var firstRtt = tcpConnectOnce(activeTarget, port, timeoutMs, protectSocket)
+    if (firstRtt == null && targets.size > 1) {
+        for (candidate in targets.drop(1)) {
+            if (cancelled?.invoke() == true) break
+            val altRtt = tcpConnectOnce(candidate, port, timeoutMs, protectSocket)
+            if (altRtt != null) {
+                activeTarget = candidate
+                firstRtt = altRtt
+                break
+            }
+        }
+    }
+    if (total == 1) {
+        return computeLossJitterStats(listOf(firstRtt), totalProbes = 1, detectSynRetransmit = true)
+            .copy(probeKind = "tcp")
+    }
+    val pool = Executors.newFixedThreadPool(min(max(1, concurrency), total - 1))
     try {
-        val futures = List(total) { index ->
+        val futures = List(total - 1) { idx ->
             pool.submit<Double?> {
                 if (cancelled?.invoke() == true) return@submit null
-                if (staggerMs > 0L && index > 0) {
-                    val delay = (index % max(1, concurrency)) * staggerMs
+                if (staggerMs > 0L) {
+                    val delay = (idx % max(1, concurrency)) * staggerMs
                     if (delay > 0L) runCatching { Thread.sleep(delay) }
                 }
                 if (cancelled?.invoke() == true) return@submit null
-                val sock = Socket()
-                try {
-                    if (protectSocket != null && !protectSocket(sock)) return@submit null
-                    val start = System.nanoTime()
-                    sock.connect(InetSocketAddress(target, port), timeoutMs)
-                    (System.nanoTime() - start) / 1_000_000.0
-                } catch (_: Exception) {
-                    null
-                } finally {
-                    runCatching { sock.close() }
-                }
+                tcpConnectOnce(activeTarget, port, timeoutMs, protectSocket)
             }
         }
-        val samples = futures.map { runCatching { it.get() }.getOrNull() }
+        val samples = buildList(total) {
+            add(firstRtt)
+            for (fut in futures) add(runCatching { fut.get() }.getOrNull())
+        }
         return computeLossJitterStats(samples, totalProbes = total, detectSynRetransmit = true)
             .copy(probeKind = "tcp")
     } finally {
@@ -286,7 +320,7 @@ internal class Core(val ports: Control) {
     private fun tunnelStability(
         count: Int = 10,
         concurrency: Int = 2,
-        timeoutMs: Long = 1800L,
+        timeoutMs: Long = 2500L,
         staggerMs: Long = 40L,
     ): StabilityResult {
         val total = max(1, count)
@@ -394,6 +428,7 @@ internal class Core(val ports: Control) {
         name: String,
         node: Fields? = null,
         tcpProber: ((host: String, port: Int, ipVersion: String?) -> StabilityResult?)? = null,
+        ipVersionOverride: String? = null,
     ): Measurement = speedLock.withLock {
         val ms = delay(name) ?: return Measurement(null)
         check(!cancelled.get())
@@ -402,7 +437,7 @@ internal class Core(val ports: Control) {
             val type = (node?.get("type") as? String)?.lowercase()
             val server = (node?.get("server") as? String)?.trim()
             val port = (node?.get("port") as? Number)?.toInt()
-            val ipVersion = node?.get("ip-version") as? String
+            val ipVersion = ipVersionOverride ?: (node?.get("ip-version") as? String)
             if (type != null && type !in PURE_UDP_TYPES && !server.isNullOrEmpty() && port != null && port in 1..65535) {
                 if (tcpProber != null) tcpProber(server, port, ipVersion)
                 else probeTcpLossJitter(server, port, ipVersion, cancelled = { cancelled.get() })

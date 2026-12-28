@@ -216,7 +216,13 @@ internal object EngineLink {
         }
     }
 
-    fun probeTcpBlocking(host: String, port: Int, ipVersion: String?): StabilityResult? {
+    fun probeTcpBlocking(
+        host: String,
+        port: Int,
+        ipVersion: String?,
+        cancelled: () -> Boolean = { false },
+    ): StabilityResult? {
+        if (cancelled()) return null
         val watcher=current ?: return null
         val id=probeSeq.getAndIncrement()
         val deferred=CompletableDeferred<StabilityResult?>()
@@ -228,7 +234,18 @@ internal object EngineLink {
                 putInt("port",port)
                 if (ipVersion!=null) putString("ipVersion",ipVersion)
             })
-            return runBlocking { withTimeoutOrNull(18_000L) { deferred.await() } }
+            return runBlocking {
+                val deadline = System.nanoTime() + 18_000_000_000L
+                while (!deferred.isCompleted) {
+                    if (cancelled()) return@runBlocking null
+                    val remainingMs = (deadline - System.nanoTime()) / 1_000_000L
+                    if (remainingMs <= 0L) return@runBlocking null
+                    val step = minOf(150L, remainingMs)
+                    val got = withTimeoutOrNull(step) { deferred.await() }
+                    if (deferred.isCompleted) return@runBlocking got
+                }
+                deferred.await()
+            }
         } finally {
             pendingProbes.remove(id)
         }

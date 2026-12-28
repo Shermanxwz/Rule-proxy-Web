@@ -321,6 +321,11 @@ class LossAndJitterEngineTests(unittest.TestCase):
         self.assertEqual(single["loss_pct"], 66.7)
         self.assertIsNone(single["jitter_ms"])
 
+        two_sample_spike = speedtest.compute_loss_jitter_stats([20.0, 1050.0])
+        self.assertEqual(two_sample_spike["loss_pct"], 50.0)
+        self.assertEqual(two_sample_spike["retransmit_spikes"], 1)
+        self.assertIsNone(two_sample_spike["jitter_ms"])
+
     def test_tcp_probe_loopback_and_refused_port(self):
         listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         listener.bind(("127.0.0.1", 0))

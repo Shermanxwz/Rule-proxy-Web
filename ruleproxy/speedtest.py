@@ -42,7 +42,7 @@ TCP_PROBE_TIMEOUT = 1.5
 TCP_PROBE_STAGGER = 0.04
 TUNNEL_PROBE_COUNT = 10
 TUNNEL_PROBE_CONCURRENCY = 2
-TUNNEL_PROBE_TIMEOUT = 1.8
+TUNNEL_PROBE_TIMEOUT = 2.5
 TUNNEL_PROBE_STAGGER = 0.04
 TUNNEL_PROBE_HOST = "www.gstatic.com"
 TUNNEL_PROBE_PORT = 443
@@ -93,7 +93,7 @@ def compute_loss_jitter_stats(
 
     retransmit_spikes = 0
     clean: list[float] = valid
-    if detect_syn_retransmit and valid:
+    if detect_syn_retransmit and len(valid) >= 2:
         fast = sorted(rtt for rtt in valid if rtt < SYN_RETRANSMIT_FLOOR_MS)
         if fast and fast[0] < SYN_RETRANSMIT_FAST_BASELINE_MS:
             mid_idx = len(fast) // 2

@@ -30,6 +30,49 @@ class LossJitterTest {
         val single = computeLossJitterStats(listOf(42.0, null, null))
         assertEquals(66.7, single.lossPct!!, 0.01)
         assertNull(single.jitterMs)
+
+        // Two-sample parity with desktop: one fast sample + one SYN retransmit spike.
+        val twoSampleSpike = computeLossJitterStats(listOf(20.0, 1050.0))
+        assertEquals(50.0, twoSampleSpike.lossPct!!, 0.01)
+        assertEquals(1, twoSampleSpike.retransmitSpikes)
+        assertNull(twoSampleSpike.jitterMs)
+    }
+
+    @Test
+    fun probeTcpLossJitter_fallsBackAcrossUnreachableFirstTarget() {
+        val server = ServerSocket(0, 32, InetAddress.getLoopbackAddress())
+        val port = server.localPort
+        val acceptThread = Thread {
+            while (!server.isClosed) {
+                try {
+                    server.accept().close()
+                } catch (_: Exception) {
+                    break
+                }
+            }
+        }.apply { isDaemon = true; start() }
+
+        try {
+            // Unreachable RFC 5737 TEST-NET-1 address first, reachable loopback second.
+            val unreachable = InetAddress.getByName("192.0.2.1")
+            val reachable = InetAddress.getLoopbackAddress()
+            val fallback = probeTcpLossJitter(
+                host = "dual-stack.invalid",
+                port = port,
+                count = 4,
+                concurrency = 2,
+                timeoutMs = 250,
+                staggerMs = 0L,
+                targetsOverride = listOf(unreachable, reachable),
+            )
+            assertEquals("tcp", fallback.probeKind)
+            assertEquals(0.0, fallback.lossPct!!, 0.01)
+            assertNotNull(fallback.jitterMs)
+            assertEquals(4, fallback.received)
+        } finally {
+            server.close()
+            acceptThread.join(1000)
+        }
     }
 
     @Test
