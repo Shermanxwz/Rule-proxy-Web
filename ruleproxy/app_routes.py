@@ -16,18 +16,39 @@ def reserve_ports(apps, current, reserved):
         for node in nodes:
             if node in ports:
                 continue
-            for _ in range(24):
+            for _ in range(64):
+                tcp = udp = None
                 try:
-                    tcp = sockets.enter_context(socket.socket())
-                    tcp.bind(("127.0.0.1", 0))
-                    port = tcp.getsockname()[1]
-                    if port in taken or port <= 1024:
-                        continue
                     if sys.platform == "win32":
-                        udp = sockets.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
-                        udp.bind(("127.0.0.1", port))
+                        # Bind UDP first on Windows so the OS skips Hyper-V/WinNAT
+                        # excluded UDP port ranges before pairing the TCP socket.
+                        udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                        udp.bind(("127.0.0.1", 0))
+                        port = udp.getsockname()[1]
+                        if port in taken or port <= 1024:
+                            udp.close()
+                            continue
+                        tcp = socket.socket()
+                        tcp.bind(("127.0.0.1", port))
+                    else:
+                        tcp = socket.socket()
+                        tcp.bind(("127.0.0.1", 0))
+                        port = tcp.getsockname()[1]
+                        if port in taken or port <= 1024:
+                            tcp.close()
+                            continue
                 except OSError:
+                    for sock in (tcp, udp):
+                        if sock is not None:
+                            try:
+                                sock.close()
+                            except OSError:
+                                pass
                     continue
+                if tcp is not None:
+                    sockets.enter_context(tcp)
+                if udp is not None:
+                    sockets.enter_context(udp)
                 ports[node] = port
                 taken.add(port)
                 break

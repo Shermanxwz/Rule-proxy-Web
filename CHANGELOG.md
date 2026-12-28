@@ -1,5 +1,13 @@
 # 更新记录
 
+## 0.5.11
+
+- Windows、Linux 与 Android 在节点测速中新增免 Root 丢包率（%）与抖动（ms）检测，原有「测试全部延迟」保持轻量不变。TCP 入口节点直接探测入口握手（含 SYN 首次重传尖峰识别、双栈地址回退与 `ip-version` 遵循）；纯 UDP 节点（Hysteria2 / TUIC / WireGuard 等）经独立测速隧道探测并标注「隧道」口径。
+- Android VPN Service 模式通过同 UID 私有 Binder 将 TCP 入口探测委派给 `VpnHost` 并调用 `VpnService.protect()` 防止自环，同时同步 `优先 IPv6` 与取消即时响应。
+- 桌面端与 Android 统一升级遥测卡片视觉（等宽数字、红黄绿语义色阶、窄屏与深浅色自适应）并新增「丢包 / 稳定性」排序，保留自定义排序与保存顺序。
+- Windows 分应用节点本地端口预留改为优先绑定 UDP 端口，避免落入系统保留 UDP 端口段导致分配失败。
+- Added rootless packet loss (%) and jitter (ms) telemetry across Windows, Linux and Android speed tests, with `VpnService.protect()` loop-free probing on Android, Loss / Stability sorting, aligned tabular-numeral card UI, and UDP-first local port reservation on Windows.
+
 ## 0.5.10
 
 - Android 三种引擎在开机、解锁和安装应用后复核所选应用与系统 UID 的对应关系。无需切换到全局触发重新读取。保留单独指定的节点，身份未变化时避免重启引擎。
