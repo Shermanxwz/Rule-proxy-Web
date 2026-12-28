@@ -279,6 +279,251 @@ class PeakSpeedEngineTests(unittest.TestCase):
         self.assertEqual(proxy.rejected_count, 0)
         self.assertEqual(proxy.connect_count, 4)  # 2 down + 2 up
 
+    def test_upload_targets_exclude_echoing_httpbin(self):
+        self.assertFalse(any("httpbin.org" in host for host, _, _ in speedtest.UPLOAD_TARGETS))
+
+    def test_partial_http200_download_settles_above_floor_and_rejects_tiny_drop(self):
+        auth = ("rpprobe", "secret-xyz")
+        proxy = _AuthConnectProxy(auth)
+        self.addCleanup(proxy.close)
+
+        class DropHandler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+            def log_message(self, *_):
+                pass
+            def do_GET(self):
+                if self.path == "/partial-ok":
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(4 * 1024 * 1024))
+                    self.end_headers()
+                    # Send 96 KiB (> 64 KiB floor) then abruptly drop socket
+                    self.wfile.write(b"a" * (96 * 1024))
+                    self.wfile.flush()
+                    self.close_connection = True
+                elif self.path == "/partial-tiny":
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(4 * 1024 * 1024))
+                    self.end_headers()
+                    self.wfile.write(b"a" * (8 * 1024))
+                    self.wfile.flush()
+                    self.close_connection = True
+                elif self.path == "/clean-eof":
+                    payload = b"b" * (16 * 1024)
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                else:
+                    self.send_response(404)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), DropHandler)
+        srv.daemon_threads = True
+        self.addCleanup(lambda: (srv.shutdown(), srv.server_close()))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        port = srv.server_address[1]
+
+        ok_res = speedtest.measure_download(
+            proxy.port, auth, host="127.0.0.1", port=port, path="/partial-ok",
+            streams=1, duration=1.0, timeout=3.0, use_tls=False,
+        )
+        self.assertTrue(ok_res["ok"])
+        self.assertGreaterEqual(ok_res["bytes"], 96 * 1024)
+        self.assertGreater(ok_res["peak_mbps"], 0.0)
+
+        tiny_res = speedtest.measure_download(
+            proxy.port, auth, host="127.0.0.1", port=port, path="/partial-tiny",
+            streams=1, duration=1.0, timeout=3.0, use_tls=False,
+        )
+        self.assertFalse(tiny_res["ok"])
+        self.assertEqual(tiny_res["error"], "reset")
+
+        eof_res = speedtest.measure_download(
+            proxy.port, auth, host="127.0.0.1", port=port, path="/clean-eof",
+            streams=1, duration=1.0, timeout=3.0, use_tls=False,
+        )
+        self.assertTrue(eof_res["ok"])
+        self.assertEqual(eof_res["bytes"], 16 * 1024)
+
+    def test_download_skips_primary_retry_on_403_429_but_retries_502(self):
+        auth = ("rpprobe", "secret-xyz")
+        proxy = _AuthConnectProxy(auth)
+        self.addCleanup(proxy.close)
+        hits = {"403": 0, "429": 0, "502": 0, "fallback": 0}
+        hits_lock = threading.Lock()
+
+        class StatusHandler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+            def log_message(self, *_):
+                pass
+            def do_GET(self):
+                if self.path == "/forbid":
+                    with hits_lock:
+                        hits["403"] += 1
+                    self.send_response(403)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                elif self.path == "/limit":
+                    with hits_lock:
+                        hits["429"] += 1
+                    self.send_response(429)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                elif self.path == "/flaky":
+                    with hits_lock:
+                        hits["502"] += 1
+                        attempt = hits["502"]
+                    if attempt == 1:
+                        self.send_response(502)
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                    else:
+                        body = b"x" * (128 * 1024)
+                        self.send_response(200)
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                elif self.path == "/fallback":
+                    with hits_lock:
+                        hits["fallback"] += 1
+                    body = b"y" * (128 * 1024)
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    self.send_response(404)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), StatusHandler)
+        srv.daemon_threads = True
+        self.addCleanup(lambda: (srv.shutdown(), srv.server_close()))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        port = srv.server_address[1]
+
+        res403 = speedtest.measure_download(
+            proxy.port, auth,
+            targets=[("127.0.0.1", port, "/forbid"), ("127.0.0.1", port, "/fallback")],
+            streams=1, duration=0.5, timeout=3.0, use_tls=False,
+        )
+        self.assertTrue(res403["ok"])
+        self.assertEqual(hits["403"], 1)  # Must NOT retry primary on 403!
+        self.assertEqual(hits["fallback"], 1)
+
+        res429 = speedtest.measure_download(
+            proxy.port, auth,
+            targets=[("127.0.0.1", port, "/limit"), ("127.0.0.1", port, "/fallback")],
+            streams=1, duration=0.5, timeout=3.0, use_tls=False,
+        )
+        self.assertTrue(res429["ok"])
+        self.assertEqual(hits["429"], 1)  # Must NOT retry primary on 429!
+        self.assertEqual(hits["fallback"], 2)
+
+        res502 = speedtest.measure_download(
+            proxy.port, auth,
+            targets=[("127.0.0.1", port, "/flaky"), ("127.0.0.1", port, "/fallback")],
+            streams=1, duration=0.5, timeout=3.0, use_tls=False,
+        )
+        self.assertTrue(res502["ok"])
+        self.assertEqual(hits["502"], 2)  # Transient 502 IS retried once!
+        self.assertEqual(hits["fallback"], 2)
+
+    def test_adaptive_upload_chunks_keepalive_drain_and_cold_handshake_exclusion(self):
+        auth = ("rpprobe", "secret-xyz")
+        proxy = _AuthConnectProxy(auth)
+        self.addCleanup(proxy.close)
+        seen_lengths: list[int] = []
+        seen_chunked = False
+        large_reply_count = [0]
+        lock = threading.Lock()
+
+        class UploadHandler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+            def log_message(self, *_):
+                pass
+            def do_POST(self):
+                nonlocal seen_chunked
+                if self.headers.get("Transfer-Encoding", "").lower() == "chunked":
+                    seen_chunked = True
+                length = int(self.headers.get("Content-Length", "0"))
+                remaining = length
+                while remaining > 0:
+                    chunk = self.rfile.read(min(65536, remaining))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+                with lock:
+                    seen_lengths.append(length)
+                if self.path == "/big-echo":
+                    with lock:
+                        large_reply_count[0] += 1
+                    # Reply larger than 64 KiB drain cap to verify keep-alive socket gets closed safely.
+                    body = b"z" * (96 * 1024)
+                else:
+                    body = b"ok"
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Connection", "keep-alive")
+                self.end_headers()
+                try:
+                    self.wfile.write(body)
+                    self.wfile.flush()
+                except OSError:
+                    pass
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), UploadHandler)
+        srv.daemon_threads = True
+        self.addCleanup(lambda: (srv.shutdown(), srv.server_close()))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        port = srv.server_address[1]
+
+        res = speedtest.measure_upload(
+            proxy.port, auth, host="127.0.0.1", port=port, path="/__up",
+            streams=1, duration=0.35, max_bytes_per_stream=2 * 1024 * 1024,
+            timeout=5.0, use_tls=False,
+        )
+        self.assertTrue(res["ok"])
+        self.assertFalse(seen_chunked)
+        self.assertGreaterEqual(len(seen_lengths), 2)
+        self.assertEqual(seen_lengths[0], 128 * 1024)
+        self.assertGreater(max(seen_lengths), 128 * 1024)  # Scaled up past 128 KiB
+        # Reused keep-alive connection (1 CONNECT for multiple POST chunks!)
+        self.assertEqual(proxy.connect_count, 1)
+
+        # Oversized response (> 64 KiB) forces connection close & clean reconnect without ResponseNotReady.
+        before_connects = proxy.connect_count
+        big_res = speedtest.measure_upload(
+            proxy.port, auth, host="127.0.0.1", port=port, path="/big-echo",
+            streams=1, duration=0.35, max_bytes_per_stream=512 * 1024,
+            timeout=5.0, use_tls=False,
+        )
+        self.assertTrue(big_res["ok"])
+        self.assertGreaterEqual(large_reply_count[0], 2)
+        self.assertGreaterEqual(proxy.connect_count - before_connects, 2)
+
+        # Cold connect latency must not be charged to upload elapsed duration.
+        real_open = speedtest._open_tunnel
+
+        def slow_open(*args, **kwargs):
+            conn = real_open(*args, **kwargs)
+            real_connect = conn.connect
+            def delayed_connect():
+                time.sleep(0.45)
+                return real_connect()
+            conn.connect = delayed_connect
+            return conn
+
+        with patch.object(speedtest, "_open_tunnel", side_effect=slow_open):
+            cold_res = speedtest.measure_upload(
+                proxy.port, auth, host="127.0.0.1", port=port, path="/__up",
+                streams=1, duration=0.25, max_bytes_per_stream=256 * 1024,
+                timeout=5.0, use_tls=False,
+            )
+        self.assertTrue(cold_res["ok"])
+        self.assertLess(cold_res["elapsed"], 0.35)
+
     def test_wrong_proxy_auth_fails_cleanly_without_exception(self):
         target = _TargetServer()
         self.addCleanup(target.close)
@@ -459,18 +704,52 @@ class ManagerAndServerSpeedtestTests(unittest.TestCase):
         self.assertEqual(put_paths, [f"/proxies/{config.SPEEDTEST_GROUP}"])
         self.assertNotIn(f"/proxies/{config.APP_GROUP}", put_paths)
 
-        # Unreachable node short-circuits without running stability or bandwidth test.
+        # Unreachable node retries delay once, then short-circuits with error_kind=node_unreachable.
         runner.reset_mock()
         stability_runner.reset_mock()
-        with patch.object(mgr, "test_node", return_value={"name": "NodeB", "reachable": False, "delay": None}):
+        with patch.object(mgr, "test_node", return_value={"name": "NodeB", "reachable": False, "delay": None}) as delay_mock, \
+                patch("ruleproxy.manager.time.sleep"):
             failed = mgr.speedtest_node("NodeB")
+        self.assertEqual(delay_mock.call_count, 2)
         self.assertFalse(failed["reachable"])
+        self.assertEqual(failed["error_kind"], "node_unreachable")
         self.assertIsNone(failed["loss_pct"])
         self.assertIsNone(failed["jitter_ms"])
         self.assertIsNone(failed["probe_kind"])
         self.assertIsNone(failed["download_peak_mbps"])
         stability_runner.assert_not_called()
         runner.assert_not_called()
+
+        # Transient delay failure recovers on retry and proceeds to speedtest.
+        with patch.object(
+            mgr,
+            "test_node",
+            side_effect=[
+                {"name": "NodeB", "reachable": False, "delay": None},
+                {"name": "NodeB", "reachable": True, "delay": 78},
+            ],
+        ) as retry_mock, \
+                patch("ruleproxy.manager.time.sleep"), \
+                patch.object(mgr, "_controller", side_effect=fake_controller), \
+                patch("ruleproxy.speedtest.probe_node_stability", return_value=fake_stability), \
+                patch("ruleproxy.speedtest.run_speedtest", return_value={
+                    "reachable": False,
+                    "download_peak_mbps": None,
+                    "upload_peak_mbps": None,
+                    "download_avg_mbps": None,
+                    "upload_avg_mbps": None,
+                    "download_source": "speed.cloudflare.com",
+                    "upload_source": "speed.cloudflare.com",
+                    "download_error": "timeout",
+                    "upload_error": "rate_limited",
+                }):
+            st_failed = mgr.speedtest_node("NodeB")
+        self.assertEqual(retry_mock.call_count, 2)
+        self.assertEqual(st_failed["delay"], 78)
+        self.assertFalse(st_failed["reachable"])
+        self.assertEqual(st_failed["error_kind"], "speedtest_failed")
+        self.assertEqual(st_failed["download_error"], "timeout")
+        self.assertEqual(st_failed["upload_error"], "rate_limited")
 
         # Invalid node rejected cleanly.
         with self.assertRaises(ValueError):
@@ -659,6 +938,47 @@ class Element {{
     assert.equal(list[0].querySelector('.node-card-test').dataset.node, first);
   }}
   assert.equal(calls.some(c => c.url === '/api/node'), false);
+
+  // Error diagnostics distinguish node_unreachable vs speedtest_failed cleanly
+  let diagMode = 'unreachable';
+  context.fetch = async (url, opts = {{}}) => {{
+    const body = opts.body ? JSON.parse(opts.body) : undefined;
+    if (url === '/api/node-speedtest') {{
+      if (diagMode === 'unreachable') {{
+        return {{ ok: true, status: 200, json: async () => ({{
+          name: body.name, reachable: false, delay: null,
+          loss_pct: null, jitter_ms: null, probe_kind: null,
+          download_peak_mbps: null, upload_peak_mbps: null,
+          error_kind: 'node_unreachable',
+        }}) }};
+      }}
+      return {{ ok: true, status: 200, json: async () => ({{
+        name: body.name, reachable: false, delay: 95,
+        loss_pct: 0.0, jitter_ms: 4.1, probe_kind: 'tcp',
+        download_peak_mbps: null, upload_peak_mbps: null,
+        download_error: 'timeout', upload_error: 'rate_limited',
+        error_kind: 'speedtest_failed',
+      }}) }};
+    }}
+    throw new Error('unexpected url: ' + url);
+  }};
+  const diagCards1 = document.getElementById('node-cards').querySelectorAll('.node-card');
+  diagCards1[0].querySelector('.node-card-speedtest').dispatch('click');
+  await flush(); await flush();
+  const afterUnreach = document.getElementById('node-cards').querySelectorAll('.node-card');
+  const unreachCard = afterUnreach.find(c => c.querySelector('.node-card-test').dataset.node === diagCards1[0].querySelector('.node-card-test').dataset.node);
+  assert.equal(unreachCard.querySelector('.node-card-metrics').textContent, '节点不可达');
+  assert.equal(unreachCard.querySelector('.node-card-test').textContent, '不可达');
+
+  diagMode = 'speedtest_failed';
+  unreachCard.querySelector('.node-card-speedtest').dispatch('click');
+  await flush(); await flush();
+  const afterStFail = document.getElementById('node-cards').querySelectorAll('.node-card');
+  const failCard = afterStFail.find(c => c.querySelector('.node-card-test').dataset.node === diagCards1[0].querySelector('.node-card-test').dataset.node);
+  assert.equal(failCard.querySelector('.node-card-metrics').textContent, '峰值测速失败');
+  assert.equal(failCard.querySelector('.node-card-test').textContent, '95 ms');
+  assert.match(failCard.querySelector('.node-card-metrics').title, /下载异常：超时/);
+  assert.match(failCard.querySelector('.node-card-metrics').title, /上传异常：限流/);
 
   // Theme switcher cycles auto -> light -> dark -> auto safely
   const themeBtn = document.getElementById('theme-toggle');

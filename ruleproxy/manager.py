@@ -1227,6 +1227,12 @@ class Manager:
 
             delay_info = self.test_node(name)
             if not delay_info.get("reachable"):
+                time.sleep(0.15)
+                with self.lock:
+                    if self.core is not core or core.poll() is not None:
+                        raise ValueError("核心已停止或重启，请重新测速。")
+                delay_info = self.test_node(name)
+            if not delay_info.get("reachable"):
                 return {
                     "name": name,
                     "reachable": False,
@@ -1238,6 +1244,11 @@ class Manager:
                     "upload_peak_mbps": None,
                     "download_avg_mbps": None,
                     "upload_avg_mbps": None,
+                    "download_source": None,
+                    "upload_source": None,
+                    "download_error": None,
+                    "upload_error": None,
+                    "error_kind": "node_unreachable",
                 }
 
             try:
@@ -1260,9 +1271,10 @@ class Manager:
             with self.lock:
                 if self.core is not core or core.poll() is not None:
                     raise ValueError("核心已停止或重启，请重新测速。")
+            reachable = bool(result.get("reachable"))
             return {
                 "name": name,
-                "reachable": bool(result.get("reachable")),
+                "reachable": reachable,
                 "delay": delay_info.get("delay"),
                 "loss_pct": stability.get("loss_pct"),
                 "jitter_ms": stability.get("jitter_ms"),
@@ -1271,6 +1283,11 @@ class Manager:
                 "upload_peak_mbps": result.get("upload_peak_mbps"),
                 "download_avg_mbps": result.get("download_avg_mbps"),
                 "upload_avg_mbps": result.get("upload_avg_mbps"),
+                "download_source": result.get("download_source"),
+                "upload_source": result.get("upload_source"),
+                "download_error": result.get("download_error"),
+                "upload_error": result.get("upload_error"),
+                "error_kind": None if reachable else "speedtest_failed",
             }
 
     def add_app(self, data):

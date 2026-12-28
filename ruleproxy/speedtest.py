@@ -553,7 +553,13 @@ def _measure_download_target(
             while time.monotonic() < deadline:
                 chunk = response.read(CHUNK_SIZE)
                 if not chunk:
-                    eof_reached = True
+                    # http.client.HTTPResponse.read(amt) returns b"" on premature TCP EOF
+                    # while response.length still tracks unread Content-Length bytes.
+                    if response.length is not None and response.length > 0:
+                        with start_lock:
+                            errors.append("reset")
+                    else:
+                        eof_reached = True
                     break
                 received_bytes += len(chunk)
                 stamp = time.monotonic()
