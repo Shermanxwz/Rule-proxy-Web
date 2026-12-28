@@ -369,10 +369,10 @@ class LossAndJitterEngineTests(unittest.TestCase):
             {"name": "HY2", "type": "hysteria2", "server": "127.0.0.1", "port": target.port},
             proxy.port,
             auth,
-            tunnel_host="127.0.0.1",
-            tunnel_port=target.port,
-            tunnel_use_tls=False,
-            tunnel_count=4,
+            host="127.0.0.1",
+            port=target.port,
+            use_tls=False,
+            count=4,
             stagger=0.0,
         )
         self.assertEqual(udp_res["probe_kind"], "tunnel")
@@ -386,7 +386,7 @@ class LossAndJitterEngineTests(unittest.TestCase):
             {"name": "VL", "type": "vless", "server": "127.0.0.1", "port": target.port},
             proxy.port,
             auth,
-            tcp_count=4,
+            count=4,
             stagger=0.0,
         )
         self.assertEqual(tcp_res["probe_kind"], "tcp")

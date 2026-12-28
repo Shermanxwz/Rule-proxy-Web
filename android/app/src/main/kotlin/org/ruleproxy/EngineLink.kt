@@ -57,8 +57,8 @@ private const val WATCH=1
 private const val PREFERENCES=2
 private const val STATE=3
 private const val UNWATCH=4
-private const val PROBE=5
-private const val PROBE_RESULT=6
+private const val MSG_PROBE=5
+private const val MSG_PROBE_RESULT=6
 
 // Private, same-UID Binder. The dashboard observes state only while visible.
 // Android's own VPN binding still goes to VpnService.onBind.
@@ -92,7 +92,7 @@ internal class EngineReporter(private val tunnel: VpnHost?=null) {
                     }
                 }
             }
-            PROBE -> {
+            MSG_PROBE -> {
                 val reply=msg.replyTo
                 val id=msg.data.getInt("id")
                 val host=msg.data.getString("host").orEmpty()
@@ -120,7 +120,7 @@ internal class EngineReporter(private val tunnel: VpnHost?=null) {
                                 putInt("spikes",res.retransmitSpikes)
                             }
                         }
-                        runCatching { reply.send(Message.obtain(null,PROBE_RESULT).apply { data=out }) }
+                        runCatching { reply.send(Message.obtain(null,MSG_PROBE_RESULT).apply { data=out }) }
                     }
                 }
             }
@@ -222,7 +222,7 @@ internal object EngineLink {
         val deferred=CompletableDeferred<StabilityResult?>()
         pendingProbes[id]=deferred
         try {
-            watcher.send(PROBE,Bundle().apply {
+            watcher.send(MSG_PROBE,Bundle().apply {
                 putInt("id",id)
                 putString("host",host)
                 putInt("port",port)
@@ -262,7 +262,7 @@ internal object EngineLink {
         private val replies=Messenger(Handler(Looper.getMainLooper()) { msg ->
             if (msg.sendingUid==Process.myUid()) when (msg.what) {
                 STATE -> if (this===current && !Store.independent && (Store.mode==Mode.VPN)==vpn) receive(msg.data)
-                PROBE_RESULT -> {
+                MSG_PROBE_RESULT -> {
                     val b=msg.data
                     val id=b.getInt("id")
                     val kind=b.getString("probeKind")
