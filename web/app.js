@@ -258,7 +258,11 @@
     for (const item of matches) {
       const name = nodeName(item);
       const delay = nodeResults.get(name);
-      option(name, name, Number.isFinite(delay) ? delay + ' ms' : (item.type || '').toUpperCase());
+      const speed = nodeSpeedResults.get(name);
+      const parts = [];
+      if (Number.isFinite(delay)) parts.push(delay + ' ms');
+      if (typeof speed?.loss_pct === 'number' && Number.isFinite(speed.loss_pct)) parts.push(formatLoss(speed.loss_pct));
+      option(name, name, parts.length ? parts.join(' · ') : (item.type || '').toUpperCase());
     }
     if (!matches.length && query) list.append(textElement('p', 'picker-empty', '没有匹配的节点'));
     ui.choices.replaceChildren(list);
@@ -668,6 +672,28 @@
     return typeof value === 'number' && Number.isFinite(value) && value > 0 ? `${value.toFixed(1)} Mbps` : '失败';
   }
 
+  function formatLoss(value) {
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return '—';
+    return `${Math.abs(value - Math.round(value)) < 0.05 ? Math.round(value) : value.toFixed(1)}%`;
+  }
+
+  function formatJitter(value) {
+    return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? `${value.toFixed(1)} ms` : '—';
+  }
+
+  function lossTone(value) {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return '';
+    if (value <= 0) return ' is-good';
+    if (value <= 5) return ' is-warn';
+    return ' is-bad';
+  }
+
+  function probeKindMeta(kind) {
+    if (kind === 'tcp') return { tag: 'TCP', title: '直连节点入口 TCP 握手与 SYN 重传丢包检测' };
+    if (kind === 'tunnel') return { tag: '隧道', title: '纯 UDP 协议经独立代理隧道探测（反映隧道成功率与抖动）' };
+    return null;
+  }
+
   function latencyTone(value) {
     if (value === null) return ' is-failed';
     if (!Number.isInteger(value)) return '';
@@ -722,6 +748,24 @@
   function sortedNodes() {
     const sort = $('node-sort')?.value;
     const order = new Map((state?.node_order || []).map((key, i) => [key, i]));
+    if (sort === 'stability') {
+      const tuple = (node) => {
+        const name = nodeName(node);
+        const speed = nodeSpeedResults.get(name);
+        const loss = typeof speed?.loss_pct === 'number' && Number.isFinite(speed.loss_pct) ? speed.loss_pct : Infinity;
+        const jitter = typeof speed?.jitter_ms === 'number' && Number.isFinite(speed.jitter_ms) ? speed.jitter_ms : Infinity;
+        const rawDelay = nodeResults.get(name);
+        const delay = Number.isInteger(rawDelay) ? rawDelay : Infinity;
+        return [loss, jitter, delay, order.get(name) ?? Infinity];
+      };
+      return [...(state?.nodes || [])].sort((a, b) => {
+        const left = tuple(a), right = tuple(b);
+        for (let i = 0; i < left.length; i++) {
+          if (left[i] !== right[i]) return left[i] - right[i];
+        }
+        return 0;
+      });
+    }
     const rank = node => {
       const name = nodeName(node);
       if (sort === 'delay') return nodeResults.get(name) ?? Infinity;
@@ -756,8 +800,31 @@
       select.append(textElement('strong', '', name), textElement('span', 'node-card-sub', selected ? `${type || '节点'} · 当前使用` : (type || '点击选择')));
       const speed = nodeSpeedResults.get(name);
       if (speedtestingNodes.has(name)) {
-        select.append(textElement('span', 'node-card-metrics', '正在测速（下载/上传峰值）…'));
+        select.append(textElement('span', 'node-card-metrics is-pending', '正在测速与稳定性检测…'));
       } else if (speed) {
+        const telemetry = textElement('div', 'node-card-telemetry');
+        const hasLoss = typeof speed.loss_pct === 'number' && Number.isFinite(speed.loss_pct);
+        const hasJitter = typeof speed.jitter_ms === 'number' && Number.isFinite(speed.jitter_ms);
+        const kindMeta = probeKindMeta(speed.probe_kind);
+        if (hasLoss || hasJitter) {
+          const stabilityRow = textElement('div', 'node-stability-row');
+          if (hasLoss) {
+            const lossEl = textElement('span', `metric-pill metric-loss${lossTone(speed.loss_pct)}`, `丢包 ${formatLoss(speed.loss_pct)}`);
+            if (kindMeta) lossEl.title = kindMeta.title;
+            stabilityRow.append(lossEl);
+          }
+          if (hasJitter) {
+            const jitterEl = textElement('span', 'metric-chip metric-jitter', `抖动 ${formatJitter(speed.jitter_ms)}`);
+            if (kindMeta) jitterEl.title = kindMeta.title;
+            stabilityRow.append(jitterEl);
+          }
+          if (kindMeta) {
+            const kindEl = textElement('span', 'metric-kind', kindMeta.tag);
+            kindEl.title = kindMeta.title;
+            stabilityRow.append(kindEl);
+          }
+          telemetry.append(stabilityRow);
+        }
         const failed = !speed.reachable || (speed.download_peak_mbps == null && speed.upload_peak_mbps == null);
         const text = failed
           ? '峰值测速失败'
@@ -766,7 +833,8 @@
         if (!failed && (speed.download_avg_mbps != null || speed.upload_avg_mbps != null)) {
           metricsEl.title = `均值：下载 ${formatMbps(speed.download_avg_mbps)} · 上传 ${formatMbps(speed.upload_avg_mbps)}`;
         }
-        select.append(metricsEl);
+        telemetry.append(metricsEl);
+        select.append(telemetry);
       }
       select.addEventListener('click', () => { if (!selected) mutate('/api/node', { body: { name } }); });
       card.draggable = true;
@@ -800,7 +868,7 @@
       const speedButton = textElement('button', `node-card-speedtest${speedFailed ? ' is-failed' : ''}`, speedLabel);
       speedButton.type = 'button';
       speedButton.dataset.node = name;
-      speedButton.title = `通过本机独立测速通道测试 ${name} 的下载与上传峰值速度，不影响当前使用的节点`;
+      speedButton.title = `测试 ${name} 的丢包率、抖动与下载/上传峰值速度，不影响当前使用的节点`;
       speedButton.addEventListener('click', () => speedtestNode(name));
       actions.append(test, speedButton);
       card.append(select, actions);
@@ -851,7 +919,7 @@
       nodeSpeedResults.set(name, result);
     } catch (error) {
       if (epoch !== measurementEpoch) return;
-      nodeSpeedResults.set(name, { reachable: false, download_peak_mbps: null, upload_peak_mbps: null });
+      nodeSpeedResults.set(name, { reachable: false, download_peak_mbps: null, upload_peak_mbps: null, loss_pct: null, jitter_ms: null, probe_kind: null });
       showError(error.message || '节点峰值测速失败');
     } finally {
       speedtestingNodes.delete(name);
@@ -989,7 +1057,7 @@
     ui.configState.className = `pill ${state.imported ? 'pill-ready' : ''}`;
     if (document.activeElement !== ui.core) ui.core.value = state.core_path || '';
     renderNodes();
-    ui.nodeHint.textContent = '拖动节点或按 Alt + ↑ ↓ 调整顺序。' + (state.running ? '点击卡片切换节点；延迟测 Google 204，测速经本机独立测速通道测下载/上传峰值（Mbps），不切换当前正在使用的节点。' : '点击卡片选择节点；启动核心后可测试延迟与下载/上传峰值速度。');
+    ui.nodeHint.textContent = '拖动节点或按 Alt + ↑ ↓ 调整顺序。' + (state.running ? '点击卡片切换节点；延迟测 Google 204，测速同步检测丢包率、抖动与下载/上传峰值（Mbps），不切换当前正在使用的节点。' : '点击卡片选择节点；启动核心后可测试延迟、丢包/抖动与下载/上传峰值速度。');
     ui.proxy.textContent = state.proxy_url || '等待配置';
     const ports = state.ports || {};
     const portParts = [];

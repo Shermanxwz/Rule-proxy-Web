@@ -20,6 +20,7 @@ import java.io.File
 import java.io.IOException
 import java.net.Inet4Address
 import java.net.Inet6Address
+import java.net.Socket
 import java.time.LocalDate
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
@@ -102,6 +103,7 @@ class VpnHost : Service() {
     }
     internal fun managed()=tunnel?.managed()==true
     internal fun locked()=tunnel?.locked()==true
+    internal fun protect(socket: Socket): Boolean = tunnel?.protect(socket)==true
     internal fun underlying(network: Network?): Boolean =
         tunnel?.setUnderlyingNetworks(listOfNotNull(network).toTypedArray())==true
     internal fun establish(policy: Policy,network: Network?)=checkNotNull(tunnel).establish(policy,network)

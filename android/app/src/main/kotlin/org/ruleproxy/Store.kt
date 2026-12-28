@@ -447,6 +447,9 @@ internal object Store {
         if (probes?.isCompleted==false) return
         val api = core ?: return
         val rev = generation
+        val nodesByName = profile?.nodes?.associateBy { it.name }.orEmpty()
+        val useVpnProtect = mode == Mode.VPN && !independent
+        val prefer6Override = if ("prefer" in options && "ipv6" in options) "ipv6-prefer" else null
         api.cancelled.set(false)
         val gate = Semaphore(if (speed) 1 else 8)
         var done=0
@@ -458,7 +461,14 @@ internal object Store {
                         gate.withPermit {
                             val value = withContext(Dispatchers.IO) {
                                 runCatching {
-                                    if (speed) api.speed(name) else Measurement(api.delay(name))
+                                    if (speed) api.speed(
+                                        name = name,
+                                        node = nodesByName[name],
+                                        tcpProber = if (useVpnProtect) { host, port, ipVersion ->
+                                            EngineLink.probeTcpBlocking(host, port, ipVersion) { api.cancelled.get() }
+                                        } else null,
+                                        ipVersionOverride = prefer6Override,
+                                    ) else Measurement(api.delay(name))
                                 }.getOrDefault(Measurement(null))
                             }
                             ensureActive()
