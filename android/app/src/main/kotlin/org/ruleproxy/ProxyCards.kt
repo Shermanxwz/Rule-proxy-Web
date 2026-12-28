@@ -164,7 +164,8 @@ internal fun Proxies(navigate:(Int)->Unit) {
                             Text(label,color=if (index==sort) accent else palette.onSurface,
                                 fontWeight=if (index==sort) FontWeight.SemiBold else FontWeight.Normal)
                         },onClick={ sort=index; menu=false; list.requestScrollToItem(0) },
-                            trailingIcon={ if (sort==index) Symbol(Mark.Check,accent) })
+                            trailingIcon={ if (sort==index) Symbol(Mark.Check,accent) }
+                        )
                     }
                     if (sort!=0) {
                         HorizontalDivider()
@@ -289,7 +290,7 @@ private fun ProxyCard(name: String, kind: String, active: Boolean, m: Measuremen
                 if (!running && m!=null) {
                     Symbol(Mark.Pulse,delayColor,Modifier.size(15.dp))
                     Spacer(Modifier.width(5.dp))
-                    Text(ms?.let { "$it ms" } ?: text("失败","Failed"),color=delayColor,fontSize=13.sp,lineHeight=18.sp,style=tnum)
+                    Text(ms?.let { "$it ms" } ?: if (m?.errorKind == "node_unreachable") text("不可达","Unreachable") else text("失败","Failed"),color=delayColor,fontSize=13.sp,lineHeight=18.sp,style=tnum)
                 }
                 if (running) TextButton(onClick={ Store.test(false,listOf(name)) },enabled=ready,
                     contentPadding=PaddingValues(horizontal=6.dp),modifier=Modifier.heightIn(min=48.dp)) {
@@ -298,6 +299,7 @@ private fun ProxyCard(name: String, kind: String, active: Boolean, m: Measuremen
                     Text(when {
                         ms!=null -> "$ms ms"
                         m==null -> text("测延迟","Latency")
+                        m.errorKind == "node_unreachable" -> text("不可达","Unreachable")
                         else -> text("失败","Failed")
                     },color=delayColor,fontSize=13.sp,lineHeight=18.sp,fontWeight=FontWeight.Medium,style=tnum)
                 }

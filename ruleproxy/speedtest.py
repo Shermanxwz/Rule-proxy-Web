@@ -24,15 +24,37 @@ SPEEDTEST_HOST = "speed.cloudflare.com"
 SPEEDTEST_PORT = 443
 DOWNLOAD_PATH = "/__down?bytes=26214400"  # 25 MiB cap per stream
 UPLOAD_PATH = "/__up"
+SPEEDTEST_USER_AGENT = "Mozilla/5.0 (compatible; RuleProxy/1.0)"
+DOWNLOAD_TARGETS: tuple[tuple[str, int, str], ...] = (
+    (SPEEDTEST_HOST, SPEEDTEST_PORT, DOWNLOAD_PATH),
+    ("proof.ovh.net", 443, "/files/10Mb.dat"),
+    ("cachefly.cachefly.net", 443, "/10mb.test"),
+)
+UPLOAD_TARGETS: tuple[tuple[str, int, str], ...] = (
+    (SPEEDTEST_HOST, SPEEDTEST_PORT, UPLOAD_PATH),
+)
 DOWNLOAD_STREAMS = 2
 UPLOAD_STREAMS = 2
 DOWNLOAD_SECONDS = 4.0
 UPLOAD_SECONDS = 4.0
 CHUNK_SIZE = 65536
+PARTIAL_MIN_BYTES = 64 * 1024
 WINDOW_SECONDS = 0.5
 WARMUP_SECONDS = 0.25
 UPLOAD_BUFFER_SKIP_BYTES = 512 * 1024
 UPLOAD_MAX_BYTES_PER_STREAM = 16 * 1024 * 1024
+UPLOAD_CHUNK_SIZES: tuple[int, ...] = (
+    128 * 1024,
+    256 * 1024,
+    512 * 1024,
+    1024 * 1024,
+    2 * 1024 * 1024,
+)
+UPLOAD_SCALE_THRESHOLD_SECONDS = 0.5
+UPLOAD_MAX_RESPONSE_DRAIN_BYTES = 64 * 1024
+PRIMARY_RETRIES = 1
+NON_RETRYABLE_PRIMARY_ERRORS = frozenset({"proxy_auth", "forbidden", "rate_limited"})
+MAX_STREAM_WALL_CAP = 10.0
 CONNECT_TIMEOUT = 10.0
 
 PURE_UDP_TYPES = frozenset({"hysteria", "hysteria2", "tuic", "wireguard"})
@@ -51,14 +73,74 @@ SYN_RETRANSMIT_FLOOR_MS = 950.0
 SYN_RETRANSMIT_FAST_BASELINE_MS = 350.0
 SYN_RETRANSMIT_RATIO = 3.0
 
-_UPLOAD_CHUNK = b"0" * CHUNK_SIZE
-_UPLOAD_FRAME = f"{CHUNK_SIZE:x}\r\n".encode("ascii") + _UPLOAD_CHUNK + b"\r\n"
+_UPLOAD_POOL = memoryview(b"0" * max(UPLOAD_CHUNK_SIZES))
 
 
 def _proxy_auth_header(auth: tuple[str, str]) -> str:
     user, password = auth
     token = base64.b64encode(f"{user}:{password}".encode("utf-8")).decode("ascii")
     return "Basic " + token
+
+
+def _classify_status(status: int) -> str:
+    if status == 429:
+        return "rate_limited"
+    if status == 403:
+        return "forbidden"
+    if status == 407:
+        return "proxy_auth"
+    return f"http_{status}"
+
+
+def _classify_exception(exc: BaseException) -> str:
+    if isinstance(exc, (TimeoutError, socket.timeout)):
+        return "timeout"
+    if isinstance(exc, (ConnectionResetError, BrokenPipeError, http.client.IncompleteRead, http.client.RemoteDisconnected, ssl.SSLError)):
+        return "reset"
+    if isinstance(exc, OSError):
+        msg = str(exc).lower()
+        if "407" in msg:
+            return "proxy_auth"
+        if "timed out" in msg:
+            return "timeout"
+        if "reset" in msg or "broken pipe" in msg or "eof" in msg:
+            return "reset"
+        return "connect_error"
+    return f"err_{type(exc).__name__.lower()}"
+
+
+def _drain_response(response: http.client.HTTPResponse, limit: int = UPLOAD_MAX_RESPONSE_DRAIN_BYTES) -> bool:
+    """Drain a small response body so keep-alive connections remain clean.
+
+    Returns True only when EOF is reached within ``limit`` bytes; otherwise
+    returns False so the caller closes and discards the connection.
+    """
+    drained = 0
+    while drained <= limit:
+        step = min(CHUNK_SIZE, limit - drained + 1)
+        chunk = response.read(step)
+        if not chunk:
+            return True
+        drained += len(chunk)
+    return False
+
+
+def _resolve_targets(
+    default_targets: tuple[tuple[str, int, str], ...],
+    host: str | None,
+    port: int | None,
+    path: str | None,
+    targets: tuple[tuple[str, int, str], ...] | list[tuple[str, int, str]] | None,
+) -> list[tuple[str, int, str]]:
+    if targets is not None:
+        return list(targets)
+    if host is not None or port is not None or path is not None:
+        return [(
+            host if host is not None else default_targets[0][0],
+            port if port is not None else default_targets[0][1],
+            path if path is not None else default_targets[0][2],
+        )]
+    return list(default_targets)
 
 
 def compute_loss_jitter_stats(
@@ -276,7 +358,7 @@ def measure_tunnel_loss_jitter(
                 path,
                 headers={
                     "Host": host,
-                    "User-Agent": "RuleProxy-Speedtest/1.0",
+                    "User-Agent": SPEEDTEST_USER_AGENT,
                     "Connection": "close",
                 },
             )
@@ -417,29 +499,32 @@ def _open_tunnel(
     return conn
 
 
-def measure_download(
+def _measure_download_target(
     proxy_port: int,
     proxy_auth: tuple[str, str],
+    host: str,
+    port: int,
+    path: str,
     *,
-    host: str = SPEEDTEST_HOST,
-    port: int = SPEEDTEST_PORT,
-    path: str = DOWNLOAD_PATH,
-    streams: int = DOWNLOAD_STREAMS,
-    duration: float = DOWNLOAD_SECONDS,
-    timeout: float = CONNECT_TIMEOUT,
-    ssl_context: ssl.SSLContext | None = None,
-    use_tls: bool = True,
+    streams: int,
+    duration: float,
+    timeout: float,
+    ssl_context: ssl.SSLContext | None,
+    use_tls: bool,
+    partial_min_bytes: int = PARTIAL_MIN_BYTES,
 ) -> dict[str, Any]:
-    """Measure peak and average download throughput (Mbps) through the local proxy."""
     meter = _PeakMeter()
     start_lock = threading.Lock()
     body_start: list[float] = []
     body_end: list[float] = []
-    deadline_holder: list[float] = []
     ok_streams = [0]
+    errors: list[str] = []
 
     def worker() -> None:
         conn = None
+        received_bytes = 0
+        got_ok_status = False
+        eof_reached = False
         try:
             conn = _open_tunnel(
                 proxy_port, proxy_auth, host, port,
@@ -447,36 +532,50 @@ def measure_download(
             )
             conn.request("GET", path, headers={
                 "Host": host,
-                "User-Agent": "RuleProxy-Speedtest/1.0",
+                "User-Agent": SPEEDTEST_USER_AGENT,
                 "Accept-Encoding": "identity",
                 "Cache-Control": "no-store",
             })
             response = conn.getresponse()
             if not 200 <= response.status < 300:
+                with start_lock:
+                    errors.append(_classify_status(response.status))
                 return
-            now = time.monotonic()
+            got_ok_status = True
+            stream_start = time.monotonic()
             with start_lock:
                 if not body_start:
-                    body_start.append(now)
-                    deadline_holder.append(now + duration)
-                    meter.mark_start(now)
-                deadline = deadline_holder[0]
-            received_any = False
+                    body_start.append(stream_start)
+                    meter.mark_start(stream_start)
+                overall_cap = body_start[0] + max(duration * 2.0, MAX_STREAM_WALL_CAP)
+            # Each stream gets its own fair sampling window bounded by overall_cap.
+            deadline = min(stream_start + duration, overall_cap)
             while time.monotonic() < deadline:
                 chunk = response.read(CHUNK_SIZE)
                 if not chunk:
+                    # http.client.HTTPResponse.read(amt) returns b"" on premature TCP EOF
+                    # while response.length still tracks unread Content-Length bytes.
+                    if response.length is not None and response.length > 0:
+                        with start_lock:
+                            errors.append("reset")
+                    else:
+                        eof_reached = True
                     break
-                received_any = True
+                received_bytes += len(chunk)
                 stamp = time.monotonic()
                 meter.record(len(chunk), stamp)
-            if received_any:
+        except Exception as exc:
+            with start_lock:
+                errors.append(_classify_exception(exc))
+        finally:
+            if got_ok_status and (received_bytes >= partial_min_bytes or (eof_reached and received_bytes > 0)):
                 end_stamp = time.monotonic()
                 with start_lock:
                     ok_streams[0] += 1
                     body_end.append(end_stamp)
-        except Exception:
-            pass
-        finally:
+            elif got_ok_status and received_bytes == 0:
+                with start_lock:
+                    errors.append("empty")
             if conn is not None:
                 try:
                     conn.close()
@@ -490,7 +589,15 @@ def measure_download(
 
     total_bytes = meter.total_bytes
     if ok_streams[0] == 0 or total_bytes <= 0 or not body_start or not body_end:
-        return {"ok": False, "peak_mbps": None, "avg_mbps": None, "bytes": 0, "elapsed": 0.0}
+        return {
+            "ok": False,
+            "peak_mbps": None,
+            "avg_mbps": None,
+            "bytes": 0,
+            "elapsed": 0.0,
+            "source": host,
+            "error": errors[-1] if errors else "empty",
+        }
     elapsed = max(max(body_end) - body_start[0], 0.05)
     avg_mbps = total_bytes * 8.0 / elapsed / 1_000_000.0
     peak_mbps = meter.peak_mbps(avg_mbps=avg_mbps)
@@ -500,74 +607,160 @@ def measure_download(
         "avg_mbps": round(avg_mbps, 1),
         "bytes": total_bytes,
         "elapsed": round(elapsed, 2),
+        "source": host,
+        "error": None,
     }
 
 
-def measure_upload(
+def measure_download(
     proxy_port: int,
     proxy_auth: tuple[str, str],
     *,
-    host: str = SPEEDTEST_HOST,
-    port: int = SPEEDTEST_PORT,
-    path: str = UPLOAD_PATH,
-    streams: int = UPLOAD_STREAMS,
-    duration: float = UPLOAD_SECONDS,
-    max_bytes_per_stream: int = UPLOAD_MAX_BYTES_PER_STREAM,
-    buffer_skip_bytes: int = UPLOAD_BUFFER_SKIP_BYTES,
+    host: str | None = None,
+    port: int | None = None,
+    path: str | None = None,
+    targets: tuple[tuple[str, int, str], ...] | list[tuple[str, int, str]] | None = None,
+    streams: int = DOWNLOAD_STREAMS,
+    duration: float = DOWNLOAD_SECONDS,
     timeout: float = CONNECT_TIMEOUT,
     ssl_context: ssl.SSLContext | None = None,
     use_tls: bool = True,
+    partial_min_bytes: int = PARTIAL_MIN_BYTES,
 ) -> dict[str, Any]:
-    """Measure server-confirmed peak and average upload throughput (Mbps)."""
+    """Measure peak and average download throughput (Mbps) with retry and fallback endpoints."""
+    candidates = _resolve_targets(DOWNLOAD_TARGETS, host, port, path, targets)
+    last_error = "empty"
+    last_source = candidates[0][0] if candidates else None
+    for idx, (cand_host, cand_port, cand_path) in enumerate(candidates):
+        attempts = 1 + PRIMARY_RETRIES if idx == 0 else 1
+        for _ in range(attempts):
+            res = _measure_download_target(
+                proxy_port,
+                proxy_auth,
+                cand_host,
+                cand_port,
+                cand_path,
+                streams=streams,
+                duration=duration,
+                timeout=timeout,
+                ssl_context=ssl_context,
+                use_tls=use_tls,
+                partial_min_bytes=partial_min_bytes,
+            )
+            if res["ok"]:
+                return res
+            last_error = res.get("error") or last_error
+            last_source = cand_host
+            if last_error == "proxy_auth":
+                return res
+            if last_error in NON_RETRYABLE_PRIMARY_ERRORS:
+                break
+    return {
+        "ok": False,
+        "peak_mbps": None,
+        "avg_mbps": None,
+        "bytes": 0,
+        "elapsed": 0.0,
+        "source": last_source,
+        "error": last_error,
+    }
+
+
+def _measure_upload_target(
+    proxy_port: int,
+    proxy_auth: tuple[str, str],
+    host: str,
+    port: int,
+    path: str,
+    *,
+    streams: int,
+    duration: float,
+    max_bytes_per_stream: int,
+    buffer_skip_bytes: int,
+    timeout: float,
+    ssl_context: ssl.SSLContext | None,
+    use_tls: bool,
+) -> dict[str, Any]:
     meter = _PeakMeter()
     state_lock = threading.Lock()
     send_start: list[float] = []
     ack_end: list[float] = []
-    deadline_holder: list[float] = []
     acked_bytes = [0]
     ok_streams = [0]
+    errors: list[str] = []
 
     def worker() -> None:
+        chunk_idx = 0
+        stream_acked = 0
         conn = None
+        stream_started: float | None = None
+        deadline = time.monotonic() + max(duration * 2.0, MAX_STREAM_WALL_CAP)
         try:
-            conn = _open_tunnel(
-                proxy_port, proxy_auth, host, port,
-                timeout=timeout, ssl_context=ssl_context, use_tls=use_tls,
-            )
-            conn.putrequest("POST", path)
-            conn.putheader("Host", host)
-            conn.putheader("User-Agent", "RuleProxy-Speedtest/1.0")
-            conn.putheader("Content-Type", "application/octet-stream")
-            conn.putheader("Transfer-Encoding", "chunked")
-            conn.putheader("Connection", "close")
-            conn.endheaders()
-
-            now = time.monotonic()
-            with state_lock:
-                if not send_start:
-                    send_start.append(now)
-                    deadline_holder.append(now + duration)
-                deadline = deadline_holder[0]
-
-            sent = 0
-            while sent < max_bytes_per_stream and time.monotonic() < deadline:
-                conn.send(_UPLOAD_FRAME)
-                sent += CHUNK_SIZE
-                if sent > buffer_skip_bytes:
-                    meter.record(CHUNK_SIZE, time.monotonic())
-            conn.send(b"0\r\n\r\n")
-            response = conn.getresponse()
-            response.read(4096)
-            if not 200 <= response.status < 300:
-                return
-            done_at = time.monotonic()
-            with state_lock:
-                ok_streams[0] += 1
-                acked_bytes[0] += sent
-                ack_end.append(done_at)
-        except Exception:
-            pass
+            while stream_acked < max_bytes_per_stream and time.monotonic() < deadline:
+                chunk_size = min(UPLOAD_CHUNK_SIZES[chunk_idx], max_bytes_per_stream - stream_acked)
+                if chunk_size <= 0:
+                    break
+                payload = _UPLOAD_POOL[:chunk_size]
+                try:
+                    if conn is None:
+                        conn = _open_tunnel(
+                            proxy_port, proxy_auth, host, port,
+                            timeout=timeout, ssl_context=ssl_context, use_tls=use_tls,
+                        )
+                        # Establish TCP+TLS tunnel before starting the upload timing baseline.
+                        conn.connect()
+                    round_start = time.monotonic()
+                    if stream_started is None:
+                        stream_started = round_start
+                        with state_lock:
+                            if not send_start:
+                                send_start.append(round_start)
+                                meter.mark_start(round_start)
+                            overall_cap = send_start[0] + max(duration * 2.0, MAX_STREAM_WALL_CAP)
+                        deadline = min(stream_started + duration, overall_cap)
+                    conn.request(
+                        "POST",
+                        path,
+                        body=payload,
+                        headers={
+                            "Host": host,
+                            "User-Agent": SPEEDTEST_USER_AGENT,
+                            "Content-Type": "application/octet-stream",
+                            "Content-Length": str(chunk_size),
+                            "Connection": "keep-alive",
+                        },
+                    )
+                    response = conn.getresponse()
+                    drained = _drain_response(response, UPLOAD_MAX_RESPONSE_DRAIN_BYTES)
+                    if not 200 <= response.status < 300:
+                        with state_lock:
+                            errors.append(_classify_status(response.status))
+                        break
+                    done_at = time.monotonic()
+                    stream_acked += chunk_size
+                    meter.record(chunk_size, done_at)
+                    with state_lock:
+                        acked_bytes[0] += chunk_size
+                        ack_end.append(done_at)
+                    if (done_at - round_start) < UPLOAD_SCALE_THRESHOLD_SECONDS and chunk_idx + 1 < len(UPLOAD_CHUNK_SIZES):
+                        chunk_idx += 1
+                    if response.will_close or not drained:
+                        conn.close()
+                        conn = None
+                except Exception as exc:
+                    with state_lock:
+                        errors.append(_classify_exception(exc))
+                    if conn is not None:
+                        try:
+                            conn.close()
+                        except Exception:
+                            pass
+                        conn = None
+                    break
         finally:
+            if stream_acked > 0:
+                with state_lock:
+                    ok_streams[0] += 1
             if conn is not None:
                 try:
                     conn.close()
@@ -581,7 +774,15 @@ def measure_upload(
 
     total_bytes = acked_bytes[0]
     if ok_streams[0] == 0 or total_bytes <= 0 or not send_start or not ack_end:
-        return {"ok": False, "peak_mbps": None, "avg_mbps": None, "bytes": 0, "elapsed": 0.0}
+        return {
+            "ok": False,
+            "peak_mbps": None,
+            "avg_mbps": None,
+            "bytes": 0,
+            "elapsed": 0.0,
+            "source": host,
+            "error": errors[-1] if errors else "empty",
+        }
     elapsed = max(max(ack_end) - send_start[0], 0.05)
     avg_mbps = total_bytes * 8.0 / elapsed / 1_000_000.0
     raw_peak = meter.peak_mbps(avg_mbps=avg_mbps)
@@ -596,6 +797,64 @@ def measure_upload(
         "avg_mbps": round(avg_mbps, 1),
         "bytes": total_bytes,
         "elapsed": round(elapsed, 2),
+        "source": host,
+        "error": None,
+    }
+
+
+def measure_upload(
+    proxy_port: int,
+    proxy_auth: tuple[str, str],
+    *,
+    host: str | None = None,
+    port: int | None = None,
+    path: str | None = None,
+    targets: tuple[tuple[str, int, str], ...] | list[tuple[str, int, str]] | None = None,
+    streams: int = UPLOAD_STREAMS,
+    duration: float = UPLOAD_SECONDS,
+    max_bytes_per_stream: int = UPLOAD_MAX_BYTES_PER_STREAM,
+    buffer_skip_bytes: int = UPLOAD_BUFFER_SKIP_BYTES,
+    timeout: float = CONNECT_TIMEOUT,
+    ssl_context: ssl.SSLContext | None = None,
+    use_tls: bool = True,
+) -> dict[str, Any]:
+    """Measure server-confirmed peak and average upload throughput (Mbps) with adaptive fixed-length chunks."""
+    candidates = _resolve_targets(UPLOAD_TARGETS, host, port, path, targets)
+    last_error = "empty"
+    last_source = candidates[0][0] if candidates else None
+    for idx, (cand_host, cand_port, cand_path) in enumerate(candidates):
+        attempts = 1 + PRIMARY_RETRIES if idx == 0 else 1
+        for _ in range(attempts):
+            res = _measure_upload_target(
+                proxy_port,
+                proxy_auth,
+                cand_host,
+                cand_port,
+                cand_path,
+                streams=streams,
+                duration=duration,
+                max_bytes_per_stream=max_bytes_per_stream,
+                buffer_skip_bytes=buffer_skip_bytes,
+                timeout=timeout,
+                ssl_context=ssl_context,
+                use_tls=use_tls,
+            )
+            if res["ok"]:
+                return res
+            last_error = res.get("error") or last_error
+            last_source = cand_host
+            if last_error == "proxy_auth":
+                return res
+            if last_error in NON_RETRYABLE_PRIMARY_ERRORS:
+                break
+    return {
+        "ok": False,
+        "peak_mbps": None,
+        "avg_mbps": None,
+        "bytes": 0,
+        "elapsed": 0.0,
+        "source": last_source,
+        "error": last_error,
     }
 
 
@@ -611,4 +870,8 @@ def run_speedtest(proxy_port: int, proxy_auth: tuple[str, str], **kwargs: Any) -
         "upload_avg_mbps": up["avg_mbps"],
         "download_bytes": down["bytes"],
         "upload_bytes": up["bytes"],
+        "download_source": down.get("source"),
+        "upload_source": up.get("source"),
+        "download_error": down.get("error"),
+        "upload_error": up.get("error"),
     }

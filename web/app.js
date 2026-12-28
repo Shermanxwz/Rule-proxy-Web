@@ -672,6 +672,20 @@
     return typeof value === 'number' && Number.isFinite(value) && value > 0 ? `${value.toFixed(1)} Mbps` : '失败';
   }
 
+  function speedErrorHint(code) {
+    if (!code) return '';
+    const map = {
+      timeout: '超时',
+      reset: '连接中断',
+      rate_limited: '限流',
+      forbidden: '被拒',
+      proxy_auth: '认证失败',
+      connect_error: '连接失败',
+      empty: '无数据',
+    };
+    return map[code] || String(code);
+  }
+
   function formatLoss(value) {
     if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return '—';
     return `${Math.abs(value - Math.round(value)) < 0.05 ? Math.round(value) : value.toFixed(1)}%`;
@@ -826,13 +840,22 @@
           telemetry.append(stabilityRow);
         }
         const failed = !speed.reachable || (speed.download_peak_mbps == null && speed.upload_peak_mbps == null);
+        const unreachable = speed.error_kind === 'node_unreachable';
         const text = failed
-          ? '峰值测速失败'
+          ? (unreachable ? '节点不可达' : '峰值测速失败')
           : `↓ ${formatMbps(speed.download_peak_mbps)} · ↑ ${formatMbps(speed.upload_peak_mbps)}`;
         const metricsEl = textElement('span', `node-card-metrics${failed ? ' is-failed' : ''}`, text);
+        const detailParts = [];
         if (!failed && (speed.download_avg_mbps != null || speed.upload_avg_mbps != null)) {
-          metricsEl.title = `均值：下载 ${formatMbps(speed.download_avg_mbps)} · 上传 ${formatMbps(speed.upload_avg_mbps)}`;
+          detailParts.push(`均值：下载 ${formatMbps(speed.download_avg_mbps)} · 上传 ${formatMbps(speed.upload_avg_mbps)}`);
         }
+        if (unreachable) {
+          detailParts.push('延迟探测重试后仍不可达，未执行带宽测速');
+        } else {
+          if (speed.download_error) detailParts.push(`下载异常：${speedErrorHint(speed.download_error)}`);
+          if (speed.upload_error) detailParts.push(`上传异常：${speedErrorHint(speed.upload_error)}`);
+        }
+        if (detailParts.length) metricsEl.title = detailParts.join('；');
         telemetry.append(metricsEl);
         select.append(telemetry);
       }
@@ -857,7 +880,7 @@
       });
       const actions = textElement('div', 'node-card-actions');
       const result = nodeResults.get(name);
-      const label = testingNodes.has(name) ? '测试中…' : result === null ? '失败' : Number.isInteger(result) ? `${result} ms` : '延迟';
+      const label = testingNodes.has(name) ? '测试中…' : result === null ? (speed?.error_kind === 'node_unreachable' ? '不可达' : '失败') : Number.isInteger(result) ? `${result} ms` : '延迟';
       const test = textElement('button', `node-card-test${latencyTone(result)}`, label);
       test.type = 'button';
       test.dataset.node = name;
@@ -919,7 +942,7 @@
       nodeSpeedResults.set(name, result);
     } catch (error) {
       if (epoch !== measurementEpoch) return;
-      nodeSpeedResults.set(name, { reachable: false, download_peak_mbps: null, upload_peak_mbps: null, loss_pct: null, jitter_ms: null, probe_kind: null });
+      nodeSpeedResults.set(name, { reachable: false, download_peak_mbps: null, upload_peak_mbps: null, loss_pct: null, jitter_ms: null, probe_kind: null, error_kind: 'speedtest_failed' });
       showError(error.message || '节点峰值测速失败');
     } finally {
       speedtestingNodes.delete(name);

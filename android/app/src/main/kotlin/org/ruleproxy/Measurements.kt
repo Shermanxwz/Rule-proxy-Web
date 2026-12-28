@@ -20,6 +20,8 @@ import kotlin.math.round
 import okhttp3.Call
 import okhttp3.ConnectionPool
 import okhttp3.Credentials
+import okhttp3.EventListener
+import okhttp3.OkHttpClient
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
@@ -37,7 +39,53 @@ internal data class Measurement(
     val lossPct: Double? = null,
     val jitterMs: Double? = null,
     val probeKind: String? = null,
+    val downError: String? = null,
+    val upError: String? = null,
+    val errorKind: String? = null,
 )
+
+internal const val SPEEDTEST_USER_AGENT = "Mozilla/5.0 (compatible; RuleProxy/1.0)"
+internal const val PARTIAL_MIN_BYTES = 64L * 1024L
+internal val UPLOAD_CHUNK_SIZES = intArrayOf(
+    128 * 1024,
+    256 * 1024,
+    512 * 1024,
+    1024 * 1024,
+    2 * 1024 * 1024,
+)
+internal const val UPLOAD_SCALE_THRESHOLD_NS = 500_000_000L
+internal const val UPLOAD_MAX_BYTES_PER_STREAM = 16L * 1024L * 1024L
+internal const val UPLOAD_MAX_RESPONSE_DRAIN_BYTES = 64L * 1024L
+
+internal fun shouldRetryPrimary(error: String?): Boolean =
+    error != "proxy_auth" && error != "forbidden" && error != "rate_limited"
+
+internal fun classifySpeedtestError(statusCode: Int? = null, error: Throwable? = null): String {
+    if (statusCode != null) {
+        return when (statusCode) {
+            429 -> "rate_limited"
+            403 -> "forbidden"
+            407 -> "proxy_auth"
+            else -> "http_$statusCode"
+        }
+    }
+    val msg = error?.message?.lowercase().orEmpty()
+    return when {
+        error is java.net.SocketTimeoutException || error is java.io.InterruptedIOException && "timeout" in msg -> "timeout"
+        "407" in msg -> "proxy_auth"
+        "timeout" in msg || "timed out" in msg -> "timeout"
+        "reset" in msg || "broken pipe" in msg || "eof" in msg || error is java.io.EOFException || error is javax.net.ssl.SSLException -> "reset"
+        error != null -> "err_${error.javaClass.simpleName.lowercase()}"
+        else -> "empty"
+    }
+}
+
+internal fun shouldSettlePartialDownload(
+    cancelled: Boolean,
+    receivedBytes: Long,
+    eofReached: Boolean,
+    minPartialBytes: Long = PARTIAL_MIN_BYTES,
+): Boolean = !cancelled && (receivedBytes >= minPartialBytes || (eofReached && receivedBytes > 0L))
 
 internal data class StabilityResult(
     val lossPct: Double?,
@@ -220,7 +268,12 @@ internal class Core(val ports: Control) {
         .proxyAuthenticator { _, response ->
             if (response.request.header("Proxy-Authorization")!=null) null
             else response.request.newBuilder().header("Proxy-Authorization",auth).build()
-        }.connectionPool(ConnectionPool(0,1,TimeUnit.SECONDS)).build()
+        }
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .writeTimeout(12, TimeUnit.SECONDS)
+        .callTimeout(20, TimeUnit.SECONDS)
+        .connectionPool(ConnectionPool(0,1,TimeUnit.SECONDS)).build()
 
     fun cancel() {
         cancelled.set(true)
@@ -361,67 +414,159 @@ internal class Core(val ports: Control) {
         }
     }
 
-    private fun stream(upload: Boolean, meter: Meter) {
+    private fun streamDownload(url: String, meter: Meter): String? {
         check(!cancelled.get())
         val buffer = ByteArray(65536)
-        var sent = 0L
-        val request = Request.Builder().header("Connection","close").header("Accept-Encoding","identity")
-            .header("Cache-Control","no-store").header("User-Agent","RuleProxy-Speedtest/1.0")
-        val url = if (upload) Targets.up else Targets.down
-        request.url(url)
+        val request = Request.Builder()
+            .url(url)
+            .header("Connection", "close")
+            .header("Accept-Encoding", "identity")
+            .header("Cache-Control", "no-store")
+            .header("User-Agent", SPEEDTEST_USER_AGENT)
         // Plain HTTP is restricted to the emulator fixture. HTTPS authorizes the CONNECT only.
-        if (BuildConfig.DEBUG && !url.toHttpUrl().isHttps) request.header("Proxy-Authorization",auth)
-        if (upload) request.post(object : RequestBody() {
-            override fun contentType() = "application/octet-stream".toMediaType()
-            override fun isOneShot() = true
-            override fun writeTo(sink: BufferedSink) {
-                val deadline = meter.start(true)
-                while (sent < 16 * 1024 * 1024 && System.nanoTime() < deadline) {
-                    check(!cancelled.get())
-                    sink.write(buffer)
-                    sent += buffer.size
-                    if (sent > 512 * 1024) meter.record(buffer.size)
-                }
+        if (BuildConfig.DEBUG && !url.toHttpUrl().isHttps) request.header("Proxy-Authorization", auth)
+        return measured(tunnel.newCall(request.build())) { response ->
+            if (!response.isSuccessful) {
+                return@measured classifySpeedtestError(statusCode = response.code)
             }
-        })
-        measured(tunnel.newCall(request.build())) { response ->
-            check(response.isSuccessful)
-            if (upload) {
-                response.bounded(1024 * 1024)
-                meter.finish(sent)
-            } else {
-                val input = response.body!!.byteStream()
-                val deadline = meter.start(false)
-                var received = 0L
+            val input = response.body!!.byteStream()
+            val deadline = meter.streamDeadline(upload = false)
+            var received = 0L
+            var eof = false
+            var error: String? = null
+            try {
                 while (received < 25 * 1024 * 1024 && System.nanoTime() < deadline) {
                     check(!cancelled.get())
                     val n = input.read(buffer)
-                    if (n < 0) break
+                    if (n < 0) {
+                        eof = true
+                        break
+                    }
                     meter.record(n)
                     received += n
                 }
-                meter.finish(received)
+            } catch (e: Exception) {
+                error = classifySpeedtestError(error = e)
+                if (BuildConfig.DEBUG) android.util.Log.d("RuleProxy", "Download: " + e.javaClass.simpleName)
+            } finally {
+                if (shouldSettlePartialDownload(cancelled.get(), received, eof)) {
+                    meter.finish(received)
+                }
             }
+            if (shouldSettlePartialDownload(cancelled.get(), received, eof)) null else (error ?: "empty")
         }
     }
 
-    private fun rate(upload: Boolean): Double? {
-        val meter = Meter()
-        val pool = Executors.newFixedThreadPool(2)
-        try {
-            val workers = List(2) {
-                pool.submit {
-                    try { stream(upload,meter) }
-                    catch (e: Exception) {
-                        if (BuildConfig.DEBUG) android.util.Log.d("RuleProxy","Transfer: "+e.javaClass.simpleName)
+    private fun drainSmallResponse(response: okhttp3.Response, maxBytes: Long = UPLOAD_MAX_RESPONSE_DRAIN_BYTES) {
+        val source = response.body?.source() ?: return
+        var drained = 0L
+        val buf = ByteArray(8192)
+        while (drained <= maxBytes) {
+            val read = source.read(buf, 0, min(buf.size.toLong(), maxBytes - drained + 1L).toInt())
+            if (read <= 0) break
+            drained += read.toLong()
+        }
+    }
+
+    private fun streamUpload(url: String, meter: Meter, client: OkHttpClient): String? {
+        check(!cancelled.get())
+        val payloadPool = ByteArray(UPLOAD_CHUNK_SIZES.last())
+        val mediaType = "application/octet-stream".toMediaType()
+        val deadline = meter.streamDeadline(upload = true)
+        var chunkIdx = 0
+        var totalAcked = 0L
+        var lastError: String? = null
+        while (totalAcked < UPLOAD_MAX_BYTES_PER_STREAM && System.nanoTime() < deadline) {
+            check(!cancelled.get())
+            val remaining = (UPLOAD_MAX_BYTES_PER_STREAM - totalAcked).toInt()
+            val chunkSize = min(UPLOAD_CHUNK_SIZES[chunkIdx], remaining)
+            if (chunkSize <= 0) break
+            val body = payloadPool.toRequestBody(mediaType, 0, chunkSize)
+            val request = Request.Builder()
+                .url(url)
+                .header("Connection", "keep-alive")
+                .header("Cache-Control", "no-store")
+                .header("User-Agent", SPEEDTEST_USER_AGENT)
+                .post(body)
+            // Plain HTTP is restricted to the emulator fixture. HTTPS authorizes the CONNECT only.
+            if (BuildConfig.DEBUG && !url.toHttpUrl().isHttps) request.header("Proxy-Authorization", auth)
+            val roundStart = System.nanoTime()
+            val roundError = try {
+                measured(client.newCall(request.build())) { response ->
+                    if (!response.isSuccessful) {
+                        drainSmallResponse(response)
+                        classifySpeedtestError(statusCode = response.code)
+                    } else {
+                        drainSmallResponse(response)
+                        val doneAt = System.nanoTime()
+                        totalAcked += chunkSize.toLong()
+                        meter.recordConfirmed(chunkSize.toLong(), doneAt)
+                        if (doneAt - roundStart < UPLOAD_SCALE_THRESHOLD_NS && chunkIdx + 1 < UPLOAD_CHUNK_SIZES.size) {
+                            chunkIdx++
+                        }
+                        null
                     }
                 }
+            } catch (e: Exception) {
+                if (BuildConfig.DEBUG) android.util.Log.d("RuleProxy", "Upload: " + e.javaClass.simpleName)
+                classifySpeedtestError(error = e)
             }
-            workers.forEach { it.get() }
-            return meter.peak(upload)
-        } finally {
-            pool.shutdownNow()
+            if (roundError != null) {
+                lastError = roundError
+                break
+            }
         }
+        return if (totalAcked > 0L) null else (lastError ?: "empty")
+    }
+
+    private fun rate(upload: Boolean): Pair<Double?, String?> {
+        val primary = if (upload) Targets.up else Targets.down
+        val fallbacks = if (upload) Targets.upFallbacks else Targets.downFallbacks
+        val candidates = listOf(primary) + fallbacks
+        var lastError: String? = "empty"
+        for ((idx, url) in candidates.withIndex()) {
+            val attempts = if (idx == 0) 2 else 1
+            for (attempt in 0 until attempts) {
+                if (cancelled.get()) break
+                val meter = Meter()
+                val uploadPool = if (upload) ConnectionPool(4, 15, TimeUnit.SECONDS) else null
+                val uploadClient = if (uploadPool != null) {
+                    tunnel.newBuilder()
+                        .connectionPool(uploadPool)
+                        .eventListener(object : EventListener() {
+                            override fun requestHeadersStart(call: Call) {
+                                meter.markUploadStart()
+                            }
+                        })
+                        .build()
+                } else null
+                val pool = Executors.newFixedThreadPool(2)
+                val errors = java.util.Collections.synchronizedList(mutableListOf<String>())
+                try {
+                    val workers = List(2) {
+                        pool.submit {
+                            try {
+                                val err = if (upload) streamUpload(url, meter, uploadClient!!) else streamDownload(url, meter)
+                                if (err != null) errors.add(err)
+                            } catch (e: Exception) {
+                                errors.add(classifySpeedtestError(error = e))
+                                if (BuildConfig.DEBUG) android.util.Log.d("RuleProxy", "Transfer: " + e.javaClass.simpleName)
+                            }
+                        }
+                    }
+                    workers.forEach { it.get() }
+                    val peak = meter.peak(upload)
+                    if (peak != null) return peak to null
+                    if (errors.isNotEmpty()) lastError = errors.last()
+                    if (lastError == "proxy_auth") return null to lastError
+                    if (!shouldRetryPrimary(lastError)) break
+                } finally {
+                    pool.shutdownNow()
+                    uploadPool?.evictAll()
+                }
+            }
+        }
+        return null to lastError
     }
 
     fun speed(
@@ -430,9 +575,14 @@ internal class Core(val ports: Control) {
         tcpProber: ((host: String, port: Int, ipVersion: String?) -> StabilityResult?)? = null,
         ipVersionOverride: String? = null,
     ): Measurement = speedLock.withLock {
-        val ms = delay(name) ?: return Measurement(null)
+        var ms = delay(name)
+        if (ms == null && !cancelled.get()) {
+            runCatching { Thread.sleep(150L) }
+            if (!cancelled.get()) ms = delay(name)
+        }
+        if (ms == null) return Measurement(delay = null, errorKind = "node_unreachable")
         check(!cancelled.get())
-        select(PROBE,name)
+        select(PROBE, name)
         val stability = runCatching {
             val type = (node?.get("type") as? String)?.lowercase()
             val server = (node?.get("server") as? String)?.trim()
@@ -445,8 +595,9 @@ internal class Core(val ports: Control) {
                 tunnelStability()
             }
         }.getOrNull()
-        val down = runCatching { rate(false) }.getOrNull()
-        val up = runCatching { rate(true) }.getOrNull()
-        Measurement(ms, down, up, stability?.lossPct, stability?.jitterMs, stability?.probeKind)
+        val (down, downError) = runCatching { rate(false) }.getOrElse { null to classifySpeedtestError(error = it) }
+        val (up, upError) = runCatching { rate(true) }.getOrElse { null to classifySpeedtestError(error = it) }
+        val errorKind = if (down == null && up == null) "speedtest_failed" else null
+        Measurement(ms, down, up, stability?.lossPct, stability?.jitterMs, stability?.probeKind, downError, upError, errorKind)
     }
 }
