@@ -4,13 +4,13 @@ package org.ruleproxy
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.*\
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.*\
+import androidx.compose.runtime.*\
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -289,7 +289,7 @@ private fun ProxyCard(name: String, kind: String, active: Boolean, m: Measuremen
                 if (!running && m!=null) {
                     Symbol(Mark.Pulse,delayColor,Modifier.size(15.dp))
                     Spacer(Modifier.width(5.dp))
-                    Text(ms?.let { "$it ms" } ?: text("失败","Failed"),color=delayColor,fontSize=13.sp,lineHeight=18.sp,style=tnum)
+                    Text(ms?.let { "$it ms" } ?: if (m?.errorKind == "node_unreachable") text("不可达","Unreachable") else text("失败","Failed"),color=delayColor,fontSize=13.sp,lineHeight=18.sp,style=tnum)
                 }
                 if (running) TextButton(onClick={ Store.test(false,listOf(name)) },enabled=ready,
                     contentPadding=PaddingValues(horizontal=6.dp),modifier=Modifier.heightIn(min=48.dp)) {
@@ -298,6 +298,7 @@ private fun ProxyCard(name: String, kind: String, active: Boolean, m: Measuremen
                     Text(when {
                         ms!=null -> "$ms ms"
                         m==null -> text("测延迟","Latency")
+                        m.errorKind == "node_unreachable" -> text("不可达","Unreachable")
                         else -> text("失败","Failed")
                     },color=delayColor,fontSize=13.sp,lineHeight=18.sp,fontWeight=FontWeight.Medium,style=tnum)
                 }
