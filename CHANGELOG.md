@@ -1,5 +1,12 @@
 # 更新记录
 
+## 0.5.12
+
+- Windows、Linux 与 Android 修复高延迟、抖动或出口受限节点测速时下载/上传峰值偶发缺失或显示失败的问题：下载侧结算已确认的有效 HTTP 2xx 流量（≥ 64 KiB 或正常 EOF）并防范提前截断误判，新增自动切换独立 HTTPS 下载备用源并在 `403` / `429` 时跳过主源重试。
+- 双端上传改为自适应定长 `Content-Length` 分块（`128 KiB → 2 MiB`）与服务器 HTTP 2xx 逐块确认，复用 `keep-alive` 隧道连接（Android 独立连接池用完即释放，桌面端安全排空响应体）并将首次冷 TCP+TLS 握手耗时排除在上传测速基准之外。
+- 并发流改用受总时长上限约束的公平采样窗口；测速前延迟探测失败自动重试 1 次，桌面端与 Android 统一区分「不可达 / 节点不可达」与「峰值测速失败」，桌面端补充异常悬浮提示并补全跨端离线回归单测。
+- Improved peak download/upload speedtest reliability across Windows, Linux, and Android: settles valid partial HTTP 2xx downloads with truncated-EOF guard and HTTPS fallback mirrors (skipping primary retries on 403/429), replaces indefinite chunked uploads with adaptive fixed-length server-acknowledged chunks over reused keep-alive tunnels excluding cold handshake latency, adds pre-flight delay retry, and distinguishes unreachable nodes from speedtest endpoint failures.
+
 ## 0.5.11
 
 - Windows、Linux 与 Android 在节点测速中新增免 Root 丢包率（%）与抖动（ms）检测，原有「测试全部延迟」保持轻量不变。TCP 入口节点直接探测入口握手（含 SYN 首次重传尖峰识别、双栈地址回退与 `ip-version` 遵循）；纯 UDP 节点（Hysteria2 / TUIC / WireGuard 等）经独立测速隧道探测并标注「隧道」口径。
