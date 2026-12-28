@@ -51,4 +51,34 @@ class SpeedtestReliabilityTest {
         assertEquals("reset", classifySpeedtestError(error = EOFException("unexpected end of stream")))
         assertEquals("empty", classifySpeedtestError())
     }
+
+    @Test
+    fun uploadFallbacksExcludeEchoingHttpbin() {
+        assertFalse(Targets.upFallbacks.any { "httpbin.org" in it })
+    }
+
+    @Test
+    fun shouldRetryPrimarySkipsForbiddenRateLimitedAndProxyAuth() {
+        assertFalse(shouldRetryPrimary("forbidden"))
+        assertFalse(shouldRetryPrimary("rate_limited"))
+        assertFalse(shouldRetryPrimary("proxy_auth"))
+        assertTrue(shouldRetryPrimary("timeout"))
+        assertTrue(shouldRetryPrimary("reset"))
+        assertTrue(shouldRetryPrimary("http_502"))
+        assertTrue(shouldRetryPrimary("empty"))
+    }
+
+    @Test
+    fun markUploadStartExcludesColdHandshakeFromDuration() {
+        val m = Meter()
+        // Simulate streamDeadline invoked before cold TLS handshake completes (t=0)
+        m.streamDeadline(upload = true, now = 0L)
+        // First socket finishes connecting and begins sending headers at t=1.0s
+        m.markUploadStart(now = 1_000_000_000L)
+        // 1 MiB confirmed 0.25s after sending started -> ~33.6 Mbps, NOT ~6.7 Mbps
+        m.recordConfirmed(1024L * 1024L, now = 1_250_000_000L)
+        val peak = m.peak(upload = true)
+        assertNotNull(peak)
+        assertTrue("expected peak > 25 Mbps excluding cold handshake, got $peak", peak!! > 25.0)
+    }
 }

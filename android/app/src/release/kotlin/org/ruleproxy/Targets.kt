@@ -9,8 +9,6 @@ internal object Targets {
         "https://proof.ovh.net/files/10Mb.dat",
         "https://cachefly.cachefly.net/10mb.test",
     )
-    val upFallbacks: List<String> = listOf(
-        "https://httpbin.org/post",
-    )
+    val upFallbacks: List<String> = emptyList()
     val overrides = emptyMap<String,Any>()
 }

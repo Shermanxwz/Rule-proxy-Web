@@ -28,7 +28,7 @@ internal class Meter {
         if (start == null) {
             start = now
             if (!upload) timeline.add(now to 0L)
-        } else if (timeline.isEmpty()) {
+        } else if (!upload && timeline.isEmpty()) {
             timeline.add(now to 0L)
         }
         return minOf(now + windowNs, start!! + maxCapNs)
@@ -37,6 +37,15 @@ internal class Meter {
     @Synchronized fun record(count: Int, now: Long = System.nanoTime()) {
         total += count
         timeline.add(maxOf(timeline.lastOrNull()?.first ?: now, now) to total)
+    }
+
+    // Start the upload timing baseline once the first tunnel socket is ready,
+    // excluding cold TCP+TLS handshake latency from throughput averages.
+    @Synchronized fun markUploadStart(now: Long = System.nanoTime()) {
+        if (timeline.isEmpty()) {
+            start = now
+            timeline.add(now to 0L)
+        }
     }
 
     // Record bytes immediately after a server HTTP 2xx acknowledgement for fixed-length uploads.

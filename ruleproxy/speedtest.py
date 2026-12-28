@@ -32,7 +32,6 @@ DOWNLOAD_TARGETS: tuple[tuple[str, int, str], ...] = (
 )
 UPLOAD_TARGETS: tuple[tuple[str, int, str], ...] = (
     (SPEEDTEST_HOST, SPEEDTEST_PORT, UPLOAD_PATH),
-    ("httpbin.org", 443, "/post"),
 )
 DOWNLOAD_STREAMS = 2
 UPLOAD_STREAMS = 2
@@ -52,7 +51,9 @@ UPLOAD_CHUNK_SIZES: tuple[int, ...] = (
     2 * 1024 * 1024,
 )
 UPLOAD_SCALE_THRESHOLD_SECONDS = 0.5
+UPLOAD_MAX_RESPONSE_DRAIN_BYTES = 64 * 1024
 PRIMARY_RETRIES = 1
+NON_RETRYABLE_PRIMARY_ERRORS = frozenset({"proxy_auth", "forbidden", "rate_limited"})
 MAX_STREAM_WALL_CAP = 10.0
 CONNECT_TIMEOUT = 10.0
 
@@ -106,6 +107,22 @@ def _classify_exception(exc: BaseException) -> str:
             return "reset"
         return "connect_error"
     return f"err_{type(exc).__name__.lower()}"
+
+
+def _drain_response(response: http.client.HTTPResponse, limit: int = UPLOAD_MAX_RESPONSE_DRAIN_BYTES) -> bool:
+    """Drain a small response body so keep-alive connections remain clean.
+
+    Returns True only when EOF is reached within ``limit`` bytes; otherwise
+    returns False so the caller closes and discards the connection.
+    """
+    drained = 0
+    while drained <= limit:
+        step = min(CHUNK_SIZE, limit - drained + 1)
+        chunk = response.read(step)
+        if not chunk:
+            return True
+        drained += len(chunk)
+    return False
 
 
 def _resolve_targets(
@@ -630,6 +647,8 @@ def measure_download(
             last_source = cand_host
             if last_error == "proxy_auth":
                 return res
+            if last_error in NON_RETRYABLE_PRIMARY_ERRORS:
+                break
     return {
         "ok": False,
         "peak_mbps": None,
@@ -665,30 +684,34 @@ def _measure_upload_target(
     errors: list[str] = []
 
     def worker() -> None:
-        stream_started = time.monotonic()
-        with state_lock:
-            if not send_start:
-                send_start.append(stream_started)
-                meter.mark_start(stream_started)
-            overall_cap = send_start[0] + max(duration * 2.0, MAX_STREAM_WALL_CAP)
-        deadline = min(stream_started + duration, overall_cap)
-
         chunk_idx = 0
         stream_acked = 0
         conn = None
+        stream_started: float | None = None
+        deadline = time.monotonic() + max(duration * 2.0, MAX_STREAM_WALL_CAP)
         try:
             while stream_acked < max_bytes_per_stream and time.monotonic() < deadline:
                 chunk_size = min(UPLOAD_CHUNK_SIZES[chunk_idx], max_bytes_per_stream - stream_acked)
                 if chunk_size <= 0:
                     break
                 payload = _UPLOAD_POOL[:chunk_size]
-                round_start = time.monotonic()
                 try:
                     if conn is None:
                         conn = _open_tunnel(
                             proxy_port, proxy_auth, host, port,
                             timeout=timeout, ssl_context=ssl_context, use_tls=use_tls,
                         )
+                        # Establish TCP+TLS tunnel before starting the upload timing baseline.
+                        conn.connect()
+                    round_start = time.monotonic()
+                    if stream_started is None:
+                        stream_started = round_start
+                        with state_lock:
+                            if not send_start:
+                                send_start.append(round_start)
+                                meter.mark_start(round_start)
+                            overall_cap = send_start[0] + max(duration * 2.0, MAX_STREAM_WALL_CAP)
+                        deadline = min(stream_started + duration, overall_cap)
                     conn.request(
                         "POST",
                         path,
@@ -702,7 +725,7 @@ def _measure_upload_target(
                         },
                     )
                     response = conn.getresponse()
-                    response.read(4096)
+                    drained = _drain_response(response, UPLOAD_MAX_RESPONSE_DRAIN_BYTES)
                     if not 200 <= response.status < 300:
                         with state_lock:
                             errors.append(_classify_status(response.status))
@@ -715,7 +738,7 @@ def _measure_upload_target(
                         ack_end.append(done_at)
                     if (done_at - round_start) < UPLOAD_SCALE_THRESHOLD_SECONDS and chunk_idx + 1 < len(UPLOAD_CHUNK_SIZES):
                         chunk_idx += 1
-                    if response.will_close:
+                    if response.will_close or not drained:
                         conn.close()
                         conn = None
                 except Exception as exc:
@@ -816,6 +839,8 @@ def measure_upload(
             last_source = cand_host
             if last_error == "proxy_auth":
                 return res
+            if last_error in NON_RETRYABLE_PRIMARY_ERRORS:
+                break
     return {
         "ok": False,
         "peak_mbps": None,

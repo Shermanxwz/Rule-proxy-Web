@@ -20,6 +20,8 @@ import kotlin.math.round
 import okhttp3.Call
 import okhttp3.ConnectionPool
 import okhttp3.Credentials
+import okhttp3.EventListener
+import okhttp3.OkHttpClient
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
@@ -53,6 +55,10 @@ internal val UPLOAD_CHUNK_SIZES = intArrayOf(
 )
 internal const val UPLOAD_SCALE_THRESHOLD_NS = 500_000_000L
 internal const val UPLOAD_MAX_BYTES_PER_STREAM = 16L * 1024L * 1024L
+internal const val UPLOAD_MAX_RESPONSE_DRAIN_BYTES = 64L * 1024L
+
+internal fun shouldRetryPrimary(error: String?): Boolean =
+    error != "proxy_auth" && error != "forbidden" && error != "rate_limited"
 
 internal fun classifySpeedtestError(statusCode: Int? = null, error: Throwable? = null): String {
     if (statusCode != null) {
@@ -451,7 +457,18 @@ internal class Core(val ports: Control) {
         }
     }
 
-    private fun streamUpload(url: String, meter: Meter): String? {
+    private fun drainSmallResponse(response: okhttp3.Response, maxBytes: Long = UPLOAD_MAX_RESPONSE_DRAIN_BYTES) {
+        val source = response.body?.source() ?: return
+        var drained = 0L
+        val buf = ByteArray(8192)
+        while (drained <= maxBytes) {
+            val read = source.read(buf, 0, min(buf.size.toLong(), maxBytes - drained + 1L).toInt())
+            if (read <= 0) break
+            drained += read.toLong()
+        }
+    }
+
+    private fun streamUpload(url: String, meter: Meter, client: OkHttpClient): String? {
         check(!cancelled.get())
         val payloadPool = ByteArray(UPLOAD_CHUNK_SIZES.last())
         val mediaType = "application/octet-stream".toMediaType()
@@ -467,7 +484,7 @@ internal class Core(val ports: Control) {
             val body = payloadPool.toRequestBody(mediaType, 0, chunkSize)
             val request = Request.Builder()
                 .url(url)
-                .header("Connection", "close")
+                .header("Connection", "keep-alive")
                 .header("Cache-Control", "no-store")
                 .header("User-Agent", SPEEDTEST_USER_AGENT)
                 .post(body)
@@ -475,11 +492,12 @@ internal class Core(val ports: Control) {
             if (BuildConfig.DEBUG && !url.toHttpUrl().isHttps) request.header("Proxy-Authorization", auth)
             val roundStart = System.nanoTime()
             val roundError = try {
-                measured(tunnel.newCall(request.build())) { response ->
+                measured(client.newCall(request.build())) { response ->
                     if (!response.isSuccessful) {
+                        drainSmallResponse(response)
                         classifySpeedtestError(statusCode = response.code)
                     } else {
-                        response.bounded(1024 * 1024)
+                        drainSmallResponse(response)
                         val doneAt = System.nanoTime()
                         totalAcked += chunkSize.toLong()
                         meter.recordConfirmed(chunkSize.toLong(), doneAt)
@@ -504,32 +522,48 @@ internal class Core(val ports: Control) {
     private fun rate(upload: Boolean): Pair<Double?, String?> {
         val primary = if (upload) Targets.up else Targets.down
         val fallbacks = if (upload) Targets.upFallbacks else Targets.downFallbacks
-        val candidates = listOf(primary, primary) + fallbacks
+        val candidates = listOf(primary) + fallbacks
         var lastError: String? = "empty"
-        for (url in candidates) {
-            if (cancelled.get()) break
-            val meter = Meter()
-            val pool = Executors.newFixedThreadPool(2)
-            val errors = java.util.Collections.synchronizedList(mutableListOf<String>())
-            try {
-                val workers = List(2) {
-                    pool.submit {
-                        try {
-                            val err = if (upload) streamUpload(url, meter) else streamDownload(url, meter)
-                            if (err != null) errors.add(err)
-                        } catch (e: Exception) {
-                            errors.add(classifySpeedtestError(error = e))
-                            if (BuildConfig.DEBUG) android.util.Log.d("RuleProxy", "Transfer: " + e.javaClass.simpleName)
+        for ((idx, url) in candidates.withIndex()) {
+            val attempts = if (idx == 0) 2 else 1
+            for (attempt in 0 until attempts) {
+                if (cancelled.get()) break
+                val meter = Meter()
+                val uploadPool = if (upload) ConnectionPool(4, 15, TimeUnit.SECONDS) else null
+                val uploadClient = if (uploadPool != null) {
+                    tunnel.newBuilder()
+                        .connectionPool(uploadPool)
+                        .eventListener(object : EventListener() {
+                            override fun requestHeadersStart(call: Call) {
+                                meter.markUploadStart()
+                            }
+                        })
+                        .build()
+                } else null
+                val pool = Executors.newFixedThreadPool(2)
+                val errors = java.util.Collections.synchronizedList(mutableListOf<String>())
+                try {
+                    val workers = List(2) {
+                        pool.submit {
+                            try {
+                                val err = if (upload) streamUpload(url, meter, uploadClient!!) else streamDownload(url, meter)
+                                if (err != null) errors.add(err)
+                            } catch (e: Exception) {
+                                errors.add(classifySpeedtestError(error = e))
+                                if (BuildConfig.DEBUG) android.util.Log.d("RuleProxy", "Transfer: " + e.javaClass.simpleName)
+                            }
                         }
                     }
+                    workers.forEach { it.get() }
+                    val peak = meter.peak(upload)
+                    if (peak != null) return peak to null
+                    if (errors.isNotEmpty()) lastError = errors.last()
+                    if (lastError == "proxy_auth") return null to lastError
+                    if (!shouldRetryPrimary(lastError)) break
+                } finally {
+                    pool.shutdownNow()
+                    uploadPool?.evictAll()
                 }
-                workers.forEach { it.get() }
-                val peak = meter.peak(upload)
-                if (peak != null) return peak to null
-                if (errors.isNotEmpty()) lastError = errors.last()
-                if (lastError == "proxy_auth") return null to lastError
-            } finally {
-                pool.shutdownNow()
             }
         }
         return null to lastError
