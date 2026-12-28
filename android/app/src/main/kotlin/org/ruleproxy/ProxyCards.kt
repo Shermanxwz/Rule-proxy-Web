@@ -4,13 +4,13 @@ package org.ruleproxy
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.layout.*\
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.*\
-import androidx.compose.runtime.*\
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -164,7 +164,8 @@ internal fun Proxies(navigate:(Int)->Unit) {
                             Text(label,color=if (index==sort) accent else palette.onSurface,
                                 fontWeight=if (index==sort) FontWeight.SemiBold else FontWeight.Normal)
                         },onClick={ sort=index; menu=false; list.requestScrollToItem(0) },
-                            trailingIcon={ if (sort==index) Symbol(Mark.Check,accent) })
+                            trailingIcon={ if (sort==index) Symbol(Mark.Check,accent) }
+                        )
                     }
                     if (sort!=0) {
                         HorizontalDivider()
