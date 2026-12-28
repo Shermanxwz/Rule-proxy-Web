@@ -23,11 +23,14 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.round
 import org.ruleproxy.Store.text
 
 private enum class Mark { Pulse, Speed, Down, Check, Arrange }
@@ -67,15 +70,34 @@ private fun Symbol(mark: Mark, tint: Color, modifier: Modifier = Modifier.size(1
 }
 
 internal fun rankedNodes(order: List<String>, sort: Int, results: Map<String,Measurement>): List<String> =
-    if (sort == 0) order else order.sortedBy {
-        val m = results[it]
-        when (sort) {
-            1 -> m?.delay?.toDouble()
-            2 -> m?.down?.unaryMinus()
-            3 -> m?.up?.unaryMinus()
-            else -> null
-        } ?: Double.POSITIVE_INFINITY
+    when (sort) {
+        0 -> order
+        4 -> order.sortedWith(
+            compareBy<String>(
+                { results[it]?.lossPct ?: Double.POSITIVE_INFINITY },
+                { results[it]?.jitterMs ?: Double.POSITIVE_INFINITY },
+                { results[it]?.delay?.toDouble() ?: Double.POSITIVE_INFINITY },
+            )
+        )
+        else -> order.sortedBy {
+            val m = results[it]
+            when (sort) {
+                1 -> m?.delay?.toDouble()
+                2 -> m?.down?.unaryMinus()
+                3 -> m?.up?.unaryMinus()
+                else -> null
+            } ?: Double.POSITIVE_INFINITY
+        }
     }
+
+private fun formatLoss(lossPct: Double): String {
+    val rounded = round(lossPct * 10.0) / 10.0
+    return if (abs(rounded - round(rounded)) < 0.05) "${rounded.toInt()}%"
+    else String.format(Locale.ROOT, "%.1f%%", rounded)
+}
+
+private fun formatJitter(jitterMs: Double): String =
+    String.format(Locale.ROOT, "%.1f ms", jitterMs)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -108,7 +130,13 @@ internal fun Proxies(navigate:(Int)->Unit) {
     val ready = running && !Store.starting && !busy
     val palette = MaterialTheme.colorScheme
     val actionShape = RoundedCornerShape(15.dp)
-    val sorts = listOf(text("自定义","Custom"), text("延迟","Latency"), text("下载","Download"), text("上传","Upload"))
+    val sorts = listOf(
+        text("自定义","Custom"),
+        text("延迟","Latency"),
+        text("下载","Download"),
+        text("上传","Upload"),
+        text("丢包 / 稳定性","Loss / Stability"),
+    )
     val canEdit = names.size > 1 && !busy && !Store.working && !Store.starting && !Store.stopping
     // Keep the two actions together if the heading and controls need separate lines.
     FlowRow(Modifier.fillMaxWidth().heightIn(min=58.dp),
@@ -118,13 +146,14 @@ internal fun Proxies(navigate:(Int)->Unit) {
             Spacer(Modifier.width(8.dp))
             Surface(shape=RoundedCornerShape(9.dp),color=palette.outlineVariant.copy(alpha=.52f)) {
                 Text(names.size.toString(),Modifier.padding(horizontal=8.dp,vertical=2.dp),
-                    fontSize=12.sp,lineHeight=17.sp,fontWeight=FontWeight.Medium,color=muted)
+                    fontSize=12.sp,lineHeight=17.sp,fontWeight=FontWeight.Medium,color=muted,
+                    style=TextStyle(fontFeatureSettings="tnum"))
             }
         }
         if (names.size>1) Row(Modifier.heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically) {
             Box {
                 TextButton({ menu=true },contentPadding=PaddingValues(horizontal=6.dp)) {
-                    Text(sorts[sort],fontSize=13.sp,color=muted)
+                    Text(sorts.getOrElse(sort) { sorts[0] },fontSize=13.sp,color=muted)
                     Symbol(Mark.Down,muted,Modifier.size(16.dp))
                 }
                 DropdownMenu(menu,{ menu=false },shape=RoundedCornerShape(16.dp),
@@ -210,6 +239,7 @@ private fun Modifier.rejectSkippedSwipes() = pointerInput(Unit) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ProxyCard(name: String, kind: String, active: Boolean, m: Measurement?, ready: Boolean, running: Boolean) {
     val colors = MaterialTheme.colorScheme
@@ -220,7 +250,10 @@ private fun ProxyCard(name: String, kind: String, active: Boolean, m: Measuremen
         ms<350 -> amber
         else -> colors.error
     }
+    val tnum = TextStyle(fontFeatureSettings = "tnum")
     val selectable = !Store.starting && !Store.stopping && !Store.working && !active
+    val hasStability = m?.lossPct != null || m?.jitterMs != null
+    val hasThroughput = m?.down != null || m?.up != null
     Surface(shape=RoundedCornerShape(18.dp),
         color=colors.surface,
         border=BorderStroke(if (active) 1.4.dp else 0.75.dp,
@@ -230,7 +263,7 @@ private fun ProxyCard(name: String, kind: String, active: Boolean, m: Measuremen
             .semantics { contentDescription=name }
             .clickable(enabled=selectable,role=Role.Button,
                 onClickLabel=text("选择节点","Select node")) { Store.choose(name) }
-            .padding(start=15.dp,end=12.dp,top=13.dp,bottom=5.dp)) {
+            .padding(start=15.dp,end=12.dp,top=13.dp,bottom=6.dp)) {
             Row(verticalAlignment=Alignment.CenterVertically) {
                 Text(name,Modifier.weight(1f),maxLines=2,overflow=TextOverflow.Ellipsis,
                     fontWeight=FontWeight.SemiBold,fontSize=16.sp,lineHeight=22.sp,
@@ -256,7 +289,7 @@ private fun ProxyCard(name: String, kind: String, active: Boolean, m: Measuremen
                 if (!running && m!=null) {
                     Symbol(Mark.Pulse,delayColor,Modifier.size(15.dp))
                     Spacer(Modifier.width(5.dp))
-                    Text(ms?.let { "$it ms" } ?: text("失败","Failed"),color=delayColor,fontSize=13.sp,lineHeight=18.sp)
+                    Text(ms?.let { "$it ms" } ?: text("失败","Failed"),color=delayColor,fontSize=13.sp,lineHeight=18.sp,style=tnum)
                 }
                 if (running) TextButton(onClick={ Store.test(false,listOf(name)) },enabled=ready,
                     contentPadding=PaddingValues(horizontal=6.dp),modifier=Modifier.heightIn(min=48.dp)) {
@@ -266,7 +299,7 @@ private fun ProxyCard(name: String, kind: String, active: Boolean, m: Measuremen
                         ms!=null -> "$ms ms"
                         m==null -> text("测延迟","Latency")
                         else -> text("失败","Failed")
-                    },color=delayColor,fontSize=13.sp,lineHeight=18.sp,fontWeight=FontWeight.Medium)
+                    },color=delayColor,fontSize=13.sp,lineHeight=18.sp,fontWeight=FontWeight.Medium,style=tnum)
                 }
                 Spacer(Modifier.weight(1f))
                 if (running) TextButton(onClick={ Store.test(true,listOf(name)) },enabled=ready,
@@ -276,12 +309,91 @@ private fun ProxyCard(name: String, kind: String, active: Boolean, m: Measuremen
                     Text(text("测速","Test"),fontSize=13.sp,lineHeight=18.sp)
                 }
             }
-            if (m?.down!=null || m?.up!=null) {
+            if (hasStability || hasThroughput) {
                 HorizontalDivider(color=colors.outlineVariant.copy(alpha=.65f))
-                Row(Modifier.fillMaxWidth().padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
-                    Rate(m.down,true,Modifier.weight(1f))
-                    Rate(m.up,false,Modifier.weight(1f))
-                    Text("Mbps",color=muted,fontSize=11.sp,lineHeight=16.sp)
+                Column(Modifier.fillMaxWidth().padding(top=8.dp,bottom=4.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                    if (hasStability) {
+                        val loss = m?.lossPct
+                        val jitter = m?.jitterMs
+                        val lossColor = when {
+                            loss == null -> muted
+                            loss <= 0.05 -> accent
+                            loss <= 5.0 -> amber
+                            else -> colors.error
+                        }
+                        val probeLabel = when (m?.probeKind) {
+                            "tcp" -> "TCP"
+                            "tunnel" -> text("隧道","Tunnel")
+                            else -> null
+                        }
+                        val probeDesc = when (m?.probeKind) {
+                            "tcp" -> text("节点入口 TCP 握手丢包与抖动","Node entry TCP handshake loss and jitter")
+                            "tunnel" -> text("代理隧道探测失败率与抖动","Proxy tunnel probe failure rate and jitter")
+                            else -> ""
+                        }
+                        FlowRow(
+                            modifier=Modifier.fillMaxWidth(),
+                            horizontalArrangement=Arrangement.spacedBy(6.dp),
+                            verticalArrangement=Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (loss != null) {
+                                Surface(
+                                    shape=RoundedCornerShape(8.dp),
+                                    color=lossColor.copy(alpha=.13f),
+                                ) {
+                                    Text(
+                                        "${text("丢包","Loss")} ${formatLoss(loss)}",
+                                        modifier=Modifier.padding(horizontal=8.dp,vertical=3.dp),
+                                        color=lossColor,
+                                        fontSize=12.sp,
+                                        lineHeight=16.sp,
+                                        fontWeight=FontWeight.SemiBold,
+                                        style=tnum,
+                                    )
+                                }
+                            }
+                            if (jitter != null) {
+                                Surface(
+                                    shape=RoundedCornerShape(8.dp),
+                                    color=colors.outlineVariant.copy(alpha=.35f),
+                                ) {
+                                    Text(
+                                        "${text("抖动","Jitter")} ${formatJitter(jitter)}",
+                                        modifier=Modifier.padding(horizontal=8.dp,vertical=3.dp),
+                                        color=colors.onSurfaceVariant,
+                                        fontSize=12.sp,
+                                        lineHeight=16.sp,
+                                        fontWeight=FontWeight.Medium,
+                                        style=tnum,
+                                    )
+                                }
+                            }
+                            if (probeLabel != null) {
+                                Surface(
+                                    shape=RoundedCornerShape(8.dp),
+                                    color=Color.Transparent,
+                                    border=BorderStroke(0.75.dp, colors.outlineVariant.copy(alpha=.75f)),
+                                    modifier=Modifier.semantics { if (probeDesc.isNotEmpty()) contentDescription = probeDesc },
+                                ) {
+                                    Text(
+                                        probeLabel,
+                                        modifier=Modifier.padding(horizontal=6.dp,vertical=2.dp),
+                                        color=muted,
+                                        fontSize=11.sp,
+                                        lineHeight=15.sp,
+                                        fontWeight=FontWeight.Medium,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (hasThroughput) {
+                        Row(Modifier.fillMaxWidth().padding(vertical=2.dp),verticalAlignment=Alignment.CenterVertically) {
+                            Rate(m?.down,true,Modifier.weight(1f))
+                            Rate(m?.up,false,Modifier.weight(1f))
+                            Text("Mbps",color=muted,fontSize=11.sp,lineHeight=16.sp,style=tnum)
+                        }
+                    }
                 }
             }
         }
@@ -292,10 +404,11 @@ private fun ProxyCard(name: String, kind: String, active: Boolean, m: Measuremen
 private fun Rate(value: Double?, download: Boolean, modifier: Modifier) {
     val rate = value?.let { String.format(Locale.ROOT,"%.1f",it) } ?: "—"
     val label = if (download) text("下载","Download") else text("上传","Upload")
+    val tnum = TextStyle(fontFeatureSettings = "tnum")
     Row(modifier.semantics { contentDescription = "$label $rate Mbps" },verticalAlignment=Alignment.CenterVertically) {
         Text(if (download) "↓" else "↑",color=if (download) accent else amber,
             fontSize=15.sp,lineHeight=20.sp,fontWeight=FontWeight.Bold)
         Spacer(Modifier.width(6.dp))
-        Text(rate,fontSize=14.sp,lineHeight=20.sp,fontWeight=FontWeight.SemiBold)
+        Text(rate,fontSize=14.sp,lineHeight=20.sp,fontWeight=FontWeight.SemiBold,style=tnum)
     }
 }

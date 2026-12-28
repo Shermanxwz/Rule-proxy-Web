@@ -7,7 +7,13 @@ import android.database.Cursor
 import android.net.Uri
 import android.os.*
 import android.os.Process
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 
 // Only the main process reads preferences. The service requests one coherent
 // set of inputs on start, never a serialized profile or the WebDAV account.
@@ -51,6 +57,8 @@ private const val WATCH=1
 private const val PREFERENCES=2
 private const val STATE=3
 private const val UNWATCH=4
+private const val PROBE=5
+private const val PROBE_RESULT=6
 
 // Private, same-UID Binder. The dashboard observes state only while visible.
 // Android's own VPN binding still goes to VpnService.onBind.
@@ -81,6 +89,38 @@ internal class EngineReporter(private val tunnel: VpnHost?=null) {
                     if (selected!=null && selected in it.names && selected!=it.active) {
                         Store.profile=it.copy(selected=selected)
                         onNodeChanged()
+                    }
+                }
+            }
+            PROBE -> {
+                val reply=msg.replyTo
+                val id=msg.data.getInt("id")
+                val host=msg.data.getString("host").orEmpty()
+                val port=msg.data.getInt("port")
+                val ipVersion=msg.data.getString("ipVersion")
+                if (reply!=null && host.isNotEmpty() && port in 1..65535) {
+                    Store.scope.launch(Dispatchers.IO) {
+                        val res=runCatching {
+                            probeTcpLossJitter(
+                                host=host,
+                                port=port,
+                                ipVersion=ipVersion,
+                                protectSocket=tunnel?.let { hostSvc -> { sock -> hostSvc.protect(sock) } },
+                            )
+                        }.getOrNull()
+                        val out=Bundle().apply {
+                            putInt("id",id)
+                            if (res!=null) {
+                                res.lossPct?.let { putDouble("lossPct",it) }
+                                res.jitterMs?.let { putDouble("jitterMs",it) }
+                                putString("probeKind",res.probeKind)
+                                putInt("sent",res.sent)
+                                putInt("received",res.received)
+                                putInt("lost",res.lost)
+                                putInt("spikes",res.retransmitSpikes)
+                            }
+                        }
+                        runCatching { reply.send(Message.obtain(null,PROBE_RESULT).apply { data=out }) }
                     }
                 }
             }
@@ -132,6 +172,8 @@ internal object EngineLink {
     private var revision=-1
     private var listeners=0
     private var dashboards=0
+    private val probeSeq=AtomicInteger(1)
+    private val pendingProbes=ConcurrentHashMap<Int,CompletableDeferred<StabilityResult?>>()
     val visible get()=dashboards>0
     val observing get()=listeners>0
     // A disconnect, failed binding or a detached screen is not proof of an idle engine.
@@ -168,7 +210,32 @@ internal object EngineLink {
         }
     }
 
+    private fun failPendingProbes() {
+        for (id in pendingProbes.keys.toList()) {
+            pendingProbes.remove(id)?.complete(null)
+        }
+    }
+
+    fun probeTcpBlocking(host: String, port: Int, ipVersion: String?): StabilityResult? {
+        val watcher=current ?: return null
+        val id=probeSeq.getAndIncrement()
+        val deferred=CompletableDeferred<StabilityResult?>()
+        pendingProbes[id]=deferred
+        try {
+            watcher.send(PROBE,Bundle().apply {
+                putInt("id",id)
+                putString("host",host)
+                putInt("port",port)
+                if (ipVersion!=null) putString("ipVersion",ipVersion)
+            })
+            return runBlocking { withTimeoutOrNull(18_000L) { deferred.await() } }
+        } finally {
+            pendingProbes.remove(id)
+        }
+    }
+
     private fun release() {
+        failPendingProbes()
         val watcher=current ?: return
         current=null
         Store.attaching=false
@@ -193,8 +260,24 @@ internal object EngineLink {
         var reported=false
         private var remote: Messenger?=null
         private val replies=Messenger(Handler(Looper.getMainLooper()) { msg ->
-            if (this===current && !Store.independent && (Store.mode==Mode.VPN)==vpn && msg.what==STATE && msg.sendingUid==Process.myUid())
-                receive(msg.data)
+            if (msg.sendingUid==Process.myUid()) when (msg.what) {
+                STATE -> if (this===current && !Store.independent && (Store.mode==Mode.VPN)==vpn) receive(msg.data)
+                PROBE_RESULT -> {
+                    val b=msg.data
+                    val id=b.getInt("id")
+                    val kind=b.getString("probeKind")
+                    val res=if (kind!=null) StabilityResult(
+                        lossPct=if (b.containsKey("lossPct")) b.getDouble("lossPct") else null,
+                        jitterMs=if (b.containsKey("jitterMs")) b.getDouble("jitterMs") else null,
+                        probeKind=kind,
+                        sent=b.getInt("sent"),
+                        received=b.getInt("received"),
+                        lost=b.getInt("lost"),
+                        retransmitSpikes=b.getInt("spikes"),
+                    ) else null
+                    pendingProbes.remove(id)?.complete(res)
+                }
+            }
             true
         })
 
@@ -205,6 +288,7 @@ internal object EngineLink {
         fun watch()=send(WATCH,Bundle().apply { putBoolean("visible",visible) })
         override fun onServiceDisconnected(name: ComponentName) {
             remote=null
+            failPendingProbes()
             if (current!==this || (Store.mode==Mode.VPN)!=vpn) return
             reported=false
             Store.clear()
@@ -217,6 +301,7 @@ internal object EngineLink {
         override fun onNullBinding(name: ComponentName) = unavailable()
         override fun onBindingDied(name: ComponentName) = unavailable()
         fun unavailable() {
+            failPendingProbes()
             if (current!==this) return
             reported=false
             Store.attaching=false

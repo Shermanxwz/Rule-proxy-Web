@@ -447,6 +447,8 @@ internal object Store {
         if (probes?.isCompleted==false) return
         val api = core ?: return
         val rev = generation
+        val nodesByName = profile?.nodes?.associateBy { it.name }.orEmpty()
+        val useVpnProtect = mode == Mode.VPN && !independent
         api.cancelled.set(false)
         val gate = Semaphore(if (speed) 1 else 8)
         var done=0
@@ -458,7 +460,13 @@ internal object Store {
                         gate.withPermit {
                             val value = withContext(Dispatchers.IO) {
                                 runCatching {
-                                    if (speed) api.speed(name) else Measurement(api.delay(name))
+                                    if (speed) api.speed(
+                                        name = name,
+                                        node = nodesByName[name],
+                                        tcpProber = if (useVpnProtect) { host, port, ipVersion ->
+                                            EngineLink.probeTcpBlocking(host, port, ipVersion)
+                                        } else null,
+                                    ) else Measurement(api.delay(name))
                                 }.getOrDefault(Measurement(null))
                             }
                             ensureActive()

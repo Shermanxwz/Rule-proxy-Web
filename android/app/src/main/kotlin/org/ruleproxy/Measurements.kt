@@ -1,26 +1,159 @@
 // SPDX-License-Identifier: GPL-3.0
 package org.ruleproxy
 
-import java.util.concurrent.Executors
-import okhttp3.RequestBody
-import okio.BufferedSink
-import okhttp3.Call
-import okhttp3.Credentials
-import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.ConnectionPool
-import org.json.JSONObject
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Proxy
+import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.round
+import okhttp3.Call
+import okhttp3.ConnectionPool
+import okhttp3.Credentials
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
+import okio.BufferedSink
+import org.json.JSONObject
 
-internal data class Measurement(val delay: Int?, val down: Double? = null, val up: Double? = null)
+internal val PURE_UDP_TYPES = setOf("hysteria", "hysteria2", "tuic", "wireguard")
+
+internal data class Measurement(
+    val delay: Int?,
+    val down: Double? = null,
+    val up: Double? = null,
+    val lossPct: Double? = null,
+    val jitterMs: Double? = null,
+    val probeKind: String? = null,
+)
+
+internal data class StabilityResult(
+    val lossPct: Double?,
+    val jitterMs: Double?,
+    val probeKind: String,
+    val sent: Int = 0,
+    val received: Int = 0,
+    val lost: Int = 0,
+    val retransmitSpikes: Int = 0,
+)
+
+private fun round1(value: Double): Double = round(value * 10.0) / 10.0
+
+internal fun computeLossJitterStats(
+    samplesMs: List<Double?>,
+    totalProbes: Int = samplesMs.size,
+    detectSynRetransmit: Boolean = true,
+): StabilityResult {
+    val total = max(totalProbes, samplesMs.size)
+    if (total <= 0) {
+        return StabilityResult(null, null, "tcp", 0, 0, 0, 0)
+    }
+    val valid = samplesMs.filterNotNull()
+    var clean = valid
+    var spikes = 0
+    if (detectSynRetransmit && valid.size >= 3) {
+        val fast = valid.filter { it < 950.0 }.sorted()
+        if (fast.isNotEmpty() && fast.first() < 350.0) {
+            val medianFast = fast[fast.size / 2]
+            val threshold = max(950.0, medianFast * 3.0)
+            clean = valid.filter { it < threshold }
+            spikes = valid.size - clean.size
+        }
+    }
+    val received = clean.size
+    val lost = max(0, total - received)
+    val lossPct = round1(lost * 100.0 / total.toDouble())
+    val jitterMs = if (clean.size >= 2) {
+        var diffSum = 0.0
+        for (i in 1 until clean.size) {
+            diffSum += abs(clean[i] - clean[i - 1])
+        }
+        round1(diffSum / (clean.size - 1).toDouble())
+    } else null
+    return StabilityResult(
+        lossPct = lossPct,
+        jitterMs = jitterMs,
+        probeKind = "tcp",
+        sent = total,
+        received = received,
+        lost = lost,
+        retransmitSpikes = spikes,
+    )
+}
+
+internal fun resolveNodeTargets(host: String, ipVersion: String? = null): List<InetAddress> {
+    val all = runCatching { InetAddress.getAllByName(host).toList() }.getOrDefault(emptyList())
+    if (all.isEmpty()) return emptyList()
+    val v4 = all.filterIsInstance<Inet4Address>()
+    val v6 = all.filterIsInstance<Inet6Address>()
+    return when (ipVersion?.lowercase()) {
+        "ipv4" -> v4
+        "ipv6" -> v6
+        "ipv4-prefer" -> v4 + v6
+        "ipv6-prefer" -> v6 + v4
+        else -> all
+    }
+}
+
+internal fun probeTcpLossJitter(
+    host: String,
+    port: Int,
+    ipVersion: String? = null,
+    count: Int = 12,
+    concurrency: Int = 3,
+    timeoutMs: Int = 1500,
+    staggerMs: Long = 40L,
+    protectSocket: ((Socket) -> Boolean)? = null,
+    cancelled: (() -> Boolean)? = null,
+): StabilityResult {
+    val total = max(1, count)
+    val targets = resolveNodeTargets(host, ipVersion)
+    if (targets.isEmpty() || port !in 1..65535) {
+        return StabilityResult(100.0, null, "tcp", total, 0, total, 0)
+    }
+    val target = targets.first()
+    val pool = Executors.newFixedThreadPool(min(max(1, concurrency), total))
+    try {
+        val futures = List(total) { index ->
+            pool.submit<Double?> {
+                if (cancelled?.invoke() == true) return@submit null
+                if (staggerMs > 0L && index > 0) {
+                    val delay = (index % max(1, concurrency)) * staggerMs
+                    if (delay > 0L) runCatching { Thread.sleep(delay) }
+                }
+                if (cancelled?.invoke() == true) return@submit null
+                val sock = Socket()
+                try {
+                    if (protectSocket != null && !protectSocket(sock)) return@submit null
+                    val start = System.nanoTime()
+                    sock.connect(InetSocketAddress(target, port), timeoutMs)
+                    (System.nanoTime() - start) / 1_000_000.0
+                } catch (_: Exception) {
+                    null
+                } finally {
+                    runCatching { sock.close() }
+                }
+            }
+        }
+        val samples = futures.map { runCatching { it.get() }.getOrNull() }
+        return computeLossJitterStats(samples, totalProbes = total, detectSynRetransmit = true)
+            .copy(probeKind = "tcp")
+    } finally {
+        pool.shutdownNow()
+    }
+}
 
 // In the pinned core, the DNS dialer tags proxied lookups Inner and
 // specialProxy. Never close user sockets, the speed-test group, DIRECT,
@@ -150,6 +283,50 @@ internal class Core(val ports: Control) {
         }
     }
 
+    private fun tunnelStability(
+        count: Int = 10,
+        concurrency: Int = 2,
+        timeoutMs: Long = 1800L,
+        staggerMs: Long = 40L,
+    ): StabilityResult {
+        val total = max(1, count)
+        val probeClient = tunnel.newBuilder()
+            .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .build()
+        val url = Targets.delay
+        val pool = Executors.newFixedThreadPool(min(max(1, concurrency), total))
+        try {
+            val futures = List(total) { index ->
+                pool.submit<Double?> {
+                    if (cancelled.get()) return@submit null
+                    if (staggerMs > 0L && index > 0) {
+                        val wait = (index % max(1, concurrency)) * staggerMs
+                        if (wait > 0L) runCatching { Thread.sleep(wait) }
+                    }
+                    if (cancelled.get()) return@submit null
+                    val req = Request.Builder().url(url).head()
+                        .header("Connection", "close")
+                        .header("Cache-Control", "no-store")
+                        .header("User-Agent", "RuleProxy-Stability/1.0")
+                    if (BuildConfig.DEBUG && !url.toHttpUrl().isHttps) req.header("Proxy-Authorization", auth)
+                    runCatching {
+                        val start = System.nanoTime()
+                        measured(probeClient.newCall(req.build())) { resp ->
+                            if (resp.code in 200..399) (System.nanoTime() - start) / 1_000_000.0 else null
+                        }
+                    }.getOrNull()
+                }
+            }
+            val samples = futures.map { runCatching { it.get() }.getOrNull() }
+            return computeLossJitterStats(samples, totalProbes = total, detectSynRetransmit = false)
+                .copy(probeKind = "tunnel")
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
     private fun stream(upload: Boolean, meter: Meter) {
         check(!cancelled.get())
         val buffer = ByteArray(65536)
@@ -213,12 +390,28 @@ internal class Core(val ports: Control) {
         }
     }
 
-    fun speed(name: String): Measurement = speedLock.withLock {
+    fun speed(
+        name: String,
+        node: Fields? = null,
+        tcpProber: ((host: String, port: Int, ipVersion: String?) -> StabilityResult?)? = null,
+    ): Measurement = speedLock.withLock {
         val ms = delay(name) ?: return Measurement(null)
         check(!cancelled.get())
         select(PROBE,name)
+        val stability = runCatching {
+            val type = (node?.get("type") as? String)?.lowercase()
+            val server = (node?.get("server") as? String)?.trim()
+            val port = (node?.get("port") as? Number)?.toInt()
+            val ipVersion = node?.get("ip-version") as? String
+            if (type != null && type !in PURE_UDP_TYPES && !server.isNullOrEmpty() && port != null && port in 1..65535) {
+                if (tcpProber != null) tcpProber(server, port, ipVersion)
+                else probeTcpLossJitter(server, port, ipVersion, cancelled = { cancelled.get() })
+            } else {
+                tunnelStability()
+            }
+        }.getOrNull()
         val down = runCatching { rate(false) }.getOrNull()
         val up = runCatching { rate(true) }.getOrNull()
-        Measurement(ms,down,up)
+        Measurement(ms, down, up, stability?.lossPct, stability?.jitterMs, stability?.probeKind)
     }
 }
