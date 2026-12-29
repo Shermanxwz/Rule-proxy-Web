@@ -21,7 +21,8 @@ Release signing takes place only on the main branch. The emulator verifies launc
 
 * The Root path starts asteriskd with a closed version 7 configuration. TPROXY uses the daemon's per-UID policy and private address bypass. TUN delegates routes, app filtering and interface selection to Mihomo. Connect tethering before starting TUN so the shared interface exists.
 * VPN Service uses the system consent dialog. A selected-app list must include at least one installed app. The client excludes its own UID in all-app mode to avoid recapture. HEV bridges the VPN descriptor to the authenticated loopback proxy.
-* Both paths use a separate authenticated HTTP listener for throughput measurements. Only the user-facing selection action mutates RuleProxySelected.
+* Both paths use a separate authenticated HTTP listener for throughput and stability measurements. Only the user-facing selection action mutates RuleProxySelected.
+* Speed tests combine rootless packet loss (%) and jitter (ms) probing with 2-stream download/upload peak sampling: TCP-ingress nodes probe the ingress handshake directly (with VPN Service delegating probes via a same-UID Binder to `VpnHost` and `VpnService.protect()` to avoid loopback routing), while UDP-only protocols probe through the isolated test tunnel. Downloads credit valid HTTP 2xx traffic with HTTPS fallback mirrors, uploads use adaptive fixed-length server-acknowledged chunks over reused keep-alive tunnels excluding cold handshake latency, and Proxies supports Loss / Stability sorting alongside custom drag reordering.
 * HTTPS WebDAV credentials and profiles remain in app-private storage with Android backup disabled. Use a dedicated WebDAV directory and an app password. No automatic background sync runs.
 
 
