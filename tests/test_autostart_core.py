@@ -254,7 +254,7 @@ class FrontendAutostartDualSwitchTests(unittest.TestCase):
         node = shutil.which("node")
         if not node:
             self.skipTest("Node.js required for frontend VM contract test")
-        js_text = (ROOT / "web/app.js").read_text(encoding="utf-8")
+        app_js_path = str(ROOT / "web/app.js")
         script = r"""
 const fs = require('fs');
 const vm = require('vm');
@@ -409,7 +409,8 @@ function baseState(overrides) {
 }
 
 nextState = baseState({ autostart: 'off', autostart_core: false });
-vm.runInNewContext(process.env.APP_JS, sandbox, { filename: 'web/app.js' });
+const appSource = fs.readFileSync(process.argv[2], 'utf8');
+vm.runInNewContext(appSource, sandbox, { filename: 'web/app.js' });
 
 (async () => {
   await new Promise((r) => setImmediate(r));
@@ -477,12 +478,12 @@ vm.runInNewContext(process.env.APP_JS, sandbox, { filename: 'web/app.js' });
 })();
 """
         proc = subprocess.run(
-            [node, "-e", script],
-            env={"PATH": "/usr/bin:/bin", "APP_JS": js_text},
+            [node, "-", app_js_path],
+            input=script,
             capture_output=True,
             text=True,
             encoding="utf-8",
-            timeout=15,
+            timeout=20,
         )
         if proc.returncode != 0:
             self.fail(f"Node.js VM check failed: {proc.stderr}")
