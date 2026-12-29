@@ -198,6 +198,7 @@ class Manager:
         self._apps_time = 0.0
         self._apps_scan: threading.Thread | None = None
         self.closed = threading.Event()
+        self._autostart_core_cancelled = threading.Event()
         from .system_proxy import BACKUP
         gemini_pending = False
         if sys.platform == 'win32':
@@ -777,13 +778,29 @@ class Manager:
         except OSError:
             return "off"
 
-    def set_autostart(self, enabled) -> None:
+    def autostart_info(self) -> dict[str, object]:
+        try:
+            info = autostart.inspect(self.directory, self.ports())
+        except OSError:
+            return {"status": "off", "start_core": False}
+        status_val = info.get("status", "off") if isinstance(info, dict) else "off"
+        start_core = bool(info.get("start_core", False)) if isinstance(info, dict) and status_val == "on" else False
+        return {"status": status_val, "start_core": start_core}
+
+    def cancel_autostart_core(self) -> None:
+        cancelled = getattr(self, "_autostart_core_cancelled", None)
+        if cancelled is not None:
+            cancelled.set()
+
+    def set_autostart(self, enabled, *, start_core: bool = False) -> None:
         """Start this panel, quietly and with its ports and data folder, when the user logs in."""
-        if not isinstance(enabled, bool):
+        if not isinstance(enabled, bool) or not isinstance(start_core, bool):
             raise ValueError("请求无效。")
+        if not enabled and start_core:
+            raise ValueError("关闭登录后自动启动时不能同时开启自动启动核心。")
         try:
             if enabled:
-                autostart.enable(self.directory, self.ports())
+                autostart.enable(self.directory, self.ports(), start_core=start_core)
             else:
                 autostart.disable()
         except OSError as exc:
@@ -861,6 +878,11 @@ class Manager:
         files_dir = self.files_dir()
         protection = self.protection()
         starts_at_login = self.autostart_status()
+        if starts_at_login == "on":
+            info_fn = getattr(self, "autostart_info", None)
+            autostart_core = bool(info_fn().get("start_core", False)) if callable(info_fn) else False
+        else:
+            autostart_core = False
         with self.lock:
             running = bool(self.core and self.core.poll() is None)
             apps = []
@@ -930,6 +952,7 @@ class Manager:
                 "ports": {"mixed": self.mixed_port, "panel": self.panel_port},
                 "protection": protection,
                 "autostart": starts_at_login,
+                "autostart_core": autostart_core,
                 "warnings": [*self.storage_warnings, *(compiled.warnings if compiled else [])],
             }
 
@@ -1599,6 +1622,9 @@ class Manager:
 
     def stop(self):
         """Stop owned apps and restore desktop state before stopping the core."""
+        cancelled = getattr(self, "_autostart_core_cancelled", None)
+        if cancelled is not None:
+            cancelled.set()
         with self.lock:
             self._proxy_watchdog_armed = False
             errors = []
@@ -1676,6 +1702,9 @@ class Manager:
 
     def begin_quit(self):
         """Stop safely before preventing new launches; failures keep the panel usable."""
+        cancelled = getattr(self, "_autostart_core_cancelled", None)
+        if cancelled is not None:
+            cancelled.set()
         with self.lock:
             self.stop()
             self.quitting = True
@@ -1799,6 +1828,9 @@ class Manager:
                         self.active.pop(ident, None)
 
     def close(self, *, restore_global=True):
+        cancelled = getattr(self, "_autostart_core_cancelled", None)
+        if cancelled is not None:
+            cancelled.set()
         self.stop()
         self.closed.set()
         self.launch_owner.shutdown(wait=True)

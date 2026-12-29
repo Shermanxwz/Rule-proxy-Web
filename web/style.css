@@ -1609,6 +1609,13 @@ details[open] > .disclosure-summary { border-bottom: 1px solid var(--divider); }
 .background-row strong { color: var(--ink); font-size: 13.5px; font-weight: 650; }
 .background-row p { margin: 4px 0 0; color: var(--ink-muted); font-size: 12.5px; line-height: 1.55; }
 .background-row.is-stale p { color: var(--amber); }
+.background-subrow {
+  padding-left: 16px;
+  border-left: 2px solid var(--divider);
+  margin-left: 4px;
+}
+.background-subrow.is-disabled strong { color: var(--ink-muted); }
+.background-subrow.is-disabled .switch-field { cursor: not-allowed; opacity: 0.6; }
 
 /* macOS-style switch for background settings */
 .switch-field {
