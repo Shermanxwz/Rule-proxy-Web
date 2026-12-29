@@ -3,7 +3,7 @@
 The entry is per user and needs no administrator rights: a value under the
 user's Run key on Windows, an XDG autostart entry on Linux. It starts the panel
 without a window or a browser, on the ports and data folder of the panel that
-set it up, and leaves the core stopped until an app is launched.
+set it up, and optionally starts the core gently in the background.
 
 A Windows service would not work here: services run in session 0, whose
 windows never reach the user's desktop, and as SYSTEM, which would let any
@@ -26,33 +26,46 @@ DESKTOP_FILE = "ruleproxy-web.desktop"
 _MARK = "X-RuleProxy-Autostart=true"
 
 
-def command(state_dir: Path, ports: tuple[int, int, int]) -> list[str]:
-    return background_argv(state_dir, ports, "--no-browser")
+def command(state_dir: Path, ports: tuple[int, int, int], *, start_core: bool = False) -> list[str]:
+    extra = ("--no-browser", "--auto-start-core") if start_core else ("--no-browser",)
+    return background_argv(state_dir, ports, *extra)
 
 
 def supported() -> bool:
     return sys.platform == "win32" or sys.platform.startswith("linux")
 
 
-def status(state_dir: Path, ports: tuple[int, int, int]) -> str:
-    """'on' when login starts this panel; 'stale' when the entry starts another copy or other ports; else 'off'."""
+def _format_command(argv: list[str]) -> str:
+    return subprocess.list2cmdline(argv) if sys.platform == "win32" else _desktop_exec(argv)
+
+
+def inspect(state_dir: Path, ports: tuple[int, int, int]) -> dict[str, object]:
+    """Return {'status': 'on'|'stale'|'off'|'unsupported', 'start_core': bool}."""
     if not supported():
-        return "unsupported"
+        return {"status": "unsupported", "start_core": False}
     current = _windows_read() if sys.platform == "win32" else _linux_read()
     if current is None:
-        return "off"
-    expected = subprocess.list2cmdline(command(state_dir, ports)) if sys.platform == "win32" else _desktop_exec(command(state_dir, ports))
-    return "on" if current == expected else "stale"
+        return {"status": "off", "start_core": False}
+    if current == _format_command(command(state_dir, ports, start_core=False)):
+        return {"status": "on", "start_core": False}
+    if current == _format_command(command(state_dir, ports, start_core=True)):
+        return {"status": "on", "start_core": True}
+    return {"status": "stale", "start_core": False}
 
 
-def enable(state_dir: Path, ports: tuple[int, int, int]) -> None:
+def status(state_dir: Path, ports: tuple[int, int, int]) -> str:
+    """'on' when login starts this panel; 'stale' when the entry starts another copy or other ports; else 'off'."""
+    return str(inspect(state_dir, ports)["status"])
+
+
+def enable(state_dir: Path, ports: tuple[int, int, int], *, start_core: bool = False) -> None:
     if not supported():
         raise ValueError("当前系统不支持登录后自动启动。")
-    argv = command(state_dir, ports)
+    argv = command(state_dir, ports, start_core=start_core)
     if sys.platform == "win32":
         _windows_write(subprocess.list2cmdline(argv))
     else:
-        _write_file(_linux_path(), _desktop_entry(argv), 0o644)
+        _write_file(_linux_path(), _desktop_entry(argv, start_core=start_core), 0o644)
 
 
 def disable() -> None:
@@ -69,12 +82,17 @@ def _linux_path() -> Path:
     return config / "autostart" / DESKTOP_FILE
 
 
-def _desktop_entry(argv: list[str]) -> str:
+def _desktop_entry(argv: list[str], *, start_core: bool = False) -> str:
+    comment = (
+        "Comment=登录后在后台启动 RuleProxy 面板并自动启动核心"
+        if start_core
+        else "Comment=登录后在后台启动 RuleProxy 面板"
+    )
     return "\n".join([
         "[Desktop Entry]",
         "Type=Application",
         "Name=RuleProxy Web",
-        "Comment=登录后在后台启动 RuleProxy 面板",
+        comment,
         f"Exec={_desktop_exec(argv)}",
         "Terminal=false",
         "NoDisplay=true",

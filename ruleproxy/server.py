@@ -32,6 +32,8 @@ REJECT_DRAIN_BYTES = 64 * 1024
 VIEWER_TIMEOUT_SECONDS = 150.0
 # panel.log, kept when the panel runs without a console, starts over past this size.
 LOG_LIMIT = 1024 * 1024
+# Backoff delays (seconds) for gentle cold-boot --auto-start-core retries (up to 6 total attempts).
+AUTO_START_CORE_DELAYS = (1.0, 2.0, 3.0, 4.0, 5.0)
 
 
 class PanelServer(ThreadingHTTPServer):
@@ -202,9 +204,17 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError('接管模式请求只能包含 capture_mode。')
                 manager.set_capture_mode(data['capture_mode'])
             elif path == "/api/start":
+                if hasattr(manager, "cancel_autostart_core"):
+                    manager.cancel_autostart_core()
                 manager.start()
             elif path == "/api/autostart":
-                manager.set_autostart(data.get("enabled"))
+                if "enabled" not in data or not set(data) <= {"enabled", "start_core"}:
+                    raise ValueError("自动启动请求只能包含 enabled 和可选的 start_core。")
+                enabled = data["enabled"]
+                start_core = data.get("start_core", False)
+                if not isinstance(enabled, bool) or not isinstance(start_core, bool):
+                    raise ValueError("自动启动参数必须是布尔值。")
+                manager.set_autostart(enabled, start_core=start_core)
             elif path == "/api/windows/diagnostics":
                 if data != {"action": "inspect"}:
                     raise ValueError("仅支持只读联网检查。")
@@ -317,6 +327,11 @@ def _open_running_panel(args, url: str, state: dict) -> bool:
             post(args.port, state["token"], "/api/start")
         except PanelError as exc:
             raise SystemExit(f"RuleProxy: {exc}") from None
+    elif getattr(args, "auto_start_core", False) and state.get("imported") and not state.get("running") and state.get("token"):
+        try:
+            post(args.port, state["token"], "/api/start")
+        except PanelError as exc:
+            print(f"RuleProxy: 登录后自动启动核心未完成（面板将继续运行）：{exc}", file=sys.stderr, flush=True)
     if not args.no_browser:
         webbrowser.open(url)
     return True
@@ -373,6 +388,8 @@ def main():
     parser.add_argument("--proxy-port", type=int, default=10809, help="local Mihomo mixed proxy port (default: 10809)")
     parser.add_argument("--controller-port", type=int, default=19097, help="local Mihomo controller port (default: 19097)")
     parser.add_argument("--start-core", action="store_true", help="start the core using the saved YAML on launch")
+    parser.add_argument("--auto-start-core", action="store_true",
+                        help="gently start the core in the background after login if a YAML is saved")
     parser.add_argument("--state-dir", type=Path, default=state_directory())
     browser = parser.add_mutually_exclusive_group()
     browser.add_argument("--no-browser", action="store_true", dest='no_browser',
@@ -408,6 +425,77 @@ def main():
             if sys.platform != 'win32':
                 _notify("RuleProxy", exc.code.removeprefix("RuleProxy: "))
         raise
+
+
+def _auto_start_core(
+    manager: Manager,
+    quit_requested: threading.Event,
+    *,
+    retry_delays: tuple[float, ...] = AUTO_START_CORE_DELAYS,
+) -> bool:
+    """Gently start the core in the background after login with bounded backoff retries.
+
+    Never exits the panel process on missing YAML or startup failure, and aborts
+    immediately when the user manually starts/stops the core or quits the panel.
+    """
+    cancelled_event = getattr(manager, "_autostart_core_cancelled", None)
+
+    def cancelled() -> bool:
+        return (
+            quit_requested.is_set()
+            or getattr(manager, "quitting", False)
+            or (getattr(manager, "closed", None) is not None and manager.closed.is_set())
+            or (cancelled_event is not None and cancelled_event.is_set())
+        )
+
+    def wait_backoff(delay: float) -> bool:
+        if delay <= 0:
+            return cancelled()
+        deadline = time.monotonic() + delay
+        while True:
+            if cancelled():
+                return True
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return cancelled()
+            step = min(remaining, 0.1)
+            if cancelled_event is not None:
+                if cancelled_event.wait(step):
+                    return True
+            else:
+                if quit_requested.wait(step):
+                    return True
+
+    if cancelled() or manager.compiled is None:
+        return False
+    if manager.core is not None and manager.core.poll() is None:
+        return True
+
+    last_error: Exception | None = None
+    total_attempts = len(retry_delays) + 1
+    for attempt in range(total_attempts):
+        if cancelled() or manager.compiled is None:
+            return False
+        if manager.core is not None and manager.core.poll() is None:
+            return True
+        try:
+            manager.start()
+            print("RuleProxy: 已在后台自动启动代理核心。", flush=True)
+            return True
+        except (ValueError, TypeError, OSError, RuntimeError) as exc:
+            last_error = exc
+            if cancelled() or attempt >= len(retry_delays):
+                break
+            if wait_backoff(retry_delays[attempt]):
+                return False
+
+    if not cancelled() and last_error is not None:
+        print(
+            f"RuleProxy: 登录后自动启动核心失败，已尝试 {total_attempts} 次，面板将继续运行：{last_error}",
+            file=sys.stderr,
+            flush=True,
+        )
+    return False
 
 
 def _run(args, windowless: bool):
@@ -459,6 +547,7 @@ def _run(args, windowless: bool):
         def shutdown_on_signal(number, _frame):
             if number == signal.SIGINT:
                 explicit_interrupt.set()
+            manager.cancel_autostart_core()
             threading.Thread(target=server.shutdown, daemon=True).start()
         for name in ("SIGINT", "SIGTERM", "SIGHUP"):
             number = getattr(signal, name, None)
@@ -476,6 +565,13 @@ def _run(args, windowless: bool):
                 manager.start()
             except ValueError as exc:
                 raise SystemExit(f"RuleProxy: {exc}") from None
+        elif getattr(args, "auto_start_core", False):
+            threading.Thread(
+                target=_auto_start_core,
+                args=(manager, server.quit_requested),
+                name="RuleProxyAutoStartCore",
+                daemon=True,
+            ).start()
         if not args.no_browser:
             webbrowser.open(url)
         server.serve_forever(poll_interval=0.2)
