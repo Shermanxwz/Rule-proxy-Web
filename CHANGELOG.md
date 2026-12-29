@@ -1,5 +1,12 @@
 # 更新记录
 
+## 0.5.13
+
+- Windows 与 Linux 面板在「后台与系统」中将开机自启拆分为双开关：保留「登录后在后台运行」，下方新增「同时自动启动核心」子开关（仅主开关开启时可用），双端注册表与 XDG `.desktop` 参数与文案保持一致，且仅留在本机不进入 WebDAV 同步。
+- 新增安全后台拉起模式 `--auto-start-core`（保留原有 `--start-core` 严格语义）：登录启面板后仅在已导入配置时于后台退避重试拉起核心，遇到冷开机服务尚未就绪时温和重试，用户手动启/停/退出面板立即取消，失败绝不退出面板。
+- Android 功能与 `0.5.12` 保持一致。
+- Split Windows and Linux login autostart into dual switches ("Run in background at login" + "Also auto-start core") backed by a gentle `--auto-start-core` background worker with bounded cold-boot backoff retries, immediate cancellation on manual start/stop/quit, and non-fatal failure handling; Android behavior is unchanged.
+
 ## 0.5.12
 
 - Windows、Linux 与 Android 修复高延迟、抖动或出口受限节点测速时下载/上传峰值偶发缺失或显示失败的问题：下载侧结算已确认的有效 HTTP 2xx 流量（≥ 64 KiB 或正常 EOF）并防范提前截断误判，新增自动切换独立 HTTPS 下载备用源并在 `403` / `429` 时跳过主源重试。

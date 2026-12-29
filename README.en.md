@@ -6,13 +6,13 @@ Manage Mihomo from a local dashboard on Windows or Linux. Import your own YAML c
 
 **Per-app nodes** work on Windows, Linux and Android. Pinned apps keep their own node when you change the main one.
 
-**[v0.5.12 release notes](https://github.com/Shermanxwz/Rule-proxy-Web/releases/tag/v0.5.12)** · [Latest release](https://github.com/Shermanxwz/Rule-proxy-Web/releases/latest)
+**[v0.5.13 release notes](https://github.com/Shermanxwz/Rule-proxy-Web/releases/tag/v0.5.13)** · [Latest release](https://github.com/Shermanxwz/Rule-proxy-Web/releases/latest)
 
 | Platform | Download | First run |
 | --- | --- | --- |
-| Windows x64 | [Online installer](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.12/RuleProxy-Web-0.5.12-windows-x64-online-setup.zip) · [SHA-256](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.12/SHA256SUMS.txt) | Verify and extract the ZIP. Run `Setup-Windows.cmd`, then `Start-Windows.cmd`. Setup downloads dependencies on first use. |
-| Linux x86-64 desktop | [Source ZIP for this release](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.12/RuleProxy-Web-0.5.12-linux-x64.zip) | Extract the archive. From the project directory, run `sh setup-linux.sh` and then `sh start-linux.sh` as your desktop user. |
-| Android 8+ · arm64-v8a / x86_64 | [Signed APK](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.12/RuleProxy-0.5.12-android.apk) · [SHA-256](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.12/RuleProxy-0.5.12-android.apk.sha256) | Install, import YAML or an HTTPS subscription, then select apps. Choose VPN Service on non-root devices. |
+| Windows x64 | [Online installer](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.13/RuleProxy-Web-0.5.13-windows-x64-online-setup.zip) · [SHA-256](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.13/SHA256SUMS.txt) | Verify and extract the ZIP. Run `Setup-Windows.cmd`, then `Start-Windows.cmd`. Setup downloads dependencies on first use. |
+| Linux x86-64 desktop | [Source ZIP for this release](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.13/RuleProxy-Web-0.5.13-linux-x64.zip) | Extract the archive. From the project directory, run `sh setup-linux.sh` and then `sh start-linux.sh` as your desktop user. |
+| Android 8+ · arm64-v8a / x86_64 | [Signed APK](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.13/RuleProxy-0.5.13-android.apk) · [SHA-256](https://github.com/Shermanxwz/Rule-proxy-Web/releases/download/v0.5.13/RuleProxy-0.5.13-android.apk.sha256) | Install, import YAML or an HTTPS subscription, then select apps. Choose VPN Service on non-root devices. |
 
 ## Android and private sync
 
