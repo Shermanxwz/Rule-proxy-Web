@@ -20,7 +20,8 @@
     processPermissionNote: $('process-permission-note'),
     coreSettings: $('core-path-settings'), relatedField: $('related-paths-field'), relatedPaths: $('app-related-paths'),
     hostedNote: $('hosted-note'), filesNote: $('files-note'), configNotes: $('config-notes'), configWarnings: $('config-warnings'),
-    autostartRow: $('autostart-row'), autostart: $('autostart-toggle'), autostartDetail: $('autostart-detail'), quit: $('quit-button'),
+    autostartRow: $('autostart-row'), autostart: $('autostart-toggle'), autostartDetail: $('autostart-detail'),
+    autostartCoreRow: $('autostart-core-row'), autostartCore: $('autostart-core-toggle'), autostartCoreDetail: $('autostart-core-detail'), quit: $('quit-button'),
     ipv6Row: $('ipv6-row'), ipv6: $('ipv6-policy'), ipv6Probe: $('ipv6-probe'),
     picker: $('node-picker'), query: $('node-picker-query'), choices: $('node-picker-list'),
     themeToggle: $('theme-toggle'), activeNodePill: $('active-node-pill'), copyProxy: $('copy-proxy-button'),
@@ -31,7 +32,10 @@
     configDrawer: $('config-drawer'), discoveryDrawer: $('discovery-drawer'), yamlDropzone: $('yaml-dropzone'),
   };
   const AUTOSTART_TEXT = '登录系统后自动启动面板，不打开窗口，也不启动核心；从快捷方式或面板启动应用时再启动核心。';
+  const AUTOSTART_WITH_CORE_TEXT = '登录系统后自动启动面板，并在后台自动启动核心（不打开窗口）。';
   const AUTOSTART_STALE_TEXT = '已有的自动启动设置指向别的位置或端口（例如移动过文件夹）。打开开关即可改为当前面板。';
+  const AUTOSTART_CORE_TEXT = '登录启动面板后，若已导入配置则在后台自动启动核心（不打开窗口）；核心启动失败不会退出面板。';
+  const AUTOSTART_CORE_DISABLED_TEXT = '请先开启上方「登录后在后台运行」，再选择是否在后台自动启动核心。';
   let state = null;
   let busy = false;
   // Set once the panel was quit from this page: nothing is left to talk to.
@@ -122,6 +126,10 @@
     ui.launchAll.disabled = busy || !running || recoveryPending || !protectedBackend || (state.apps || []).some((app) => app.profile_preparing)
       || !(state.apps || []).some((app) => app.enabled && !app.active && !app.cleanup_pending);
     ui.autostart.disabled = busy || !ready;
+    if (ui.autostartCore) {
+      const autostartOn = ready && state.autostart === 'on';
+      ui.autostartCore.disabled = busy || !ready || !autostartOn;
+    }
     if (ui.ipv6) ui.ipv6.disabled = busy || !ready;
     ui.apps.querySelectorAll('.app-node').forEach((button) => {
       const app = (state.apps || []).find((item) => String(item.id) === button.dataset.appId);
@@ -1126,10 +1134,20 @@
     ui.protectionLimitations.hidden = limitations.length === 0;
     for (const limitation of limitations) ui.protectionLimitations.append(textElement('li', '', limitation));
     const autostart = state.autostart || 'unsupported';
+    const autostartOn = autostart === 'on';
+    const autostartCore = autostartOn && state.autostart_core === true;
     ui.autostartRow.hidden = autostart === 'unsupported';
     ui.autostartRow.classList.toggle('is-stale', autostart === 'stale');
-    ui.autostart.checked = autostart === 'on';
-    ui.autostartDetail.textContent = autostart === 'stale' ? AUTOSTART_STALE_TEXT : AUTOSTART_TEXT;
+    ui.autostart.checked = autostartOn;
+    ui.autostartDetail.textContent = autostart === 'stale'
+      ? AUTOSTART_STALE_TEXT
+      : (autostartCore ? AUTOSTART_WITH_CORE_TEXT : AUTOSTART_TEXT);
+    if (ui.autostartCoreRow && ui.autostartCore && ui.autostartCoreDetail) {
+      ui.autostartCoreRow.hidden = autostart === 'unsupported';
+      ui.autostartCoreRow.classList.toggle('is-disabled', !autostartOn);
+      ui.autostartCore.checked = autostartCore;
+      ui.autostartCoreDetail.textContent = autostartOn ? AUTOSTART_CORE_TEXT : AUTOSTART_CORE_DISABLED_TEXT;
+    }
     if (ui.ipv6Row) {
       ui.ipv6Row.hidden = !isWindows();
       const ipv6 = state.windows_network?.ipv6 || 'auto';
@@ -1423,6 +1441,18 @@
       notice: enabled ? '已开启：登录后会在后台自动启动面板。' : '已关闭登录后自动启动。',
     });
     if (!result && state) render(state);  // put the switch back when the change failed
+  });
+
+  ui.autostartCore?.addEventListener('change', async () => {
+    if (!state || state.autostart !== 'on') {
+      if (state) render(state);
+      return;
+    }
+    const startCore = ui.autostartCore.checked;
+    const result = await mutate('/api/autostart', { body: { enabled: true, start_core: startCore } }, {
+      notice: startCore ? '已开启：登录后启动面板时会自动在后台启动核心。' : '已关闭：登录后仅启动面板，不自动启动核心。',
+    });
+    if (!result && state) render(state);
   });
 
   ui.ipv6?.addEventListener('change', async event => {

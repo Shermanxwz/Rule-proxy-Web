@@ -642,7 +642,7 @@ class LocalServerTests(unittest.TestCase):
         with patch("ruleproxy.autostart.enable") as enable, patch("ruleproxy.autostart.status", return_value="on"):
             with self.request("/api/autostart", {"enabled": True}, **token) as response:
                 self.assertEqual(json.load(response)["autostart"], "on")
-        enable.assert_called_once_with(self.manager.directory, self.manager.ports())
+        enable.assert_called_once_with(self.manager.directory, self.manager.ports(), start_core=False)
         with patch("ruleproxy.autostart.disable") as disable:
             with self.request("/api/autostart", {"enabled": False}, **token):
                 pass
